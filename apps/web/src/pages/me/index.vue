@@ -11,13 +11,12 @@ import {
   fetchMyPlans,
   fetchUserProfile,
   markNotificationRead,
+  updateMyBio,
 } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError, api } from '@/shared/api'
-import { isDemo, pendingEndpoint } from '@/shared/capabilities'
 import { relativeTime, shortDate } from '@/shared/format'
-import { canModerate, isLoggedIn, logout } from '@/shared/session'
-import DemoNotice from '@/shared/ui/DemoNotice.vue'
+import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
@@ -52,8 +51,12 @@ const deletingPlanId = ref<string | null>(null)
 const markingId = ref<string | null>(null)
 const loggingOut = ref(false)
 
-/** 个人主页聚合后端还没实现（identity/router.py 的端点被注释掉），继续用演示数据并挂提示 */
-const profileDemo = isDemo('profile')
+/** 个人简介内联编辑（REQ-10） */
+const editingBio = ref(false)
+const bioDraft = ref('')
+const savingBio = ref(false)
+const bioError = ref('')
+const bioNotice = ref('')
 
 const routeCards = computed(() =>
   (profile.value?.published_routes ?? []).map((route) => ({ route, meta: routeMeta(route) })),
@@ -94,7 +97,6 @@ async function load(): Promise<void> {
     const user = await api.get<User>('/users/me')
     me.value = user
     const [loadedProfile, loadedNotifications, loadedPlans] = await Promise.all([
-      // 真接口 404 之前先由 api.mock 兜住，页面照样画得出来
       fetchUserProfile(user.id),
       api.get<{ items: Notification[] }>('/notifications?limit=20'),
       fetchMyPlans({ limit: 5 }).catch(() => ({ items: [] as Plan[], nextCursor: null })),
@@ -142,6 +144,44 @@ async function removePlan(planId: string): Promise<void> {
   }
 }
 
+function startEditBio(): void {
+  bioDraft.value = me.value?.bio ?? ''
+  bioError.value = ''
+  bioNotice.value = ''
+  editingBio.value = true
+}
+
+function cancelEditBio(): void {
+  editingBio.value = false
+  bioError.value = ''
+}
+
+async function saveBio(): Promise<void> {
+  if (savingBio.value) return
+  const cleaned = bioDraft.value.trim()
+  if (cleaned.length > 200) {
+    bioError.value = '个人简介不能超过 200 字'
+    return
+  }
+  savingBio.value = true
+  bioError.value = ''
+  bioNotice.value = ''
+  try {
+    const updated = await updateMyBio(cleaned || null)
+    me.value = updated
+    if (profile.value) {
+      profile.value = { ...profile.value, user: updated }
+    }
+    updateCachedUser(updated)
+    editingBio.value = false
+    bioNotice.value = '简介已更新'
+  } catch (error) {
+    bioError.value = describe(error, '保存简介失败，请重试')
+  } finally {
+    savingBio.value = false
+  }
+}
+
 async function handleLogout(): Promise<void> {
   loggingOut.value = true
   await logout()
@@ -172,14 +212,59 @@ onMounted(load)
         <div class="row">
           <div class="avatar" aria-hidden="true">{{ avatarInitial(me?.username) }}</div>
           <div class="who">
-            <div class="row">
+            <div class="row who-head">
               <strong class="name">{{ me?.username }}</strong>
               <span class="badge">{{ roleLabel(me?.role) }}</span>
+              <button
+                v-if="!editingBio"
+                class="btn ghost small edit-bio-btn"
+                type="button"
+                @click="startEditBio"
+              >
+                编辑简介
+              </button>
             </div>
-            <p class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
+            <div v-if="editingBio" class="bio-editor">
+              <textarea
+                v-model="bioDraft"
+                class="bio-input"
+                rows="3"
+                maxlength="200"
+                placeholder="介绍一下你喜欢漫步的城市和主题（0–200 字，留空可清空）"
+              ></textarea>
+              <div class="row bio-actions">
+                <span class="muted">{{ bioDraft.length }}/200</span>
+                <div class="row">
+                  <button
+                    class="btn small"
+                    type="button"
+                    :disabled="savingBio"
+                    @click="saveBio"
+                  >
+                    {{ savingBio ? '保存中…' : '保存' }}
+                  </button>
+                  <button
+                    class="btn ghost small"
+                    type="button"
+                    :disabled="savingBio"
+                    @click="cancelEditBio"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+              <p v-if="bioError" class="error-text">{{ bioError }}</p>
+            </div>
+            <p v-else class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
+            <p v-if="bioNotice" class="ok-text">{{ bioNotice }}</p>
           </div>
         </div>
-        <p class="muted joined">加入于 {{ shortDate(me?.created_at) }}</p>
+        <div class="row joined-row">
+          <p class="muted joined">加入于 {{ shortDate(me?.created_at) }}</p>
+          <RouterLink v-if="me?.id" class="public-link" :to="`/users/${me.id}`">
+            查看我的公开主页 →
+          </RouterLink>
+        </div>
       </div>
 
       <div class="card stats">
@@ -263,7 +348,6 @@ onMounted(load)
       </ul>
 
       <h3 class="section-title">已发布路线</h3>
-      <DemoNotice v-if="profileDemo" :endpoint="pendingEndpoint('profile')" />
       <EmptyState
         v-if="!routeCards.length"
         :title="EMPTY_ROUTES"
@@ -315,6 +399,56 @@ onMounted(load)
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  flex: 1;
+}
+
+.who-head {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edit-bio-btn {
+  margin-left: auto;
+}
+
+.bio-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.bio-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+.bio-actions {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ok-text {
+  color: #2f7d4f;
+  font-size: 13px;
+}
+
+.joined-row {
+  margin-top: 12px;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.public-link {
+  font-size: 13px;
+  color: var(--brand);
 }
 
 .name {
@@ -331,7 +465,7 @@ onMounted(load)
 }
 
 .joined {
-  margin: 12px 0 0;
+  margin: 0;
 }
 
 .stats {

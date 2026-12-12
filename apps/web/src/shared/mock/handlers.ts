@@ -208,6 +208,20 @@ const table: Array<[string, string, Handler]> = [
     return user
   }],
 
+  ['PATCH', '/users/me', ({ user, body }) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const raw = body.bio
+    if (raw != null && typeof raw !== 'string') {
+      throw new MockError(422, 'VALIDATION_ERROR', '简介格式不正确')
+    }
+    const cleaned = typeof raw === 'string' ? raw.trim() : ''
+    if (cleaned.length > 200) {
+      throw new MockError(422, 'VALIDATION_ERROR', '简介不能超过 200 字')
+    }
+    user.bio = cleaned || null
+    return { ...user }
+  }],
+
   ['GET', '/users/:user_id/profile', (_ctx, params) => {
     const profile = buildProfile(params.user_id)
     if (!profile) throw new MockError(404, 'USER_NOT_FOUND', '用户不存在')

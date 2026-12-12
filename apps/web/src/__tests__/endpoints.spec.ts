@@ -362,6 +362,19 @@ describe('我的主页：通知已读与个人聚合', () => {
     expect(profile.user.username).toBe('小周')
     expect(profile.published_routes).toHaveLength(1)
   })
+
+  it('updateMyBio 走 PATCH /users/me 且不要求 If-Match', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, { id: 'u-1', username: '小周', role: 'user', bio: '喜欢记录老城历史' }),
+    )
+
+    const updated = await endpoints.updateMyBio('喜欢记录老城历史')
+    expect(urlOf()).toBe('/api/v1/users/me')
+    expect(initOf().method).toBe('PATCH')
+    expect((initOf().headers as Headers).get('If-Match')).toBeNull()
+    expect(bodyOf()).toEqual({ bio: '喜欢记录老城历史' })
+    expect(updated.bio).toBe('喜欢记录老城历史')
+  })
 })
 
 describe('创作页：草稿节点保存的乐观锁', () => {

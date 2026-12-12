@@ -66,6 +66,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/me/index.vue'),
     meta: { nav: 'me', requiresAuth: true },
   },
+  {
+    path: '/users/:id',
+    name: 'user-profile',
+    component: () => import('@/pages/user-profile/index.vue'),
+    meta: { nav: 'browse' },
+  },
   // 登录页与后台不入主导航，所以不设 meta.nav
   { path: '/login', name: 'login', component: () => import('@/pages/login/index.vue') },
   {

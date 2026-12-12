@@ -34,6 +34,7 @@ import {
 } from './adapters'
 
 type RawPage<T> = { items?: T[]; next_cursor?: string | null }
+type User = Schemas['User']
 
 const seg = (value: string): string => encodeURIComponent(value)
 
@@ -216,6 +217,10 @@ export async function markNotificationRead(notification: { id?: string; read_at?
 
 export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   return api.get<UserProfile>(`/users/${seg(userId)}/profile`)
+}
+
+export async function updateMyBio(bio: string | null): Promise<User> {
+  return api.patch<User>('/users/me', { bio })
 }
 
 export async function fetchMyPlans(
