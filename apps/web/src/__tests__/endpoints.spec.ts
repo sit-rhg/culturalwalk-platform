@@ -413,4 +413,69 @@ describe('创作页：草稿节点保存的乐观锁', () => {
     expect(urlOf()).toBe('/api/v1/route-drafts/d-1')
     expect(detail.lock_version).toBe(9)
   })
+
+  it('新建、更新元数据（带 If-Match）、删除草稿与地点补充来源走真接口', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(201, {
+          id: 'd-2',
+          title: '老街半日',
+          theme_tags: ['老街'],
+          duration_minutes: 180,
+          state: 'EDITING',
+          lock_version: 1,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: 'd-2',
+          title: '老街一日',
+          theme_tags: ['老街', '美食'],
+          duration_minutes: 360,
+          state: 'EDITING',
+          lock_version: 2,
+        }),
+      )
+      .mockResolvedValueOnce(emptyResponse(204))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'p-1', name: '岳麓书院', lat: 28.18, lon: 112.95, facts: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse(201, {
+          id: 'f-9',
+          claim: '清末重修',
+          confidence: 'unverified',
+          sources: [{ id: 's-9', title: '碑刻抄录' }],
+        }),
+      )
+
+    const created = await endpoints.createDraft({
+      title: '老街半日',
+      theme_tags: ['老街'],
+      duration_minutes: 180,
+    })
+    expect(urlOf(0)).toBe('/api/v1/route-drafts')
+    expect(created.duration_minutes).toBe(180)
+
+    const patched = await endpoints.patchDraft('d-2', { title: '老街一日', duration_minutes: 360 }, 1)
+    expect(urlOf(1)).toBe('/api/v1/route-drafts/d-2')
+    expect(initOf(1).method).toBe('PATCH')
+    expect((initOf(1).headers as Headers).get('If-Match')).toBe('1')
+    expect(patched.lock_version).toBe(2)
+
+    await endpoints.deleteDraft('d-2')
+    expect(urlOf(2)).toBe('/api/v1/route-drafts/d-2')
+    expect(initOf(2).method).toBe('DELETE')
+
+    const place = await endpoints.fetchPlaceDetail('p-1')
+    expect(urlOf(3)).toBe('/api/v1/places/p-1')
+    expect(place.name).toBe('岳麓书院')
+
+    const fact = await endpoints.contributePlaceFact('p-1', {
+      claim: '清末重修',
+      source: { title: '碑刻抄录' },
+    })
+    expect(urlOf(4)).toBe('/api/v1/places/p-1/contributions')
+    expect(initOf(4).method).toBe('POST')
+    expect(fact.confidence).toBe('unverified')
+    expect(fact.sources?.[0]?.id).toBe('s-9')
+  })
 })

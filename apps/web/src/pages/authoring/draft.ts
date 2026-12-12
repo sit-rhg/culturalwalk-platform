@@ -12,6 +12,30 @@ export type Transport = NonNullable<Schemas['RouteNodeInput']['transport']>
 
 export const TRANSPORT_OPTIONS: Transport[] = ['walk', 'metro', 'bus', 'taxi', 'bike']
 
+export const THEME_TAG_OPTIONS: readonly string[] = [
+  '历史',
+  '老街',
+  '建筑',
+  '书院',
+  '美食',
+  '市井',
+  '自然',
+  '江景',
+  '夜景',
+  '民俗',
+  '非遗',
+  '红色',
+]
+
+export interface PlaceSourceOption {
+  id: string
+  title: string
+  url: string | null
+  publisher: string | null
+  claim: string
+  confidence: 'verified' | 'likely' | 'unverified'
+}
+
 /** 编辑器里的节点：接口数据 + 表单输入需要的元字符串和 uid */
 export type EditableNode = {
   uid: string
@@ -136,4 +160,64 @@ export function costText(cost: DraftCost | null | undefined): string {
 export function costUnknownHint(cost: DraftCost | null | undefined): string {
   const count = cost?.unknown_count ?? 0
   return count > 0 ? '还有 ' + count + ' 个节点缺价格' : ''
+}
+
+/** 仅编辑中且从未发布过的草稿允许删除（与后端 DELETE /route-drafts/{id} 规则一致）。 */
+export function canDeleteDraft(draft: Schemas['RouteDraft'] | null | undefined): boolean {
+  return Boolean(draft && draft.state === 'EDITING' && !draft.route_id)
+}
+
+/** 切换节点已选来源 ID，返回去重后的新数组。 */
+export function toggleSourceId(sourceIds: readonly string[], sourceId: string): string[] {
+  if (!sourceId) return [...sourceIds]
+  if (sourceIds.includes(sourceId)) return sourceIds.filter((id) => id !== sourceId)
+  return [...sourceIds, sourceId]
+}
+
+const CONFIDENCE_RANK: Record<PlaceSourceOption['confidence'], number> = {
+  verified: 3,
+  likely: 2,
+  unverified: 1,
+}
+
+/** 从地点详情提取可供作者勾选的来源列表（按 source.id 去重，优先保留高可信度）。 */
+export function extractPlaceSources(
+  place: Schemas['PlaceDetail'] | null | undefined,
+): PlaceSourceOption[] {
+  const byId = new Map<string, PlaceSourceOption>()
+  for (const fact of place?.facts ?? []) {
+    const conf = (fact.confidence ?? 'unverified') as PlaceSourceOption['confidence']
+    for (const src of fact.sources ?? []) {
+      if (!src.id) continue
+      const existing = byId.get(src.id)
+      if (existing && CONFIDENCE_RANK[existing.confidence] >= CONFIDENCE_RANK[conf]) continue
+      byId.set(src.id, {
+        id: src.id,
+        title: src.title ?? '未命名来源',
+        url: src.url ?? null,
+        publisher: src.publisher ?? null,
+        claim: fact.claim ?? '',
+        confidence: conf,
+      })
+    }
+  }
+  return Array.from(byId.values())
+}
+
+/** 校验草稿头部元数据（标题必填、建议时长可空或 10..1440 分钟）。 */
+export function validateDraftMeta(input: {
+  title: string
+  durationMinutes: string
+}): string | null {
+  const title = input.title.trim()
+  if (!title) return '标题必填'
+  if (title.length > 60) return '标题不能超过 60 字'
+  const rawDur = input.durationMinutes.trim()
+  if (rawDur) {
+    const mins = Number(rawDur)
+    if (!Number.isInteger(mins) || mins < 10 || mins > 1440) {
+      return '建议时长请填 10–1440 之间的整数分钟'
+    }
+  }
+  return null
 }

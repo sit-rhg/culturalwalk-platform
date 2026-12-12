@@ -226,6 +226,31 @@ const table: Array<[string, string, Handler]> = [
     return place
   }],
 
+  ['POST', '/places/:place_id/contributions', ({ body, user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const place = PLACE_MAP[params.place_id]
+    if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
+    const claim = String(body.claim ?? '').trim()
+    const sourceObj = (body.source ?? {}) as Record<string, unknown>
+    const title = String(sourceObj.title ?? '').trim()
+    if (!claim || !title) throw new MockError(422, 'VALIDATION_FAILED', '说明和来源标题必填')
+    const fact: Schemas['PlaceFact'] = {
+      id: makeId('f'),
+      claim,
+      confidence: 'unverified',
+      sources: [
+        {
+          id: makeId('src'),
+          title,
+          url: typeof sourceObj.url === 'string' ? sourceObj.url : null,
+          publisher: typeof sourceObj.publisher === 'string' ? sourceObj.publisher : null,
+        },
+      ],
+    }
+    place.facts = [...(place.facts ?? []), fact]
+    return fact
+  }],
+
   ['GET', '/routes', ({ query }) => {
     const limit = Math.max(1, Math.min(Number(query.get('limit') ?? 20), 50))
     const offset = Number(query.get('cursor') ?? 0) || 0
@@ -296,7 +321,10 @@ const table: Array<[string, string, Handler]> = [
     const draft: RouteDraft = {
       id: makeId('d'),
       title,
-      summary: String(body.summary ?? ''),
+      summary: typeof body.summary === 'string' ? body.summary : null,
+      theme_tags: Array.isArray(body.theme_tags) ? body.theme_tags.map(String) : [],
+      duration_minutes: typeof body.duration_minutes === 'number' ? body.duration_minutes : null,
+      audience: Array.isArray(body.audience) ? (body.audience as Schemas['Audience'][]) : [],
       state: 'EDITING',
       lock_version: 1,
       base_version_id: null,
@@ -313,9 +341,22 @@ const table: Array<[string, string, Handler]> = [
     const draft = requireDraft(params.draft_id)
     editable(draft)
     if (typeof body.title === 'string') draft.title = body.title
-    if (typeof body.summary === 'string') draft.summary = body.summary
+    if (body.summary === null || typeof body.summary === 'string') draft.summary = body.summary
+    if (Array.isArray(body.theme_tags)) draft.theme_tags = body.theme_tags.map(String)
+    if (body.duration_minutes === null || typeof body.duration_minutes === 'number') {
+      draft.duration_minutes = body.duration_minutes
+    }
+    if (Array.isArray(body.audience)) draft.audience = body.audience as Schemas['Audience'][]
     bump(draft)
     return draftWithNodes(draft.id)
+  }],
+
+  ['DELETE', '/route-drafts/:draft_id', (_ctx, params) => {
+    const draft = requireDraft(params.draft_id)
+    editable(draft)
+    state.drafts = state.drafts.filter((item) => item.id !== draft.id)
+    delete state.draftNodes[draft.id]
+    return undefined
   }],
 
   ['PUT', '/route-drafts/:draft_id/nodes', ({ body }, params) => {

@@ -10,6 +10,8 @@ import {
   type Comment,
   type DecisionAction,
   type Page,
+  type PlaceDetail,
+  type PlaceFact,
   type Publication,
   type PublicationSummary,
   type ReviewTask,
@@ -149,8 +151,35 @@ export async function fetchMyDrafts(): Promise<RouteDraft[]> {
   return toDrafts(await api.get<RawPage<RouteDraft>>('/route-drafts'))
 }
 
+export async function createDraft(input: Schemas['RouteDraftCreate']): Promise<RouteDraft> {
+  return api.post<RouteDraft>('/route-drafts', input)
+}
+
 export async function fetchDraftDetail(draftId: string): Promise<RouteDraftDetail> {
   return api.get<RouteDraftDetail>(`/route-drafts/${seg(draftId)}`)
+}
+
+export async function patchDraft(
+  draftId: string,
+  patch: Schemas['RouteDraftPatch'],
+  lockVersion: number,
+): Promise<RouteDraft> {
+  return api.patch<RouteDraft>(`/route-drafts/${seg(draftId)}`, patch, lockVersion)
+}
+
+export async function deleteDraft(draftId: string): Promise<void> {
+  await api.del<void>(`/route-drafts/${seg(draftId)}`)
+}
+
+export async function fetchPlaceDetail(placeId: string): Promise<PlaceDetail> {
+  return api.get<PlaceDetail>(`/places/${seg(placeId)}`)
+}
+
+export async function contributePlaceFact(
+  placeId: string,
+  input: Schemas['PlaceContributionInput'],
+): Promise<PlaceFact> {
+  return api.post<PlaceFact>(`/places/${seg(placeId)}/contributions`, input)
 }
 
 /**
