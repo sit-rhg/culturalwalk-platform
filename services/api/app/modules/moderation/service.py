@@ -19,7 +19,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -52,8 +52,10 @@ from app.modules.moderation.models import (
 )
 from app.modules.moderation.repository import ModerationRepository
 from app.modules.moderation.schemas import (
+    AuthorOut,
     DecisionRequest,
     PublicationOut,
+    PublicationSummaryOut,
     PublishRequest,
     ReviewTaskOut,
     SubmissionOut,
@@ -624,7 +626,14 @@ class ModerationService:
     # ===== 投稿详情 =====
     def submission_detail(
         self, *, submission_id: uuid.UUID, viewer: CurrentUser
-    ) -> tuple[Submission, dict[str, Any], dict[str, Any] | None, str | None, dict[str, str]]:
+    ) -> tuple[
+        Submission,
+        dict[str, Any],
+        dict[str, Any] | None,
+        str | None,
+        dict[str, str],
+        uuid.UUID | None,
+    ]:
         submission = self.repo.get_submission(submission_id)
         if submission is None:
             raise NotFound("投稿不存在", code="SUBMISSION_NOT_FOUND")
@@ -651,13 +660,94 @@ class ModerationService:
 
         author = IdentityService(self.db).get_user(submission.submitted_by)
         place_names = self.routes.place_names(_snapshot_place_ids(snapshot, previous_snapshot))
+        current_publication_id: uuid.UUID | None = None
+        if submission.route_id is not None:
+            published = self.repo.get_published_by_route(submission.route_id)
+            if published is not None:
+                current_publication_id = published.id
         return (
             submission,
             snapshot,
             previous_snapshot,
             author.username if author else None,
             place_names,
+            current_publication_id,
         )
+
+    # ===== 发布列表（管理端） =====
+    def list_publications(
+        self,
+        *,
+        state: PublicationState | None,
+        cursor: str | None,
+        limit: int,
+    ) -> tuple[list[PublicationSummaryOut], str | None]:
+        """管理端分页查看发布记录，关联版本快照与草稿补齐标题、渠道和作者名。"""
+        after = decode_cursor(cursor) if cursor else None
+        rows = self.repo.page_publications(state=state, after=after, limit=limit + 1)
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_more and page else None
+        if not page:
+            return [], next_cursor
+
+        version_ids = [pub.version_id for pub in page]
+        versions = {
+            ver.id: ver
+            for ver in self.db.scalars(select(RouteVersion).where(RouteVersion.id.in_(version_ids)))
+        }
+        draft_ids = list({ver.draft_id for ver in versions.values()})
+        drafts = (
+            {
+                draft.id: draft
+                for draft in self.db.scalars(select(RouteDraft).where(RouteDraft.id.in_(draft_ids)))
+            }
+            if draft_ids
+            else {}
+        )
+        identity = IdentityService(self.db)
+        author_cache: dict[uuid.UUID, AuthorOut | None] = {}
+
+        def _author_of(user_id: uuid.UUID | None) -> AuthorOut | None:
+            if user_id is None:
+                return None
+            if user_id not in author_cache:
+                user = identity.get_user(user_id)
+                author_cache[user_id] = (
+                    AuthorOut(id=user.id, username=user.username) if user is not None else None
+                )
+            return author_cache[user_id]
+
+        items: list[PublicationSummaryOut] = []
+        for pub in page:
+            ver = versions.get(pub.version_id)
+            draft = drafts.get(ver.draft_id) if ver is not None else None
+            snapshot = ver.snapshot if ver is not None and isinstance(ver.snapshot, dict) else {}
+            raw_title = snapshot.get("title")
+            title = (
+                raw_title.strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else (draft.title if draft is not None else "")
+            )
+            raw_channel = snapshot.get("channel") or (draft.channel if draft is not None else None)
+            channel: Literal["official", "user"] = (
+                "official" if raw_channel == "official" else "user"
+            )
+            author_id = (
+                draft.owner_id
+                if draft is not None
+                else (ver.created_by if ver is not None else pub.published_by)
+            )
+            base = PublicationOut.model_validate(pub)
+            items.append(
+                PublicationSummaryOut(
+                    **base.model_dump(),
+                    title=title,
+                    channel=channel,
+                    author=_author_of(author_id),
+                )
+            )
+        return items, next_cursor
 
     # ===== 发布 =====
     def publish(

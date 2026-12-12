@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -102,6 +102,7 @@ class SubmissionDetailOut(SubmissionOut):
     author: AuthorOut | None = None
     # 快照节点只有 place_id，审核页要显示地名；编辑中的草稿点位可能不是 VERIFIED，只查名字不查状态。
     place_names: dict[str, str] = Field(default_factory=dict)
+    current_publication_id: uuid.UUID | None = None
 
 
 class ReviewTaskOut(BaseModel):
@@ -145,3 +146,16 @@ class PublicationOut(BaseModel):
     @classmethod
     def _utc(cls, value: object) -> object:
         return _assume_utc(value)
+
+
+class PublicationSummaryOut(PublicationOut):
+    """契约 PublicationSummary：管理端发布列表项，附加标题、渠道与作者信息。"""
+
+    title: str
+    channel: Literal["official", "user"] = "user"
+    author: AuthorOut | None = None
+
+
+class PublicationListOut(BaseModel):
+    items: list[PublicationSummaryOut]
+    next_cursor: str | None = None

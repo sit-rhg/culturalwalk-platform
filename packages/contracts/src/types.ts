@@ -1187,6 +1187,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/publications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 发布记录列表（管理端） */
+        get: {
+            parameters: {
+                query?: {
+                    state?: "PUBLISHED" | "UNPUBLISHED" | "ARCHIVED";
+                    cursor?: components["parameters"]["Cursor"];
+                    limit?: components["parameters"]["Limit"];
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 发布记录分页 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            items: components["schemas"]["PublicationSummary"][];
+                            next_cursor?: string | null;
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/publications/{publication_id}/unpublish": {
         parameters: {
             query?: never;
@@ -2218,6 +2263,8 @@ export interface components {
             route_id?: string | null;
             title: string;
             summary?: string | null;
+            theme_tags?: string[];
+            duration_minutes?: number | null;
             audience?: components["schemas"]["Audience"][];
             /** @enum {string} */
             state: "EDITING" | "SUBMITTED_LOCKED" | "APPROVED_LOCKED" | "ARCHIVED";
@@ -2339,6 +2386,11 @@ export interface components {
             place_names?: {
                 [key: string]: string;
             };
+            /**
+             * Format: uuid
+             * @description 该投稿所属路线当前处于 PUBLISHED 状态的发布记录编号
+             */
+            current_publication_id?: string | null;
         };
         ReviewTask: {
             /** Format: uuid */
@@ -2369,6 +2421,16 @@ export interface components {
             /** Format: date-time */
             published_at?: string | null;
             unpublished_reason?: string | null;
+        };
+        PublicationSummary: components["schemas"]["Publication"] & {
+            title: string;
+            /** @enum {string} */
+            channel: "official" | "user";
+            author?: {
+                /** Format: uuid */
+                id: string;
+                username: string;
+            } | null;
         };
         Comment: {
             /** Format: uuid */

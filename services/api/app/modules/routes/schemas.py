@@ -68,6 +68,8 @@ class RouteDraftOut(BaseModel):
     route_id: uuid.UUID | None = None
     title: str
     summary: str | None = None
+    theme_tags: list[str] = Field(default_factory=list)
+    duration_minutes: int | None = None
     audience: list[Audience] = Field(default_factory=list)
     state: DraftState
     lock_version: int

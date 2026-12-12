@@ -661,6 +661,34 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /publications:
+    get:
+      tags: [review]
+      summary: 发布记录列表（管理端）
+      parameters:
+        - name: state
+          in: query
+          schema: { type: string, enum: [PUBLISHED, UNPUBLISHED, ARCHIVED] }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 发布记录分页
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PublicationSummary" }
+                  next_cursor: { type: [string, "null"] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /publications/{publication_id}/unpublish:
     post:
       tags: [review]
@@ -1443,6 +1471,10 @@ components:
         route_id: { type: [string, "null"], format: uuid }
         title: { type: string }
         summary: { type: [string, "null"] }
+        theme_tags:
+          type: array
+          items: { type: string }
+        duration_minutes: { type: [integer, "null"] }
         audience:
           type: array
           items: { $ref: "#/components/schemas/Audience" }
@@ -1593,6 +1625,10 @@ components:
               type: object
               additionalProperties: { type: string }
               description: place_id 到地名的映射；快照节点只存 id，审核页靠它显示"换了哪个地点"
+            current_publication_id:
+              type: [string, "null"]
+              format: uuid
+              description: 该投稿所属路线当前处于 PUBLISHED 状态的发布记录编号
 
     ReviewTask:
       type: object
@@ -1615,6 +1651,21 @@ components:
         state: { type: string, enum: [PUBLISHED, UNPUBLISHED, ARCHIVED] }
         published_at: { type: [string, "null"], format: date-time }
         unpublished_reason: { type: [string, "null"] }
+
+    PublicationSummary:
+      allOf:
+        - $ref: "#/components/schemas/Publication"
+        - type: object
+          required: [title, channel]
+          properties:
+            title: { type: string }
+            channel: { type: string, enum: [official, user] }
+            author:
+              type: [object, "null"]
+              required: [id, username]
+              properties:
+                id: { type: string, format: uuid }
+                username: { type: string }
 
     Comment:
       type: object

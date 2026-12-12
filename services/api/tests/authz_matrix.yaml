@@ -98,6 +98,15 @@ cases:
     expect_code: UNAUTHORIZED
     note: 未登录不能领取审核任务
 
+  - id: anon-list-publications
+    method: GET
+    path: /api/v1/publications
+    actor: anonymous
+    scenario: none
+    expected: 401
+    expect_code: UNAUTHORIZED
+    note: 未登录不能查看管理端发布列表
+
   - id: anon-publish-submission
     method: POST
     path: /api/v1/submissions/{submission_id}/publish
@@ -144,6 +153,15 @@ cases:
     expected: 403
     expect_code: FORBIDDEN
     note: 即使投稿是自己的且已通过，普通用户也不能发布
+
+  - id: user-list-publications
+    method: GET
+    path: /api/v1/publications
+    actor: user
+    scenario: none
+    expected: 403
+    expect_code: FORBIDDEN
+    note: 普通用户不能查看管理端发布列表
 
   - id: user-unpublish-publication
     method: POST
@@ -329,6 +347,14 @@ cases:
     scenario: approved_submission_owned_by_user
     expected: 201
     note: 编辑发布已通过的投稿应 201
+
+  - id: editor-list-publications
+    method: GET
+    path: /api/v1/publications
+    actor: editor
+    scenario: none
+    expected: 200
+    note: 编辑查看管理端发布列表应 200
 
   - id: editor-unpublish-publication
     method: POST

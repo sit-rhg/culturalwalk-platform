@@ -17,10 +17,11 @@ from fastapi import APIRouter, Header, Query, Request, status
 from app.core.db import DbDep
 from app.core.deps import CurrentUserDep, EditorDep
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
-from app.modules.moderation.models import ReviewTaskState
+from app.modules.moderation.models import PublicationState, ReviewTaskState
 from app.modules.moderation.schemas import (
     AuthorOut,
     DecisionRequest,
+    PublicationListOut,
     PublicationOut,
     PublishRequest,
     ReviewTaskListOut,
@@ -204,13 +205,19 @@ def get_submission(
     viewer: CurrentUserDep,
     db: DbDep,
 ) -> SubmissionDetailOut:
-    submission, snapshot, previous_snapshot, author_username, place_names = ModerationService(
-        db
-    ).submission_detail(submission_id=submission_id, viewer=viewer)
+    (
+        submission,
+        snapshot,
+        previous_snapshot,
+        author_username,
+        place_names,
+        current_publication_id,
+    ) = ModerationService(db).submission_detail(submission_id=submission_id, viewer=viewer)
     detail = SubmissionDetailOut.model_validate(submission)
     detail.snapshot = snapshot
     detail.previous_snapshot = previous_snapshot
     detail.place_names = place_names
+    detail.current_publication_id = current_publication_id
     if author_username is not None:
         detail.author = AuthorOut(id=submission.submitted_by, username=author_username)
     return detail
@@ -240,7 +247,25 @@ def publish_submission(
     return PublicationOut.model_validate(publication)
 
 
-# ===== 下线 =====
+# ===== 发布列表与下线 =====
+@publications_router.get(
+    "",
+    summary="发布记录列表（管理端）",
+    response_model=PublicationListOut,
+)
+def list_publications(
+    publisher: PublisherDep,
+    db: DbDep,
+    state: Annotated[PublicationState | None, Query(description="按发布状态过滤")] = None,
+    cursor: Annotated[str | None, Query(description="上一页返回的 next_cursor")] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> PublicationListOut:
+    items, next_cursor = ModerationService(db).list_publications(
+        state=state, cursor=cursor, limit=limit
+    )
+    return PublicationListOut(items=items, next_cursor=next_cursor)
+
+
 @publications_router.post(
     "/{publication_id}/unpublish",
     summary="下线",
