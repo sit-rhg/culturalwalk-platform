@@ -291,6 +291,36 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /places/{place_id}/contributions:
+    post:
+      tags: [places]
+      summary: 普通用户补充待核实事实与来源
+      description: |
+        任意登录用户可为已核验（verified）地点补充文化说明与来源出处。
+        服务端强制写入 confidence=unverified，待审核员核实后升级。
+      parameters:
+        - $ref: "#/components/parameters/PlaceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaceContributionInput" }
+      responses:
+        "201":
+          description: 已创建（待核实）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlaceFact" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
+
   /route-drafts:
     get:
       tags: [drafts]
@@ -1295,9 +1325,32 @@ components:
         source:
           $ref: "#/components/schemas/Source"
 
+    ContributionSourceInput:
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 255 }
+        url: { type: [string, "null"], maxLength: 2048 }
+        publisher: { type: [string, "null"], maxLength: 128 }
+        license: { type: [string, "null"], maxLength: 64 }
+
+    PlaceContributionInput:
+      type: object
+      required: [claim, source]
+      additionalProperties: false
+      properties:
+        claim: { type: string, minLength: 1, maxLength: 2000 }
+        source: { $ref: "#/components/schemas/ContributionSourceInput" }
+
     Source:
       type: object
       properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: 来源唯一编号（路由节点 source_ids 关联此字段）
         title: { type: string }
         url: { type: [string, "null"] }
         publisher: { type: [string, "null"] }

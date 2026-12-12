@@ -515,6 +515,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/places/{place_id}/contributions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 普通用户补充待核实事实与来源
+         * @description 任意登录用户可为已核验（verified）地点补充文化说明与来源出处。
+         *     服务端强制写入 confidence=unverified，待审核员核实后升级。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description 同一请求重试时带上同一个 key，服务端返回首次结果；8–64 字符。 */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    place_id: components["parameters"]["PlaceId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PlaceContributionInput"];
+                };
+            };
+            responses: {
+                /** @description 已创建（待核实） */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlaceFact"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/route-drafts": {
         parameters: {
             query?: never;
@@ -2085,7 +2138,22 @@ export interface components {
             confidence: "verified" | "likely" | "unverified";
             source?: components["schemas"]["Source"];
         };
+        ContributionSourceInput: {
+            title: string;
+            url?: string | null;
+            publisher?: string | null;
+            license?: string | null;
+        };
+        PlaceContributionInput: {
+            claim: string;
+            source: components["schemas"]["ContributionSourceInput"];
+        };
         Source: {
+            /**
+             * Format: uuid
+             * @description 来源唯一编号（路由节点 source_ids 关联此字段）
+             */
+            readonly id?: string;
             title?: string;
             url?: string | null;
             publisher?: string | null;

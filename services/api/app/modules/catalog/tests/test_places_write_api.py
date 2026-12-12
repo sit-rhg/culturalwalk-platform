@@ -147,8 +147,10 @@ def test_create_fact_with_source(
     body = response.json()
     assert body["claim"].startswith("岳麓书院始建于")
     assert body["confidence"] == "verified"
+    assert uuid.UUID(body["sources"][0]["id"])
     assert body["sources"] == [
         {
+            "id": body["sources"][0]["id"],
             "title": "岳麓书院官网",
             "url": "https://example.edu.cn/history",
             "publisher": "湖南大学",
@@ -355,3 +357,144 @@ def test_url_only_source_title_fits_column(client: TestClient) -> None:
 
     assert response.status_code == 201, response.text
     assert response.json()["sources"][0]["title"] == long_url[:255]
+
+
+def _contribution_payload(**overrides) -> dict:
+    data = {
+        "claim": "实地探访得知书院西侧古亭修缮于清末。",
+        "source": {
+            "title": "岳麓山实地碑刻抄录",
+            "url": "https://example.com/inscription",
+            "publisher": "作者实地整理",
+        },
+    }
+    data.update(overrides)
+    return data
+
+
+def _verify_place(client: TestClient, place_id: str) -> None:
+    resp = client.patch(
+        f"{BASE}/{place_id}",
+        headers=_headers("editor"),
+        json={"status": "verified"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def test_contribute_fact_forced_unverified_and_exposes_source_id(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    """普通登录用户为已核验地点补来源：强制 unverified、返回 source.id、落审计。"""
+    place = _create_place(client)
+    _verify_place(client, place["id"])
+
+    headers = _headers("user")
+    resp = client.post(
+        f"{BASE}/{place['id']}/contributions",
+        headers=headers,
+        json=_contribution_payload(),
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["confidence"] == "unverified"
+    assert len(body["sources"]) == 1
+    source_id = body["sources"][0]["id"]
+    assert uuid.UUID(source_id)
+    assert body["sources"][0]["title"] == "岳麓山实地碑刻抄录"
+
+    # 公开地点详情立即可见该条待核实说法与 source.id
+    detail = client.get(f"{BASE}/{place['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["facts"][0]["sources"][0]["id"] == source_id
+    assert detail.json()["facts"][0]["confidence"] == "unverified"
+    assert _audit_actions(session_factory, body["id"]) == ["place.fact.contribute"]
+
+
+def test_contribute_fact_auth_draft_and_validation(client: TestClient) -> None:
+    """匿名 401、草稿点位 404、注入 confidence 或缺标题 422。"""
+    draft_place = _create_place(client)
+    assert (
+        client.post(
+            f"{BASE}/{draft_place['id']}/contributions",
+            json=_contribution_payload(),
+        ).status_code
+        == 401
+    )
+    draft_resp = client.post(
+        f"{BASE}/{draft_place['id']}/contributions",
+        headers=_headers("user"),
+        json=_contribution_payload(),
+    )
+    assert draft_resp.status_code == 404
+    assert draft_resp.json()["error"]["code"] == "PLACE_NOT_FOUND"
+
+    _verify_place(client, draft_place["id"])
+    # 不能通过额外字段伪造 confidence=verified
+    forged = client.post(
+        f"{BASE}/{draft_place['id']}/contributions",
+        headers=_headers("user"),
+        json={**_contribution_payload(), "confidence": "verified"},
+    )
+    assert forged.status_code == 422
+
+    # 缺来源标题或空白标题 -> 422
+    no_title = client.post(
+        f"{BASE}/{draft_place['id']}/contributions",
+        headers=_headers("user"),
+        json=_contribution_payload(source={"title": "   "}),
+    )
+    assert no_title.status_code == 422
+
+    # 缺 Idempotency-Key -> 422
+    no_key = client.post(
+        f"{BASE}/{draft_place['id']}/contributions",
+        headers={"Authorization": _headers("user")["Authorization"]},
+        json=_contribution_payload(),
+    )
+    assert no_key.status_code == 422
+
+
+def test_contribute_fact_idempotency_replay_and_conflict(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    """同 key 同参重放返回同 fact/source；同 key 异参或跨点位返回 409。"""
+    p1 = _create_place(client, name="岳麓书院")
+    p2 = _create_place(client, name="爱晚亭")
+    _verify_place(client, p1["id"])
+    _verify_place(client, p2["id"])
+
+    headers = _headers("user")
+    first = client.post(
+        f"{BASE}/{p1['id']}/contributions",
+        headers=headers,
+        json=_contribution_payload(),
+    )
+    assert first.status_code == 201, first.text
+
+    replay = client.post(
+        f"{BASE}/{p1['id']}/contributions",
+        headers=headers,
+        json=_contribution_payload(),
+    )
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["sources"][0]["id"] == first.json()["sources"][0]["id"]
+
+    diff_body = client.post(
+        f"{BASE}/{p1['id']}/contributions",
+        headers=headers,
+        json=_contribution_payload(claim="换一条说法"),
+    )
+    assert diff_body.status_code == 409
+    assert diff_body.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    diff_place = client.post(
+        f"{BASE}/{p2['id']}/contributions",
+        headers=headers,
+        json=_contribution_payload(),
+    )
+    assert diff_place.status_code == 409
+    assert diff_place.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    with session_factory() as db:
+        assert len(db.scalars(select(PlaceFact)).all()) == 1

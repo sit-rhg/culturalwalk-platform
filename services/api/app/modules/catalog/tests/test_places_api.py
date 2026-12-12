@@ -333,8 +333,10 @@ def test_detail_includes_facts_and_sources(
     ]
     verified, likely = detail["facts"]
     assert verified["confidence"] == "verified"
+    assert uuid.UUID(verified["sources"][0]["id"])
     assert verified["sources"] == [
         {
+            "id": verified["sources"][0]["id"],
             "title": "岳麓书院：百年实事求是，千载弦歌不绝",
             "url": "http://ccpd.china.com.cn/2023-10/08/content_42543919.html",
             "publisher": "中国网",
@@ -343,8 +345,10 @@ def test_detail_includes_facts_and_sources(
         }
     ]
     # 书志类来源没有 URL，序列化成 null 而不是空串
+    assert uuid.UUID(likely["sources"][0]["id"])
     assert likely["sources"] == [
         {
+            "id": likely["sources"][0]["id"],
             "title": "长沙市志",
             "url": None,
             "publisher": "地方志",

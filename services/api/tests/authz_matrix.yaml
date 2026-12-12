@@ -77,6 +77,18 @@ cases:
     json: {name: 匿名地点, lat: 28.19, lon: 112.95}
     note: 未登录不能写地点（连角色判断都轮不到）
 
+  - id: anon-contribute-place-fact
+    method: POST
+    path: /api/v1/places/{place_id}/contributions
+    actor: anonymous
+    scenario: verified_place_exists
+    expected: 401
+    expect_code: UNAUTHORIZED
+    json:
+      claim: 匿名补充资料
+      source: {title: 碑刻记录}
+    note: 未登录不能给地点补充待核实来源
+
   - id: anon-claim-review-task
     method: POST
     path: /api/v1/review/tasks/{task_id}/claim
@@ -353,6 +365,17 @@ cases:
     scenario: plan_owned_by_user
     expected: 200
     note: 普通用户读自己的行程应 200
+
+  - id: user-contribute-verified-place-fact
+    method: POST
+    path: /api/v1/places/{place_id}/contributions
+    actor: user
+    scenario: verified_place_exists
+    expected: 201
+    json:
+      claim: 普通作者补充实地见闻
+      source: {title: 实地走访记录}
+    note: 登录用户给已核验地点补充待核实来源应 201
 
   - id: user-patch-me
     method: PATCH

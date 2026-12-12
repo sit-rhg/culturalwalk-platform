@@ -32,6 +32,7 @@ from app.modules.catalog.models import (
 )
 from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.schemas import (
+    PlaceContributionCreateIn,
     PlaceCreateIn,
     PlaceDetailOut,
     PlaceFactCreateIn,
@@ -42,6 +43,7 @@ from app.modules.catalog.schemas import (
 
 IDEMPOTENCY_SCOPE_PLACE = "place.create"
 IDEMPOTENCY_SCOPE_FACT = "place.fact.create"
+IDEMPOTENCY_SCOPE_CONTRIBUTE = "place.fact.contribute"
 
 
 def _request_fingerprint(payload: object) -> str:
@@ -49,8 +51,9 @@ def _request_fingerprint(payload: object) -> str:
 
     用规范化 JSON（键排序、UTF-8）算 sha256，避免 dict 顺序影响判定。
     """
+    raw = payload if isinstance(payload, dict) else payload.model_dump(mode="json")  # type: ignore[attr-defined]
     canonical = json.dumps(
-        payload.model_dump(mode="json"),  # type: ignore[attr-defined]
+        raw,
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -340,6 +343,64 @@ class CatalogService:
                     "place_id": str(place.id),
                     "claim": payload.claim,
                     "confidence": payload.confidence,
+                    "source_url": source.url if source is not None else None,
+                }
+            ),
+            request_id=request_id,
+        )
+        self._finish_idempotent(record, fact.id)
+        return _fact_out(fact)
+
+    def contribute_fact(
+        self,
+        place_id: uuid.UUID,
+        payload: PlaceContributionCreateIn,
+        *,
+        actor: CurrentUser,
+        request_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> PlaceFactOut:
+        """普通登录用户补充待核实事实与来源：只开放给已核验点位，强制 unverified。"""
+        fingerprint_payload = {"place_id": str(place_id), **payload.model_dump(mode="json")}
+        record, replayed = self._start_idempotent(
+            actor=actor,
+            scope=IDEMPOTENCY_SCOPE_CONTRIBUTE,
+            key=idempotency_key,
+            payload=fingerprint_payload,
+            object_type="place_fact",
+            load=lambda item: self.repo.get_fact(item.object_id) if item.object_id else None,
+        )
+        if replayed is not None:
+            return _fact_out(replayed)
+
+        place = self.repo.get_place(place_id)
+        # 只能给已核验（公开可见）点位补充；草稿点位按不存在处理，不泄露存在性。
+        if place is None or place.status != PlaceStatus.VERIFIED:
+            raise NotFound("地点不存在", code="PLACE_NOT_FOUND")
+
+        source, created = _source_for(self, payload.source)
+        fact = PlaceFact(
+            place_id=place.id,
+            claim=payload.claim,
+            confidence=FactConfidence.UNVERIFIED,
+            source=source,
+        )
+        if created and source is not None:
+            self.repo.add_source(source)
+        self.repo.add_fact(fact)
+        audit.write(
+            self.db,
+            action="place.fact.contribute",
+            object_type="place_fact",
+            object_id=str(fact.id),
+            actor_id=actor.id,
+            actor_username=actor.username,
+            after_hash=audit.AuditService.digest(
+                {
+                    "place_id": str(place.id),
+                    "claim": payload.claim,
+                    "confidence": FactConfidence.UNVERIFIED.value,
+                    "source_id": str(source.id) if source is not None else None,
                     "source_url": source.url if source is not None else None,
                 }
             ),
