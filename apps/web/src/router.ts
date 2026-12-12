@@ -37,6 +37,12 @@ const routes: RouteRecordRaw[] = [
     meta: { nav: 'planner' },
   },
   {
+    path: '/plans/shared/:token',
+    name: 'plan-shared',
+    component: () => import('@/pages/plan-shared/index.vue'),
+    meta: { nav: 'planner' },
+  },
+  {
     path: '/authoring',
     name: 'authoring',
     component: () => import('@/pages/authoring/index.vue'),

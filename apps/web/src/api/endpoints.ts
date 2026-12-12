@@ -12,6 +12,9 @@ import {
   type Page,
   type PlaceDetail,
   type PlaceFact,
+  type Plan,
+  type PlanDetail,
+  type PlanShare,
   type Publication,
   type PublicationSummary,
   type ReviewTask,
@@ -19,6 +22,7 @@ import {
   type RouteDraft,
   type RouteDraftDetail,
   type RouteSummary,
+  type SharedPlanDetail,
   type Submission,
   type SubmissionDetail,
   type UserProfile,
@@ -210,7 +214,33 @@ export async function markNotificationRead(notification: { id?: string; read_at?
   return applyNotificationRead(notification)
 }
 
-/** 用户主页：后端 `identity/router.py` 的端点被注释掉了（404），暂时仍由演示数据兜底。 */
 export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   return api.get<UserProfile>(`/users/${seg(userId)}/profile`)
+}
+
+export async function fetchMyPlans(
+  params: { cursor?: string; limit?: number } = {},
+): Promise<Page<Plan>> {
+  const search = new URLSearchParams()
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<Plan>>(`/plans${suffix}`))
+}
+
+export async function fetchPlanDetail(planId: string): Promise<PlanDetail> {
+  return api.get<PlanDetail>(`/plans/${seg(planId)}`)
+}
+
+export async function deletePlan(planId: string): Promise<void> {
+  await api.del<void>(`/plans/${seg(planId)}`)
+}
+
+export async function sharePlan(planId: string): Promise<PlanShare> {
+  return api.post<PlanShare>(`/plans/${seg(planId)}/share`)
+}
+
+export async function fetchSharedPlan(shareToken: string): Promise<SharedPlanDetail> {
+  return api.get<SharedPlanDetail>(`/plans/shared/${seg(shareToken)}`)
 }

@@ -6,7 +6,13 @@ import { useRouter } from 'vue-router'
 import type { Schemas } from '@/api/types'
 
 import { errorMessage as readError } from '@/api/adapters'
-import { fetchUserProfile, markNotificationRead } from '@/api/endpoints'
+import {
+  deletePlan as apiDeletePlan,
+  fetchMyPlans,
+  fetchUserProfile,
+  markNotificationRead,
+} from '@/api/endpoints'
+import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError, api } from '@/shared/api'
 import { isDemo, pendingEndpoint } from '@/shared/capabilities'
 import { relativeTime, shortDate } from '@/shared/format'
@@ -30,6 +36,7 @@ import {
 type User = Schemas['User']
 type UserProfile = Schemas['UserProfile']
 type Notification = Schemas['Notification']
+type Plan = Schemas['Plan']
 
 const router = useRouter()
 
@@ -40,6 +47,8 @@ const actionError = ref('')
 const me = ref<User | null>(null)
 const profile = ref<UserProfile | null>(null)
 const notifications = ref<Notification[]>([])
+const plans = ref<Plan[]>([])
+const deletingPlanId = ref<string | null>(null)
 const markingId = ref<string | null>(null)
 const loggingOut = ref(false)
 
@@ -58,6 +67,22 @@ function describe(error: unknown, fallback: string): string {
   return readError(error, fallback)
 }
 
+function cityName(code: string | undefined): string {
+  return CITY_OPTIONS.find((city) => city.value === code)?.label ?? code ?? ''
+}
+
+function planStateLabel(state: Plan['state'] | undefined): string {
+  if (state === 'READY') return '已生成'
+  if (state === 'GENERATING') return '生成中'
+  if (state === 'FAILED') return '生成失败'
+  return '草稿'
+}
+
+function budgetYuan(fen: number | undefined): string {
+  if (fen == null) return '—'
+  return '¥' + Math.round(fen / 100)
+}
+
 async function load(): Promise<void> {
   if (!isLoggedIn.value) {
     needsLogin.value = true
@@ -68,13 +93,15 @@ async function load(): Promise<void> {
   try {
     const user = await api.get<User>('/users/me')
     me.value = user
-    const [loadedProfile, loadedNotifications] = await Promise.all([
+    const [loadedProfile, loadedNotifications, loadedPlans] = await Promise.all([
       // 真接口 404 之前先由 api.mock 兜住，页面照样画得出来
       fetchUserProfile(user.id),
       api.get<{ items: Notification[] }>('/notifications?limit=20'),
+      fetchMyPlans({ limit: 5 }).catch(() => ({ items: [] as Plan[], nextCursor: null })),
     ])
     if (loadedProfile) profile.value = loadedProfile
     notifications.value = loadedNotifications.items ?? []
+    plans.value = loadedPlans.items ?? []
     needsLogin.value = false
   } catch (error) {
     // 令牌过期时后端回 401：退回未登录态，而不是甩一屏红字
@@ -98,6 +125,20 @@ async function markRead(item: Notification): Promise<void> {
     actionError.value = describe(error, '标记失败，请重试')
   } finally {
     markingId.value = null
+  }
+}
+
+async function removePlan(planId: string): Promise<void> {
+  if (deletingPlanId.value) return
+  deletingPlanId.value = planId
+  actionError.value = ''
+  try {
+    await apiDeletePlan(planId)
+    plans.value = plans.value.filter((item) => item.id !== planId)
+  } catch (error) {
+    actionError.value = describe(error, '删除行程失败，请重试')
+  } finally {
+    deletingPlanId.value = null
   }
 }
 
@@ -186,6 +227,38 @@ onMounted(load)
             {{ markingId === item.id ? '处理中…' : '标为已读' }}
           </button>
           <span v-else class="muted read-flag">已读</span>
+        </li>
+      </ul>
+
+      <h3 class="section-title">
+        我的行程
+        <RouterLink v-if="plans.length" class="section-more" to="/planner">全部</RouterLink>
+      </h3>
+      <EmptyState v-if="!plans.length" title="还没有规划行程" hint="让四位助手帮你排一版文化漫游">
+        <RouterLink class="btn small" to="/planner">去规划</RouterLink>
+      </EmptyState>
+      <ul v-else class="list">
+        <li v-for="item in plans" :key="item.id" class="card plan-card">
+          <div class="plan-main">
+            <div class="row plan-head">
+              <strong>{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
+              <span class="badge">{{ planStateLabel(item.state) }}</span>
+            </div>
+            <p class="muted plan-meta">
+              预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
+            </p>
+          </div>
+          <div class="row plan-actions">
+            <RouterLink class="btn ghost small" :to="`/planner?planId=${item.id}`">查看</RouterLink>
+            <button
+              class="btn ghost small"
+              type="button"
+              :disabled="deletingPlanId === item.id"
+              @click="removePlan(item.id)"
+            >
+              {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
+            </button>
+          </div>
         </li>
       </ul>
 
@@ -332,6 +405,39 @@ onMounted(load)
 
 .route-link p {
   margin: 6px 0 0;
+}
+
+.section-more {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--brand);
+}
+
+.plan-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.plan-main {
+  min-width: 0;
+}
+
+.plan-head {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-meta {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.plan-actions {
+  gap: 6px;
 }
 
 .admin-entry,

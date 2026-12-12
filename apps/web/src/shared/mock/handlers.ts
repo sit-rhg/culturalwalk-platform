@@ -530,6 +530,28 @@ const table: Array<[string, string, Handler]> = [
     return found
   }],
 
+  ['GET', '/plans', ({ user }) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    return { items: Array.from(state.plans.values()), next_cursor: null }
+  }],
+
+  ['GET', '/plans/shared/:share_token', (_ctx, params) => {
+    for (const plan of state.plans.values()) {
+      if (plan.share_token === params.share_token) {
+        return {
+          city: plan.city ?? 'changsha',
+          days: plan.days ?? 1,
+          people: plan.people ?? 1,
+          budget_total: plan.budget_total ?? 0,
+          cost: plan.cost ?? { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 },
+          days_plan: plan.days_plan ?? [],
+          created_at: plan.created_at ?? nowIso(),
+        }
+      }
+    }
+    throw new MockError(404, 'NOT_FOUND', '分享链接无效或已失效')
+  }],
+
   ['POST', '/plans', async ({ body, user }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '登录后才能生成行程')
     const input = body as unknown as PlanInput
@@ -546,6 +568,20 @@ const table: Array<[string, string, Handler]> = [
     const plan = state.plans.get(params.plan_id)
     if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
     return plan
+  }],
+
+  ['DELETE', '/plans/:plan_id', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    if (!state.plans.delete(params.plan_id)) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    return undefined
+  }],
+
+  ['POST', '/plans/:plan_id/share', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const plan = state.plans.get(params.plan_id)
+    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    if (!plan.share_token) plan.share_token = 'mocksharetoken' + makeId('s')
+    return { share_token: plan.share_token, share_path: '/plans/shared/' + plan.share_token }
   }],
 
   ['POST', '/plans/:plan_id/to-draft', ({ user }, params) => {

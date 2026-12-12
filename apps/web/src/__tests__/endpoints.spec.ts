@@ -479,3 +479,81 @@ describe('创作页：草稿节点保存的乐观锁', () => {
     expect(fact.sources?.[0]?.id).toBe('s-9')
   })
 })
+
+describe('行程规划域：列表 / 详情 / 删除 / 分享 / 公开只读', () => {
+  it('fetchMyPlans / fetchPlanDetail / deletePlan 对齐契约路径与分页', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          items: [
+            {
+              id: 'plan-1',
+              city: 'changsha',
+              days: 2,
+              people: 2,
+              budget_total: 80000,
+              state: 'READY',
+              created_at: '2026-10-01T02:00:00Z',
+            },
+          ],
+          next_cursor: 'cursor-plan',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: 'plan-1',
+          city: 'changsha',
+          days: 2,
+          people: 2,
+          budget_total: 80000,
+          state: 'READY',
+          steps: [{ agent: 'researcher', status: 'done', duration_ms: 120 }],
+          days_plan: [],
+        }),
+      )
+      .mockResolvedValueOnce(emptyResponse(204))
+
+    const page = await endpoints.fetchMyPlans({ limit: 5 })
+    expect(urlOf(0)).toBe('/api/v1/plans?limit=5')
+    expect(page.items[0].id).toBe('plan-1')
+    expect(page.nextCursor).toBe('cursor-plan')
+
+    const detail = await endpoints.fetchPlanDetail('plan-1')
+    expect(urlOf(1)).toBe('/api/v1/plans/plan-1')
+    expect(detail.steps?.[0]?.agent).toBe('researcher')
+
+    await endpoints.deletePlan('plan-1')
+    expect(urlOf(2)).toBe('/api/v1/plans/plan-1')
+    expect(initOf(2).method).toBe('DELETE')
+  })
+
+  it('sharePlan 与公开 fetchSharedPlan 对齐契约路径与字段', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          share_token: 'tok-xyz',
+          share_path: '/plans/shared/tok-xyz',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          city: 'changsha',
+          days: 2,
+          people: 2,
+          budget_total: 60000,
+          days_plan: [],
+          cost: { min: 1000, max: 2000, unknown_count: 0 },
+          created_at: '2026-10-01T02:00:00Z',
+        }),
+      )
+
+    const share = await endpoints.sharePlan('plan-1')
+    expect(urlOf(0)).toBe('/api/v1/plans/plan-1/share')
+    expect(initOf(0).method).toBe('POST')
+    expect(share.share_path).toBe('/plans/shared/tok-xyz')
+
+    const shared = await endpoints.fetchSharedPlan('tok-xyz')
+    expect(urlOf(1)).toBe('/api/v1/plans/shared/tok-xyz')
+    expect(shared.city).toBe('changsha')
+  })
+})
