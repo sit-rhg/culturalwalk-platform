@@ -256,7 +256,33 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** 更新当前用户资料（个人简介） */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UserUpdateInput"];
+                };
+            };
+            responses: {
+                /** @description 更新后的用户资料 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["User"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                422: components["responses"]["Validation"];
+            };
+        };
         trace?: never;
     };
     "/users/{user_id}/profile": {
@@ -1992,6 +2018,9 @@ export interface components {
             bio?: string | null;
             /** Format: date-time */
             created_at?: string;
+        };
+        UserUpdateInput: {
+            bio?: string | null;
         };
         UserProfile: {
             user: components["schemas"]["User"];

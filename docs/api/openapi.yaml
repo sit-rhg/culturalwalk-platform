@@ -143,6 +143,24 @@ paths:
               schema: { $ref: "#/components/schemas/User" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [users]
+      summary: 更新当前用户资料（个人简介）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserUpdateInput" }
+      responses:
+        "200":
+          description: 更新后的用户资料
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /users/{user_id}/profile:
     get:
@@ -1183,6 +1201,12 @@ components:
         role: { type: string, enum: [user, editor, admin] }
         bio: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
+
+    UserUpdateInput:
+      type: object
+      additionalProperties: false
+      properties:
+        bio: { type: [string, "null"], maxLength: 200 }
 
     UserProfile:
       type: object

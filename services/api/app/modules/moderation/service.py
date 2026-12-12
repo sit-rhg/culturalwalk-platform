@@ -72,7 +72,7 @@ from app.modules.routes.service import RoutesService
 
 # 允许的审核角色。仓库只有 user/editor/admin 三种角色，没有独立的 reviewer：
 # reviewer 的职责按 docs/00 §5 由 editor/admin 承担（admin 是 editor 的超集，
-# 见 core/deps.CurrentUser.is_admin）。这里不放宽成 user。
+# 见 core/deps.CurrentUser.is_staff）。这里不放宽成 user。
 _REVIEW_ROLES = ("editor", "admin")
 
 # docs/02 §3.2：终态不能再流转。重投只顶掉仍在流程里的投稿。
@@ -629,7 +629,7 @@ class ModerationService:
         if submission is None:
             raise NotFound("投稿不存在", code="SUBMISSION_NOT_FOUND")
         viewer_id = _user_id_of(viewer)
-        if submission.submitted_by != viewer_id and not viewer.is_admin():
+        if submission.submitted_by != viewer_id and not viewer.is_staff():
             raise Forbidden("只能查看自己的投稿", code="SUBMISSION_FORBIDDEN")
 
         version = self.db.get(RouteVersion, submission.version_id)

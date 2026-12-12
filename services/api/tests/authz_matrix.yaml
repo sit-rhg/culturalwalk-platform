@@ -18,6 +18,16 @@
 #   note        一句话说明：这条在守什么
 cases:
   # ===== 匿名访问需要登录的写接口：先答"你是谁"，不能退化成 403 =====
+  - id: anon-patch-me
+    method: PATCH
+    path: /api/v1/users/me
+    actor: anonymous
+    scenario: none
+    expected: 401
+    expect_code: UNAUTHORIZED
+    json: {bio: 匿名改简介}
+    note: 未登录不能修改当前用户简介
+
   - id: anon-create-draft
     method: POST
     path: /api/v1/route-drafts
@@ -343,6 +353,15 @@ cases:
     scenario: plan_owned_by_user
     expected: 200
     note: 普通用户读自己的行程应 200
+
+  - id: user-patch-me
+    method: PATCH
+    path: /api/v1/users/me
+    actor: user
+    scenario: none
+    expected: 200
+    json: {bio: 热爱湖湘古建筑与老街漫步}
+    note: 登录用户修改自己的简介应 200
 
   - id: user-delete-own-plan
     method: DELETE

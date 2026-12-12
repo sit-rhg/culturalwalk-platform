@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Response, status
+from fastapi import APIRouter, Header, Request, Response, status
 
 from app.core.db import DbDep
 from app.core.deps import CurrentUser, CurrentUserDep, LogoutUserDep
@@ -21,6 +21,7 @@ from app.modules.identity.schemas import (
     TokenPairOut,
     UserOut,
     UserProfileOut,
+    UserUpdateIn,
 )
 from app.modules.identity.service import IdentityService, IssuedTokens
 
@@ -92,13 +93,21 @@ def _session_id_of(user: CurrentUser) -> uuid.UUID | None:
         return None
 
 
+def _request_id(request: Request) -> str | None:
+    return getattr(request.state, "request_id", None)
+
+
 @auth_router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="退出登录")
-def logout(user: LogoutUserDep, db: DbDep, idempotency_key: IdempotencyKey) -> Response:
+def logout(
+    request: Request, user: LogoutUserDep, db: DbDep, idempotency_key: IdempotencyKey
+) -> Response:
     # 契约里 logout 没有请求体：退哪一次会话完全由令牌里的 sid 决定
     IdentityService(db).logout(
         user_id=_user_id_of(user),
         session_id=_session_id_of(user),
         idempotency_key=idempotency_key,
+        actor_username=user.username,
+        request_id=_request_id(request),
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -107,6 +116,17 @@ def logout(user: LogoutUserDep, db: DbDep, idempotency_key: IdempotencyKey) -> R
 def me(user: CurrentUserDep, db: DbDep) -> UserOut:
     # 库里没有这行、或账号已停用，都抛 Unauthorized：令牌有效不代表这个身份还在。
     return UserOut.model_validate(IdentityService(db).require_active_user(_user_id_of(user)))
+
+
+@users_router.patch("/me", response_model=UserOut, summary="更新当前用户资料（个人简介）")
+def update_me(payload: UserUpdateIn, request: Request, user: CurrentUserDep, db: DbDep) -> UserOut:
+    updated = IdentityService(db).update_profile(
+        user_id=_user_id_of(user),
+        bio=payload.bio,
+        update_bio="bio" in payload.model_fields_set,
+        request_id=_request_id(request),
+    )
+    return UserOut.model_validate(updated)
 
 
 @users_router.get(

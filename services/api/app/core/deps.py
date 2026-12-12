@@ -46,7 +46,7 @@ class CurrentUser:
     # 这个声明就是"该退哪一次会话"的唯一线索。
     session_id: str | None = None
 
-    def is_admin(self) -> bool:
+    def is_staff(self) -> bool:
         return self.role in {"admin", "editor"}
 
 

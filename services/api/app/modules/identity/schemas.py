@@ -45,6 +45,14 @@ class RefreshIn(BaseModel):
     refresh_token: str
 
 
+class UserUpdateIn(BaseModel):
+    """PATCH /users/me 的请求体：当前只允许修改个人简介。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bio: str | None = Field(default=None, max_length=200)
+
+
 class UserOut(BaseModel):
     """openapi.yaml#User。required 只有 id / username / role，其余可空。"""
 
