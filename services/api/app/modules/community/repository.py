@@ -10,7 +10,12 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.modules.community.models import Comment, CommentStatus, Favorite
+from app.modules.community.models import (
+    Comment,
+    CommentStatus,
+    CommunityIdempotencyResponse,
+    Favorite,
+)
 
 # ⚠️ 已知的跨模块 import models：routes 模块没有公开的「已发布路线」读服务
 # （RoutesService 只有草稿自己的 CRUD），而社区必须能按已发布态列路线。
@@ -136,6 +141,25 @@ class CommunityRepository:
             .group_by(Favorite.route_id)
         )
         return {route_id: int(total) for route_id, total in self.db.execute(stmt)}
+
+    # ---------- 写操作幂等响应 ----------
+
+    def get_idempotency_response(
+        self, *, actor_id: uuid.UUID, scope: str, key: str
+    ) -> CommunityIdempotencyResponse | None:
+        stmt = select(CommunityIdempotencyResponse).where(
+            CommunityIdempotencyResponse.actor_id == actor_id,
+            CommunityIdempotencyResponse.scope == scope,
+            CommunityIdempotencyResponse.key == key,
+        )
+        return self.db.scalars(stmt).first()
+
+    def add_idempotency_response(
+        self, record: CommunityIdempotencyResponse
+    ) -> CommunityIdempotencyResponse:
+        self.db.add(record)
+        self.db.flush()
+        return record
 
     # ---------- 已发布路线（跨模块读 publications + routes 的表，原因见文件头） ----------
 

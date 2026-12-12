@@ -1464,6 +1464,9 @@ export interface paths {
                     };
                 };
                 401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -1505,7 +1508,11 @@ export interface paths {
                         "application/json": components["schemas"]["Comment"];
                     };
                 };
+                401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -1545,6 +1552,10 @@ export interface paths {
                     };
                     content?: never;
                 };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         /** 取消收藏 */
@@ -2278,6 +2289,8 @@ export interface components {
                     stay_minutes?: number;
                     transport?: string;
                     place?: components["schemas"]["PlaceDetail"];
+                    note?: string | null;
+                    source_ids?: string[];
                     price_min?: number | null;
                     price_max?: number | null;
                     /** @enum {string} */

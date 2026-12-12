@@ -16,7 +16,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -38,8 +38,14 @@ from app.core.pagination import (
     encode_payload,
 )
 from app.modules.audit.service import AuditService
+from app.modules.catalog.schemas import PlaceDetailOut
 from app.modules.catalog.service import CatalogService
-from app.modules.community.models import Comment, CommentStatus, Favorite
+from app.modules.community.models import (
+    Comment,
+    CommentStatus,
+    CommunityIdempotencyResponse,
+    Favorite,
+)
 from app.modules.community.repository import (
     CommentPosition,
     CommunityRepository,
@@ -60,6 +66,8 @@ from app.modules.routes.models import RouteVersion
 from app.modules.routes.schemas import CostSummaryOut
 
 MAX_COMMENT_LENGTH = 500
+_IDEMPOTENCY_SCOPE_PIN = "comment.pin"
+_IDEMPOTENCY_SCOPE_FAVORITE = "route.favorite"
 # 平台目前只收录长沙；按别的城市筛时返回空页而不是把全量当结果。
 _CITY_ALIASES = frozenset({"changsha", "长沙", "长沙市"})
 # 一次查询最多扫 10 批候选；防止「筛选条件极严 + 大表」时单次请求无限翻页。
@@ -122,6 +130,56 @@ def _actor_id(user: CurrentUser) -> uuid.UUID:
         return uuid.UUID(user.id)
     except ValueError as exc:
         raise Unauthorized("登录已失效，请重新登录") from exc
+
+
+def _normalize_idempotency_key(raw: str) -> str:
+    key = raw.strip()
+    if not 8 <= len(key) <= 64:
+        raise ValidationFailed(
+            "Idempotency-Key 长度必须是 8-64 个字符",
+            details=[{"field": "Idempotency-Key", "reason": "长度必须是 8-64"}],
+        )
+    return key
+
+
+def _parse_source_ids(raw: object) -> list[uuid.UUID]:
+    if not isinstance(raw, list):
+        return []
+    result: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for item in raw:
+        try:
+            parsed = item if isinstance(item, uuid.UUID) else uuid.UUID(str(item))
+        except ValueError:
+            continue
+        if parsed not in seen:
+            seen.add(parsed)
+            result.append(parsed)
+    return result
+
+
+def _resolve_node_confidence(
+    place: PlaceDetailOut | None, node_source_ids: list[uuid.UUID]
+) -> Literal["verified", "likely", "unverified"]:
+    """根据节点绑定来源与地点事实聚合计算真实可信度，不再恒返 None。"""
+    if place is None:
+        return "unverified"
+    sourced_facts = [fact for fact in place.facts if fact.sources]
+    if node_source_ids:
+        bound = set(node_source_ids)
+        candidates = [
+            fact
+            for fact in sourced_facts
+            if any(src.id in bound for src in fact.sources if src.id is not None)
+        ]
+    else:
+        candidates = sourced_facts
+    confidences = {fact.confidence for fact in candidates}
+    if "verified" in confidences:
+        return "verified"
+    if "likely" in confidences:
+        return "likely"
+    return "unverified"
 
 
 def _encode_comment_cursor(comment: Comment) -> str:
@@ -355,8 +413,9 @@ class CommunityService:
         route_id: uuid.UUID,
         body: str,
         user: CurrentUser,
-        idempotency_key: str | None = None,
+        idempotency_key: str,
     ) -> CommentOut:
+        key = _normalize_idempotency_key(idempotency_key)
         self._require_published(route_id)
         cleaned = body.strip()
         if not cleaned:
@@ -370,27 +429,24 @@ class CommunityService:
                 details=[{"field": "body", "reason": f"最多 {MAX_COMMENT_LENGTH} 字"}],
             )
         actor_id = _actor_id(user)
-        request_hash = hashlib.sha256(cleaned.encode()).hexdigest()
-        if idempotency_key is not None:
-            existing = self.repo.get_comment_by_idempotency(user_id=actor_id, key=idempotency_key)
-            if existing is not None:
-                return self._replay_comment(existing, request_hash)
+        request_hash = hashlib.sha256(f"{route_id}:{cleaned}".encode()).hexdigest()
+        existing = self.repo.get_comment_by_idempotency(user_id=actor_id, key=key)
+        if existing is not None:
+            return self._replay_comment(existing, request_hash)
         comment = Comment(
             route_id=route_id,
             user_id=actor_id,
             body=cleaned,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash if idempotency_key is not None else None,
+            idempotency_key=key,
+            request_hash=request_hash,
         )
-        self.repo.add_comment(comment)
         try:
-            self.db.flush()
+            with self.db.begin_nested():
+                self.repo.add_comment(comment)
+                self.db.flush()
         except IntegrityError:
-            # 并发同 key：唯一约束让一个先落库，后到的回滚后回放赢家。
-            self.db.rollback()
-            if idempotency_key is None:
-                raise
-            winner = self.repo.get_comment_by_idempotency(user_id=actor_id, key=idempotency_key)
+            # 并发同 key：SAVEPOINT 回滚后回放赢家，不破坏外层事务。
+            winner = self.repo.get_comment_by_idempotency(user_id=actor_id, key=key)
             if winner is None:
                 raise
             return self._replay_comment(winner, request_hash)
@@ -405,7 +461,7 @@ class CommunityService:
         return self._comment_out(comment)
 
     def _replay_comment(self, comment: Comment, request_hash: str) -> CommentOut:
-        """同 key 同 body 回放原评论；同 key 不同 body 报 409，不能悄悄换内容。"""
+        """同 key 同路线同 body 回放原评论；同 key 换路线或换内容报 409。"""
         if comment.request_hash != request_hash:
             raise Conflict(
                 "这个 Idempotency-Key 已经用于另一条评论，请换一个新的 key",
@@ -413,19 +469,88 @@ class CommunityService:
                 details=[
                     {
                         "field": "Idempotency-Key",
-                        "reason": "already_used_with_different_body",
+                        "reason": "already_used_with_different_request",
                     }
                 ],
             )
         return self._comment_out(comment)
 
-    def pin_comment(self, *, comment_id: uuid.UUID, user: CurrentUser) -> CommentOut:
+    def _check_idempotent_replay(
+        self,
+        *,
+        actor_id: uuid.UUID,
+        scope: str,
+        key: str,
+        request_hash: str,
+    ) -> CommunityIdempotencyResponse | None:
+        record = self.repo.get_idempotency_response(actor_id=actor_id, scope=scope, key=key)
+        if record is None:
+            return None
+        if record.request_hash != request_hash:
+            raise Conflict(
+                "这个 Idempotency-Key 已经用于其他请求，请换一个新的 key",
+                code="IDEMPOTENCY_KEY_REUSED",
+                details=[
+                    {
+                        "field": "Idempotency-Key",
+                        "reason": "already_used_with_different_request",
+                    }
+                ],
+            )
+        return record
+
+    def _remember_idempotent_response(
+        self,
+        *,
+        actor_id: uuid.UUID,
+        scope: str,
+        key: str,
+        request_hash: str,
+        status_code: int,
+        body: dict[str, Any] | None,
+    ) -> CommunityIdempotencyResponse | None:
+        """落库首次响应快照；若并发下已被另一路抢先写入，返回赢家记录供调用方重放或 409。"""
+        record = CommunityIdempotencyResponse(
+            actor_id=actor_id,
+            scope=scope,
+            key=key,
+            request_hash=request_hash,
+            response_status=status_code,
+            response_body=body,
+        )
+        try:
+            with self.db.begin_nested():
+                self.repo.add_idempotency_response(record)
+        except IntegrityError:
+            winner = self._check_idempotent_replay(
+                actor_id=actor_id, scope=scope, key=key, request_hash=request_hash
+            )
+            if winner is None:
+                raise
+            return winner
+        return None
+
+    def pin_comment(
+        self, *, comment_id: uuid.UUID, user: CurrentUser, idempotency_key: str
+    ) -> CommentOut:
+        key = _normalize_idempotency_key(idempotency_key)
+        actor_id = _actor_id(user)
+        request_hash = hashlib.sha256(f"pin:{comment_id}".encode()).hexdigest()
+        replayed = self._check_idempotent_replay(
+            actor_id=actor_id,
+            scope=_IDEMPOTENCY_SCOPE_PIN,
+            key=key,
+            request_hash=request_hash,
+        )
+        if replayed is not None:
+            return CommentOut.model_validate(replayed.response_body)
+
         comment = self.repo.get_comment(comment_id)
         if comment is None or comment.status != CommentStatus.VISIBLE:
             raise NotFound("评论不存在", code="COMMENT_NOT_FOUND")
         version = self._require_published(comment.route_id)
         owner_id = self.repo.draft_owners([version.draft_id]).get(version.draft_id)
-        if owner_id is None or owner_id != _actor_id(user):
+        if owner_id is None or owner_id != actor_id:
             # 403 而不是 404：评论已经公开存在，装作没有反而让作者困惑。
             raise Forbidden("只有路线作者可以置顶评论", code="NOT_ROUTE_AUTHOR")
         if not comment.pinned:
@@ -449,31 +574,62 @@ class CommunityService:
                 user=user,
                 after={"route_id": str(comment.route_id), "pinned": True},
             )
-            self.db.commit()
-        return self._comment_out(comment)
+        out = self._comment_out(comment)
+        winner = self._remember_idempotent_response(
+            actor_id=actor_id,
+            scope=_IDEMPOTENCY_SCOPE_PIN,
+            key=key,
+            request_hash=request_hash,
+            status_code=200,
+            body=out.model_dump(mode="json"),
+        )
+        if winner is not None:
+            return CommentOut.model_validate(winner.response_body)
+        self.db.commit()
+        return out
 
     # ---------- 收藏 ----------
 
-    def add_favorite(self, *, route_id: uuid.UUID, user: CurrentUser) -> None:
-        self._require_published(route_id)
+    def add_favorite(self, *, route_id: uuid.UUID, user: CurrentUser, idempotency_key: str) -> None:
+        key = _normalize_idempotency_key(idempotency_key)
         actor_id = _actor_id(user)
-        if self.repo.get_favorite(user_id=actor_id, route_id=route_id) is not None:
-            # 幂等：重复收藏不报错、不重复写审计（没有状态变化）。
+        request_hash = hashlib.sha256(f"favorite:{route_id}".encode()).hexdigest()
+        replayed = self._check_idempotent_replay(
+            actor_id=actor_id,
+            scope=_IDEMPOTENCY_SCOPE_FAVORITE,
+            key=key,
+            request_hash=request_hash,
+        )
+        if replayed is not None:
             return
-        try:
+
+        self._require_published(route_id)
+        if self.repo.get_favorite(user_id=actor_id, route_id=route_id) is None:
+            inserted = False
             favorite = Favorite(user_id=actor_id, route_id=route_id)
-            self.repo.add_favorite(favorite)
-            self.db.flush()
-        except IntegrityError:
-            # 并发下另一个请求先落了同一条收藏，唯一约束替我们做了幂等。
-            self.db.rollback()
-            return
-        self._audit(
-            action="favorite.create",
-            object_type="favorite",
-            object_id=favorite.id,
-            user=user,
-            after={"user_id": str(actor_id), "route_id": str(route_id)},
+            try:
+                with self.db.begin_nested():
+                    self.repo.add_favorite(favorite)
+                    self.db.flush()
+                    inserted = True
+            except IntegrityError:
+                # 并发下另一个请求先落了同一条收藏，唯一约束替我们做了幂等。
+                inserted = False
+            if inserted:
+                self._audit(
+                    action="favorite.create",
+                    object_type="favorite",
+                    object_id=favorite.id,
+                    user=user,
+                    after={"user_id": str(actor_id), "route_id": str(route_id)},
+                )
+        self._remember_idempotent_response(
+            actor_id=actor_id,
+            scope=_IDEMPOTENCY_SCOPE_FAVORITE,
+            key=key,
+            request_hash=request_hash,
+            status_code=204,
+            body=None,
         )
         self.db.commit()
 
@@ -554,6 +710,7 @@ class CommunityService:
                 # 但条目要保留并标 place_missing，否则行程里突然少一站、position
                 # 出现空洞；也不因为「节点里有个无效 place_id」整条路线 500。
                 place = None
+            node_source_ids = _parse_source_ids(node.get("source_ids"))
             items.append(
                 RouteDayItemOut(
                     position=_optional_int(node.get("position")) or index,
@@ -562,9 +719,11 @@ class CommunityService:
                     transport=_optional_str(node.get("transport")),
                     place=place,
                     place_missing=place is None,
+                    note=_optional_str(node.get("note")),
+                    source_ids=node_source_ids,
                     price_min=_optional_int(node.get("price_min")),
                     price_max=_optional_int(node.get("price_max")),
-                    confidence=None,
+                    confidence=_resolve_node_confidence(place, node_source_ids),
                 )
             )
         return [RouteDayOut(day_index=1, items=items)] if items else []

@@ -38,14 +38,13 @@ router = APIRouter(tags=["community"])
 router.include_router(_routes_router)
 router.include_router(_comments_router)
 
-# 契约把 Idempotency-Key 标成必填；但本轮没有 idempotency 表去存 key→响应，
-# 为了不把请求挡在 422 上，先做成可选接收、不做重放去重（见交付报告「存疑」）。
 IdempotencyKey = Annotated[
-    str | None,
+    str,
     Header(
         alias="Idempotency-Key",
+        min_length=8,
         max_length=64,
-        description="契约要求必填；当前实现接受但不按 key 重放（幂等由状态本身保证）",
+        description="同一请求重试时带上同一个 key，服务端返回首次结果",
     ),
 ]
 
@@ -180,7 +179,7 @@ def create_comment(
     payload: CommentCreate,
     user: CurrentUserDep,
     db: DbDep,
-    idempotency_key: IdempotencyKey = None,
+    idempotency_key: IdempotencyKey,
 ) -> CommentOut:
     return CommunityService(db).create_comment(
         route_id=route_id,
@@ -195,9 +194,13 @@ def pin_comment(
     comment_id: uuid.UUID,
     user: CurrentUserDep,
     db: DbDep,
-    idempotency_key: IdempotencyKey = None,
+    idempotency_key: IdempotencyKey,
 ) -> CommentOut:
-    return CommunityService(db).pin_comment(comment_id=comment_id, user=user)
+    return CommunityService(db).pin_comment(
+        comment_id=comment_id,
+        user=user,
+        idempotency_key=idempotency_key,
+    )
 
 
 # ===== 收藏 =====
@@ -212,9 +215,13 @@ def add_favorite(
     route_id: uuid.UUID,
     user: CurrentUserDep,
     db: DbDep,
-    idempotency_key: IdempotencyKey = None,
+    idempotency_key: IdempotencyKey,
 ) -> Response:
-    CommunityService(db).add_favorite(route_id=route_id, user=user)
+    CommunityService(db).add_favorite(
+        route_id=route_id,
+        user=user,
+        idempotency_key=idempotency_key,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

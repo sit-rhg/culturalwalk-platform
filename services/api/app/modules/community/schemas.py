@@ -49,9 +49,10 @@ class RouteDayItemOut(BaseModel):
     # 不让行程里突然少一站、position 出现空洞。
     place: PlaceDetailOut | None = None
     place_missing: bool = False
+    note: str | None = None
+    source_ids: list[uuid.UUID] = Field(default_factory=list)
     price_min: int | None = None
     price_max: int | None = None
-    # 快照里没有可信度字段（它挂在 place_facts 上），拿不到就不编：返回 null。
     confidence: Literal["verified", "likely", "unverified"] | None = None
 
 

@@ -15,7 +15,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditLog
-from app.modules.catalog.models import Place, PlaceStatus
+from app.modules.catalog.models import FactConfidence, Place, PlaceFact, PlaceSource, PlaceStatus
 from app.modules.community.models import Comment, Favorite
 from app.modules.community.repository import CommunityRepository
 from app.modules.moderation.models import Publication, PublicationState
@@ -60,6 +60,8 @@ def _snapshot(
     price_min: int | None,
     price_max: int | None,
     audience: list[str] | None = None,
+    note: str | None = None,
+    source_ids: list[str] | None = None,
 ) -> dict:
     return {
         "title": title,
@@ -73,7 +75,8 @@ def _snapshot(
                 "place_id": str(place_id or uuid.uuid4()),
                 "stay_minutes": 60,
                 "transport": "walk",
-                "note": None,
+                "note": note,
+                "source_ids": source_ids or [],
                 "price_min": price_min,
                 "price_max": price_max,
             }
@@ -93,6 +96,8 @@ def _published_route(
     price_min: int | None = 1000,
     price_max: int | None = 2000,
     audience: list[str] | None = None,
+    note: str | None = None,
+    source_ids: list[str] | None = None,
 ) -> uuid.UUID:
     """造一条「已发布」路线：版本 + 一条 PUBLISHED 发布记录（真实发布流程的形状）。"""
     tags = theme_tags or ["历史"]
@@ -118,6 +123,8 @@ def _published_route(
             price_min=price_min,
             price_max=price_max,
             audience=audience,
+            note=note,
+            source_ids=source_ids,
         ),
         content_hash="a" * 64,
         created_by=author_id,
@@ -358,11 +365,15 @@ def test_comment_requires_login_and_validates_body(
 
     assert client.post(url, json={"body": "好路线"}).status_code == 401
 
-    blank = client.post(url, json={"body": "   "}, headers=user_headers)
+    blank = client.post(
+        url, json={"body": "   "}, headers={**user_headers, "Idempotency-Key": _key()}
+    )
     assert blank.status_code == 422
     assert blank.json()["error"]["details"][0]["field"] == "body"
 
-    too_long = client.post(url, json={"body": "字" * 501}, headers=user_headers)
+    too_long = client.post(
+        url, json={"body": "字" * 501}, headers={**user_headers, "Idempotency-Key": _key()}
+    )
     assert too_long.status_code == 422
 
     ok = client.post(
@@ -380,7 +391,7 @@ def test_comment_requires_login_and_validates_body(
     ghost = client.post(
         f"{ROUTES_API}/{uuid.uuid4()}/comments",
         json={"body": "有人吗"},
-        headers=user_headers,
+        headers={**user_headers, "Idempotency-Key": _key()},
     )
     assert ghost.status_code == 404
 
@@ -517,7 +528,13 @@ def test_favorite_is_idempotent(
 
     # 不存在的路线：404（收藏与取消收藏都不允许对幽灵路线操作）
     ghost = uuid.uuid4()
-    assert client.post(f"{ROUTES_API}/{ghost}/favorite", headers=user_headers).status_code == 404
+    assert (
+        client.post(
+            f"{ROUTES_API}/{ghost}/favorite",
+            headers={**user_headers, "Idempotency-Key": _key()},
+        ).status_code
+        == 404
+    )
     assert client.delete(f"{ROUTES_API}/{ghost}/favorite", headers=user_headers).status_code == 404
 
 
@@ -668,3 +685,186 @@ def test_detail_keeps_missing_place_as_placeholder(client: TestClient, db_sessio
     assert items[0]["position"] == 1
     assert items[0]["place"] is None
     assert items[0]["place_missing"] is True
+    assert items[0]["confidence"] == "unverified"
+
+
+def test_community_writes_require_idempotency_key_422(
+    client: TestClient,
+    db_session: Session,
+    admin_headers: dict[str, str],
+    user_headers: dict[str, str],
+) -> None:
+    """社区 3 个写接口缺失或过短 Idempotency-Key 一律返回 422。"""
+    route_id = _published_route(db_session, author_id=ADMIN_ID)
+    comment_id = _post_comment(client, user_headers, route_id)
+
+    for method_path, body, hdrs in [
+        (f"{ROUTES_API}/{route_id}/comments", {"body": "缺幂等键"}, user_headers),
+        (f"{COMMENTS_API}/{comment_id}/pin", None, admin_headers),
+        (f"{ROUTES_API}/{route_id}/favorite", None, user_headers),
+    ]:
+        missing = client.post(method_path, json=body, headers=hdrs)
+        assert missing.status_code == 422, (method_path, missing.text)
+        too_short = client.post(
+            method_path, json=body, headers={**hdrs, "Idempotency-Key": "short"}
+        )
+        assert too_short.status_code == 422, (method_path, too_short.text)
+
+
+def test_comment_same_key_on_different_route_is_409(
+    client: TestClient, db_session: Session, user_headers: dict[str, str]
+) -> None:
+    """评论 request_hash 包含 route_id + body：同 key 同文案换路线也必须 409。"""
+    route_a = _published_route(db_session, title="路线 A")
+    route_b = _published_route(db_session, title="路线 B")
+    headers = {**user_headers, "Idempotency-Key": _key()}
+
+    first = client.post(f"{ROUTES_API}/{route_a}/comments", json={"body": "赞"}, headers=headers)
+    assert first.status_code == 201
+    other = client.post(f"{ROUTES_API}/{route_b}/comments", json={"body": "赞"}, headers=headers)
+    assert other.status_code == 409
+    assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+def test_pin_idempotency_replays_first_response_and_rejects_reuse(
+    client: TestClient,
+    db_session: Session,
+    admin_headers: dict[str, str],
+    user_headers: dict[str, str],
+) -> None:
+    """置顶按 (actor, scope, key) 存储首次响应：重放原样返回，换评论返回 409。"""
+    route_id = _published_route(db_session, author_id=ADMIN_ID)
+    c1 = _post_comment(client, user_headers, route_id, body="第一条")
+    c2 = _post_comment(client, user_headers, route_id, body="第二条")
+    pin_key = _key()
+    headers = {**admin_headers, "Idempotency-Key": pin_key}
+
+    first = client.post(f"{COMMENTS_API}/{c1}/pin", headers=headers)
+    assert first.status_code == 200
+    assert first.json()["pinned"] is True
+
+    # 换新 key 置顶 c2 后，c1 实际已被取消置顶；再用旧 key 重放 c1 应原样返回首次结果
+    second_pin = client.post(
+        f"{COMMENTS_API}/{c2}/pin", headers={**admin_headers, "Idempotency-Key": _key()}
+    )
+    assert second_pin.status_code == 200
+    replay = client.post(f"{COMMENTS_API}/{c1}/pin", headers=headers)
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+
+    # 同 key 换目标评论 c2 -> 409 IDEMPOTENCY_KEY_REUSED
+    reused = client.post(f"{COMMENTS_API}/{c2}/pin", headers=headers)
+    assert reused.status_code == 409
+    assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+def test_favorite_idempotency_replays_and_rejects_different_route(
+    client: TestClient, db_session: Session, user_headers: dict[str, str]
+) -> None:
+    """收藏按 (actor, scope, key) 存储：重试同路线 204 不重记审计，换路线 409。"""
+    route_a = _published_route(db_session, title="路线 A")
+    route_b = _published_route(db_session, title="路线 B")
+    headers = {**user_headers, "Idempotency-Key": _key()}
+
+    assert client.post(f"{ROUTES_API}/{route_a}/favorite", headers=headers).status_code == 204
+    assert client.post(f"{ROUTES_API}/{route_a}/favorite", headers=headers).status_code == 204
+    assert db_session.query(AuditLog).filter_by(action="favorite.create").count() == 1, (
+        "同 key 重放不应重复写审计"
+    )
+
+    reused = client.post(f"{ROUTES_API}/{route_b}/favorite", headers=headers)
+    assert reused.status_code == 409
+    assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+def test_route_detail_aggregates_confidence_and_echoes_note_and_sources(
+    client: TestClient, db_session: Session
+) -> None:
+    """公开详情真实聚合节点 confidence 并回显 note 与 source_ids。"""
+    place_id = _place(db_session)
+    src_verified = PlaceSource(
+        id=uuid.uuid4(), title="湖南大学校史馆", url="https://example.edu.cn/a"
+    )
+    src_unverified = PlaceSource(id=uuid.uuid4(), title="游记补充", url=None)
+    db_session.add_all([src_verified, src_unverified])
+    db_session.flush()
+    db_session.add_all(
+        [
+            PlaceFact(
+                place_id=place_id,
+                claim="始建于北宋开宝九年",
+                confidence=FactConfidence.VERIFIED,
+                source_id=src_verified.id,
+            ),
+            PlaceFact(
+                place_id=place_id,
+                claim="民间口述传说",
+                confidence=FactConfidence.UNVERIFIED,
+                source_id=src_unverified.id,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    # 1. 未绑定 source_ids：回退到地点全部带来源事实 -> verified
+    r_fallback = _published_route(
+        db_session,
+        title="未绑定来源",
+        place_id=place_id,
+        note="上午光线最好",
+        source_ids=[],
+    )
+    item_fb = client.get(f"{ROUTES_API}/{r_fallback}").json()["days"][0]["items"][0]
+    assert item_fb["confidence"] == "verified"
+    assert item_fb["note"] == "上午光线最好"
+    assert item_fb["source_ids"] == []
+
+    # 2. 绑定待核实来源 -> unverified
+    r_unv = _published_route(
+        db_session,
+        title="仅绑待核实来源",
+        place_id=place_id,
+        source_ids=[str(src_unverified.id)],
+    )
+    item_unv = client.get(f"{ROUTES_API}/{r_unv}").json()["days"][0]["items"][0]
+    assert item_unv["confidence"] == "unverified"
+    assert item_unv["source_ids"] == [str(src_unverified.id)]
+
+    # 3. 绑定权威来源 -> verified
+    r_ver = _published_route(
+        db_session,
+        title="绑权威来源",
+        place_id=place_id,
+        source_ids=[str(src_verified.id)],
+    )
+    item_ver = client.get(f"{ROUTES_API}/{r_ver}").json()["days"][0]["items"][0]
+    assert item_ver["confidence"] == "verified"
+    assert item_ver["source_ids"] == [str(src_verified.id)]
+
+    # 4. 仅含 likely 事实的地点 -> likely
+    place_likely = Place(
+        id=uuid.uuid4(),
+        name="爱晚亭",
+        district="岳麓区",
+        lat=28.187,
+        lon=112.948,
+        culture_tags=["历史"],
+        status=PlaceStatus.VERIFIED,
+    )
+    src_likely = PlaceSource(id=uuid.uuid4(), title="地方志摘录")
+    db_session.add_all([place_likely, src_likely])
+    db_session.flush()
+    db_session.add(
+        PlaceFact(
+            place_id=place_likely.id,
+            claim="乾隆年间始建",
+            confidence=FactConfidence.LIKELY,
+            source_id=src_likely.id,
+        )
+    )
+    db_session.commit()
+    r_likely = _published_route(db_session, title="较可信路线", place_id=place_likely.id)
+    assert (
+        client.get(f"{ROUTES_API}/{r_likely}").json()["days"][0]["items"][0]["confidence"]
+        == "likely"
+    )
