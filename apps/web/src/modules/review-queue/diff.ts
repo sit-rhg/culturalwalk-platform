@@ -151,6 +151,11 @@ function mediaText(value: unknown): string {
   return items.length > 0 ? `配图 ${items.length} 张` : '无配图'
 }
 
+function sourceText(value: unknown): string {
+  const items = Array.isArray(value) ? value : []
+  return items.length > 0 ? `来源 ${items.length} 条` : '无绑定来源'
+}
+
 /**
  * 把投稿快照翻成可读文本，给「版本对照」做逐行 diff 用。
  * 快照里没有 content 字段（只有 title/summary/theme_tags/nodes），
@@ -191,6 +196,7 @@ export function snapshotToText(
       parts.push(transportLabel(node.transport))
       parts.push(priceText(node.price_min, node.price_max))
       parts.push(mediaText(node.media_asset_ids))
+      parts.push(sourceText(node.source_ids))
       const note = typeof node.note === 'string' ? node.note : ''
       const head = `${index + 1}. ${parts.join(' · ')}`
       lines.push(note ? `${head}｜${note}` : head)

@@ -276,11 +276,11 @@ export const api = {
       body: body ? JSON.stringify(body) : undefined,
       idempotencyKey: options?.idempotencyKey,
     }),
-  patch: <T>(path: string, body: unknown, lockVersion: number) =>
+  patch: <T>(path: string, body: unknown, lockVersion?: number) =>
     request<T>(path, {
       method: 'PATCH',
       body: JSON.stringify(body),
-      headers: { 'If-Match': String(lockVersion) },
+      headers: lockVersion !== undefined ? { 'If-Match': String(lockVersion) } : undefined,
     }),
   /** PUT 是整表替换（如草稿节点），同样靠 If-Match 做乐观锁 */
   put: <T>(path: string, body: unknown, lockVersion: number) =>

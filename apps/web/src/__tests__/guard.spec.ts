@@ -72,4 +72,22 @@ describe('路由守卫（A3）', () => {
       expect(redirectTarget(evil), evil).toBe('/')
     }
   })
+
+  it('角色守卫：普通用户访问 /admin 被送回首页，editor 与 admin 放行', async () => {
+    const userRouter = await freshRouter({ [USER_KEY]: LOGGED_IN_USER })
+    await userRouter.push('/admin')
+    expect(userRouter.currentRoute.value.path).toBe('/')
+
+    const editorRouter = await freshRouter({
+      [USER_KEY]: JSON.stringify({ id: 'u-ed', username: 'ed', role: 'editor' }),
+    })
+    await editorRouter.push('/admin')
+    expect(editorRouter.currentRoute.value.path).toBe('/admin')
+
+    const adminRouter = await freshRouter({
+      [USER_KEY]: JSON.stringify({ id: 'u-ad', username: 'ad', role: 'admin' }),
+    })
+    await adminRouter.push('/admin')
+    expect(adminRouter.currentRoute.value.path).toBe('/admin')
+  })
 })

@@ -444,6 +444,44 @@ const table: Array<[string, string, Handler]> = [
     return { items, next_cursor: null }
   }],
 
+  ['GET', '/publications', ({ query }) => {
+    const wanted = query.get('state')
+    const items: Schemas['PublicationSummary'][] = state.routes.map((route) => ({
+      id: 'pub-' + route.id,
+      route_id: route.id,
+      version_id: 'ver-' + route.id,
+      content_hash: 'mock-' + route.id,
+      state: 'PUBLISHED',
+      published_at: nowIso(),
+      unpublished_reason: null,
+      title: route.title,
+      channel: route.channel,
+      author: route.author?.id && route.author?.username ? { id: route.author.id, username: route.author.username } : null,
+    }))
+    return {
+      items: wanted ? items.filter((item) => item.state === wanted) : items,
+      next_cursor: null,
+    }
+  }],
+
+  ['POST', '/publications/:publication_id/unpublish', ({ body }, params) => {
+    const reason = String(body.reason ?? '').trim()
+    if (reason.length < 5) throw new MockError(422, 'VALIDATION_FAILED', '下线原因至少 5 字')
+    const routeId = params.publication_id.replace(/^pub-/, '')
+    state.routes = state.routes.filter((route) => route.id !== routeId)
+    return {
+      id: params.publication_id,
+      route_id: routeId,
+      state: 'UNPUBLISHED',
+      unpublished_reason: reason,
+    }
+  }],
+
+  ['GET', '/audit-logs', ({ user }) => {
+    if (!user || user.role !== 'admin') throw new MockError(403, 'FORBIDDEN', '需要管理员权限')
+    return { items: [], next_cursor: null }
+  }],
+
   ['POST', '/notifications/:notification_id/read', (_ctx, params) => {
     const found = state.notifications.find((item) => item.id === params.notification_id)
     if (!found) throw new MockError(404, 'NOTIFICATION_NOT_FOUND', '通知不存在')

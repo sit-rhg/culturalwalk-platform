@@ -250,6 +250,57 @@ describe('审核后台：队列 / 认领 / 裁决', () => {
     expect(urlOf()).toBe('/api/v1/submissions/s-1')
     expect(detail.author?.username).toBe('小周')
   })
+
+  it('已发布路线列表、下线与审计日志对齐契约路径与参数', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          items: [
+            {
+              id: 'pub-1',
+              route_id: 'r-1',
+              state: 'PUBLISHED',
+              title: '岳麓山漫步',
+              channel: 'official',
+              author: { id: 'u-1', username: 'editor' },
+            },
+          ],
+          next_cursor: 'c-pub',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, { id: 'pub-1', state: 'UNPUBLISHED', unpublished_reason: '景区临时闭馆' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          items: [
+            {
+              id: 'log-1',
+              action: 'publication.unpublish',
+              object_type: 'publication',
+              object_id: 'pub-1',
+              reason: '景区临时闭馆',
+            },
+          ],
+          next_cursor: null,
+        }),
+      )
+
+    const pubPage = await endpoints.fetchPublications({ state: 'PUBLISHED', limit: 20 })
+    expect(urlOf(0)).toBe('/api/v1/publications?state=PUBLISHED&limit=20')
+    expect(pubPage.items[0].title).toBe('岳麓山漫步')
+    expect(pubPage.nextCursor).toBe('c-pub')
+
+    const unpub = await endpoints.unpublishRoute('pub-1', '  景区临时闭馆  ')
+    expect(urlOf(1)).toBe('/api/v1/publications/pub-1/unpublish')
+    expect(initOf(1).method).toBe('POST')
+    expect(bodyOf(1)).toEqual({ reason: '景区临时闭馆' })
+    expect(unpub.state).toBe('UNPUBLISHED')
+
+    const auditPage = await endpoints.fetchAuditLogs({ object_type: 'publication', object_id: 'pub-1' })
+    expect(urlOf(2)).toBe('/api/v1/audit-logs?object_type=publication&object_id=pub-1')
+    expect(auditPage.items[0].action).toBe('publication.unpublish')
+  })
 })
 
 describe('提交页：送审与撤回', () => {

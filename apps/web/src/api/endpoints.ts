@@ -6,17 +6,20 @@ import { api } from '@/shared/api'
 import type { Schemas } from '@/api/types'
 
 import {
+  type AuditLog,
   type Comment,
+  type DecisionAction,
   type Page,
+  type Publication,
+  type PublicationSummary,
+  type ReviewTask,
   type RouteDetail,
   type RouteDraft,
   type RouteDraftDetail,
   type RouteSummary,
-  type ReviewTask,
   type Submission,
   type SubmissionDetail,
   type UserProfile,
-  type DecisionAction,
   applyNotificationRead,
   decisionPayload,
   toDrafts,
@@ -97,11 +100,49 @@ export async function fetchSubmission(submissionId: string): Promise<SubmissionD
 export async function publishSubmission(
   submissionId: string,
   version: { version_id: string; content_hash: string },
-): Promise<Schemas['Publication']> {
-  return api.post<Schemas['Publication']>(`/submissions/${seg(submissionId)}/publish`, {
+): Promise<Publication> {
+  return api.post<Publication>(`/submissions/${seg(submissionId)}/publish`, {
     version_id: version.version_id,
     content_hash: version.content_hash,
   })
+}
+
+export async function fetchPublications(
+  params: { state?: Publication['state']; cursor?: string; limit?: number } = {},
+): Promise<Page<PublicationSummary>> {
+  const search = new URLSearchParams()
+  if (params.state) search.set('state', params.state)
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<PublicationSummary>>(`/publications${suffix}`))
+}
+
+export async function unpublishRoute(publicationId: string, reason: string): Promise<Publication> {
+  return api.post<Publication>(`/publications/${seg(publicationId)}/unpublish`, {
+    reason: reason.trim(),
+  })
+}
+
+export async function fetchAuditLogs(
+  params: {
+    object_type?: string
+    object_id?: string
+    actor_id?: string
+    cursor?: string
+    limit?: number
+  } = {},
+): Promise<Page<AuditLog>> {
+  const search = new URLSearchParams()
+  if (params.object_type?.trim()) search.set('object_type', params.object_type.trim())
+  if (params.object_id?.trim()) search.set('object_id', params.object_id.trim())
+  if (params.actor_id?.trim()) search.set('actor_id', params.actor_id.trim())
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<AuditLog>>(`/audit-logs${suffix}`))
 }
 
 export async function fetchMyDrafts(): Promise<RouteDraft[]> {

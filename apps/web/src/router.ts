@@ -2,7 +2,7 @@ import type { RouteRecordRaw, RouterHistory } from 'vue-router'
 import { createRouter, createWebHistory } from 'vue-router'
 
 import type { NavKey } from '@/shared/nav'
-import { isLoggedIn } from '@/shared/session'
+import { currentUser, isLoggedIn } from '@/shared/session'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -10,6 +10,8 @@ declare module 'vue-router' {
     nav?: NavKey
     /** 需要登录：未登录先去 /login，登录页按 redirect 回到这里 */
     requiresAuth?: boolean
+    /** 允许访问的角色列表；不设表示登录即可访问 */
+    roles?: Array<'user' | 'editor' | 'admin'>
   }
 }
 
@@ -64,7 +66,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin',
     name: 'admin',
     component: () => import('@/pages/admin/index.vue'),
-    meta: { requiresAuth: true },
+    meta: { requiresAuth: true, roles: ['editor', 'admin'] },
   },
   // 未知地址回首页：H5 上刷新错地址不该白屏
   { path: '/:pathMatch(.*)*', name: 'not-found', redirect: '/' },
@@ -92,6 +94,13 @@ export function createAppRouter(
     // 未登录访问受保护页：带上原地址（含 query），登录后由 redirectTarget 校验再回跳
     if (to.meta.requiresAuth && !isLoggedIn.value) {
       return { path: '/login', query: { redirect: to.fullPath } }
+    }
+    // 角色守卫：普通用户直访 /admin 直接送回首页（后端 EditorDep 同步兜底）
+    if (to.meta.roles?.length) {
+      const role = currentUser.value?.role
+      if (!role || !to.meta.roles.includes(role)) {
+        return { path: '/' }
+      }
     }
     // 已登录还去登录页没意义，直接回首页
     if (to.name === 'login' && isLoggedIn.value) {
