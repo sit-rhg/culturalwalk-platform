@@ -2,8 +2,8 @@
 
 按**时间 / 预算 / 文化主题**规划一条能照着走的城市文化路线，并且让用户把自己的走法**投稿、审核、发布**成社区路线。
 
-> 这是一个**骨架仓库**：文档、契约、目录、CI、示例模块都已就位，业务逻辑（端点实现、算法、审核流）留给组员按任务卡认领。
-> 当前状态见 [`CHANGELOG.md`](CHANGELOG.md)；要做什么见 [`docs/01-模块与任务看板.md`](docs/01-模块与任务看板.md)。
+> **当前版本：`v1.0.2`**（41 路径 / 52 操作、71 张任务卡，已打通规划/分享/创作补来源/审发下线/审计/社区互动全链路演示闭环；默认 `LLM_PROVIDER=fake` 离线可跑）。
+> 一键本地演示：`bash scripts/demo_up.sh`；变更历史见 [`CHANGELOG.md`](CHANGELOG.md)，任务清单见 [`docs/01-模块与任务看板.md`](docs/01-模块与任务看板.md)。
 
 ---
 
@@ -130,7 +130,7 @@ culturalwalk-platform/
 
 ## 5. 怎么认领工作
 
-任务卡**已经全部建成 GitHub Issues（57 条）**：<https://github.com/sit-rhg/culturalwalk-platform/issues?q=is%3Aissue>
+任务卡由 `docs/01-模块与任务看板.md` 生成（当前共 71 张卡，含 `v1.0.2` 10 张收口卡）：<https://github.com/sit-rhg/culturalwalk-platform/issues?q=is%3Aissue>
 
 1. 打开 Issues，用标签筛自己的模块，比如 `label:identity`、`label:M1`；
 2. 在右侧 **Assignees** 里点 *assign yourself*，这张卡就是你的了；

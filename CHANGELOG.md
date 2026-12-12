@@ -1,5 +1,11 @@
 # 变更记录
 
+## v1.0.2（2026-12-13）
+
+- **契约与后端**：OpenAPI 增补 5 个端点至 41 路径 / 52 操作（`PATCH /users/me`、`POST /places/{place_id}/contributions`、`GET /publications`、`POST /plans/{plan_id}/share`、`GET /plans/shared/{share_token}`）；新增唯一迁移 `0022_community_idempotency`，社区 3 个写接口全量强制幂等防重；公开路线详情按节点 `source_ids` 真实聚合 `confidence` 并回显 `note`/`source_ids`；`RouteDraft` 回显 `theme_tags`/`duration_minutes`；规划 Agent 四步每步实时落库且异常不撞唯一索引；`logout` 原子 CAS 单审计 + `CurrentUser.is_staff()` 规范化。
+- **前端闭环**：`/admin` 新增三 Tab（审核队列 + 已发布路线下线弹窗 + 管理员审计日志）与角色路由守卫；`/authoring` 补草稿头部元数据编辑、未发布草稿删除与每节点文化来源勾选/补充；`/planner` 移除假步骤定时器改用真实 `plan.steps[]`，新增历史行程回访/删除与公开分享只读页 `/plans/shared/:token`；新增公开作者主页 `/users/:id`、`/me` 简介内联编辑与我的行程入口、详情页作者备注/开放时间与高德 `WGS84→GCJ-02` 纠偏；清理死代码 `shared/capabilities.ts`。
+- **质量门与文档**：全仓版本号升至 `1.0.2`；扩充 `scripts/e2e_demo.py` 与 Playwright（含 `mobile-375` 375×812 零横向滚动与首屏 ≤ 2s 验收）；看板扩至 71 张卡（154.5 人天）并同步全套文档。
+
 ## 2026-11-03 深夜
 
 - 补齐契约剩余 26 个接口（审核发布闭环 8、社区互动 8、媒体/通知/地点 6、其余），45 个契约接口实现率 100%（PR #110）。

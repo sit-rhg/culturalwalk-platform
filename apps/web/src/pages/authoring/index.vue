@@ -331,7 +331,7 @@ async function save(): Promise<void> {
     const result = await saveDraftNodes(draft.id, buildNodePayload(nodes.value), draft.lock_version)
     if (result.ok) {
       applyDetail(result.draft)
-      saveNotice.value = '节点与来源已保存'
+      saveNotice.value = '已保存'
       await loadDrafts()
     } else if (result.stale) {
       if (result.draft) applyDetail(result.draft)

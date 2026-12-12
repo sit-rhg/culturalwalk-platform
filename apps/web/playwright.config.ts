@@ -32,9 +32,19 @@ export default defineConfig({
   projects: [
     {
       name: CHANNEL === 'chromium' ? 'chromium' : 'chrome',
-      // 本机没装 Playwright 自带浏览器，直接用系统 Chrome，免 playwright install；
-      // CI 里用 E2E_CHANNEL=chromium 走自带的 Chromium。
+      testIgnore: /mobile-layout\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], ...browserUse },
+    },
+    {
+      name: 'mobile-375',
+      testMatch: /mobile-layout\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        ...browserUse,
+        viewport: { width: 375, height: 812 },
+        isMobile: true,
+        hasTouch: true,
+      },
     },
   ],
   webServer: {

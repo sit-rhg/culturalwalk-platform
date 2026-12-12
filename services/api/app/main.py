@@ -53,7 +53,7 @@ MODULE_ROUTERS = [
 def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
-        version="0.1.0",
+        version="1.0.2",
         docs_url="/docs",
         openapi_url="/openapi.json",
     )
@@ -102,7 +102,7 @@ def create_app() -> FastAPI:
 
     @api.get("/health", tags=["system"], summary="健康检查")
     def health() -> dict[str, str]:
-        return {"status": "ok", "version": "0.1.0"}
+        return {"status": "ok", "version": "1.0.2"}
 
     for module_router in MODULE_ROUTERS:
         api.include_router(module_router)
@@ -111,7 +111,7 @@ def create_app() -> FastAPI:
     # 返回体和上面完全一致，避免运维侧为了探针去改前缀。
     @app.get("/health", tags=["system"], summary="健康检查（根路径别名）", include_in_schema=False)
     def health_root() -> dict[str, str]:
-        return {"status": "ok", "version": "0.1.0"}
+        return {"status": "ok", "version": "1.0.2"}
 
     app.include_router(api)
     # 覆盖默认 openapi：把 Header 依赖翻译成契约里的 bearerAuth 安全声明。

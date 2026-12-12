@@ -87,7 +87,7 @@ watch(token, load)
     <div v-else-if="errorText" class="card">
       <EmptyState
         :title="notFound ? '分享链接无效或已失效' : '行程加载失败'"
-        :hint="errorText"
+        :hint="notFound ? '该行程可能已被作者删除，或分享链接填写有误' : errorText"
       >
         <RouterLink class="btn small" to="/">去发现页逛逛</RouterLink>
       </EmptyState>
