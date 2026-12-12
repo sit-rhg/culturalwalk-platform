@@ -965,6 +965,25 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /plans/shared/{share_token}:
+    get:
+      tags: [plans]
+      summary: 通过公开分享链接只读查看行程
+      security: []
+      parameters:
+        - name: share_token
+          in: path
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 64 }
+      responses:
+        "200":
+          description: 脱敏后的只读行程详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SharedPlanDetail" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /plans/{plan_id}:
     get:
       tags: [plans]
@@ -1009,6 +1028,30 @@ paths:
                   draft_id: { type: string, format: uuid }
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /plans/{plan_id}/share:
+    post:
+      tags: [plans]
+      summary: 生成或获取行程公开分享链接
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 分享凭证与相对访问路径
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanShare" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /media/intent:
     post:
@@ -1765,6 +1808,48 @@ components:
                         price_max: { type: [integer, "null"] }
                         confidence: { type: string, enum: [verified, likely, unverified] }
                         reason: { type: string }
+
+    PlanShare:
+      type: object
+      required: [share_token, share_path]
+      properties:
+        share_token: { type: string }
+        share_path: { type: string, example: /plans/shared/AbCdEf1234567890 }
+
+    SharedPlanDetail:
+      type: object
+      required: [city, days, people, budget_total, cost, days_plan, created_at]
+      properties:
+        city: { type: string }
+        days: { type: integer }
+        people: { type: integer }
+        budget_total: { type: integer }
+        cost:
+          $ref: "#/components/schemas/CostSummary"
+        days_plan:
+          type: array
+          items:
+            type: object
+            properties:
+              day_index: { type: integer }
+              items:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    order: { type: integer }
+                    place:
+                      anyOf:
+                        - $ref: "#/components/schemas/Place"
+                        - type: "null"
+                    place_missing: { type: boolean, default: false }
+                    stay_minutes: { type: integer }
+                    transport: { type: string }
+                    price_min: { type: [integer, "null"] }
+                    price_max: { type: [integer, "null"] }
+                    confidence: { type: string, enum: [verified, likely, unverified] }
+                    reason: { type: string }
+        created_at: { type: string, format: date-time }
 
     MediaIntent:
       type: object

@@ -36,6 +36,8 @@ from app.core.db import Base
 # 免得各抄一份之后有人只改了其中一处。
 TRANSPORT_VALUES: Final[frozenset[str]] = frozenset({"walk", "metro", "bus", "taxi", "bike"})
 DEFAULT_TRANSPORT: Final[str] = "walk"
+VISIBILITY_PRIVATE: Final[str] = "private"
+VISIBILITY_LINK_SHARED: Final[str] = "LINK_SHARED"
 
 
 class PlanState(StrEnum):

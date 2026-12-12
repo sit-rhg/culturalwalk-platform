@@ -1707,6 +1707,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plans/shared/{share_token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 通过公开分享链接只读查看行程 */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    share_token: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 脱敏后的只读行程详情 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SharedPlanDetail"];
+                    };
+                };
+                404: components["responses"]["NotFound"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plans/{plan_id}": {
         parameters: {
             query?: never;
@@ -1805,6 +1844,52 @@ export interface paths {
                     };
                 };
                 409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plans/{plan_id}/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 生成或获取行程公开分享链接 */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description 同一请求重试时带上同一个 key，服务端返回首次结果；8–64 字符。 */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    plan_id: components["parameters"]["PlanId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 分享凭证与相对访问路径 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlanShare"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -2512,6 +2597,36 @@ export interface components {
                     reason?: string;
                 }[];
             }[];
+        };
+        PlanShare: {
+            share_token: string;
+            /** @example /plans/shared/AbCdEf1234567890 */
+            share_path: string;
+        };
+        SharedPlanDetail: {
+            city: string;
+            days: number;
+            people: number;
+            budget_total: number;
+            cost: components["schemas"]["CostSummary"];
+            days_plan: {
+                day_index?: number;
+                items?: {
+                    order?: number;
+                    place?: components["schemas"]["Place"] | null;
+                    /** @default false */
+                    place_missing: boolean;
+                    stay_minutes?: number;
+                    transport?: string;
+                    price_min?: number | null;
+                    price_max?: number | null;
+                    /** @enum {string} */
+                    confidence?: "verified" | "likely" | "unverified";
+                    reason?: string;
+                }[];
+            }[];
+            /** Format: date-time */
+            created_at: string;
         };
         MediaIntent: {
             /** Format: uuid */

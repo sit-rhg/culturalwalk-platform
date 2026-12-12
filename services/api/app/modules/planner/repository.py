@@ -10,6 +10,7 @@ from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.modules.planner.models import (
+    VISIBILITY_LINK_SHARED,
     AgentStep,
     Itinerary,
     ItineraryDay,
@@ -17,6 +18,7 @@ from app.modules.planner.models import (
     JobState,
     PlanJob,
     PlanRun,
+    PlanState,
 )
 
 
@@ -45,6 +47,16 @@ class PlannerRepository:
 
     def get_itinerary(self, itinerary_id: uuid.UUID) -> Itinerary | None:
         stmt = select(Itinerary).where(Itinerary.id == itinerary_id, Itinerary.deleted_at.is_(None))
+        return self.db.scalars(stmt).first()
+
+    def get_by_share_token(self, share_token: str) -> Itinerary | None:
+        """按公开分享令牌查询处于 LINK_SHARED + READY 且未删除的行程。"""
+        stmt = select(Itinerary).where(
+            Itinerary.share_token == share_token,
+            Itinerary.visibility == VISIBILITY_LINK_SHARED,
+            Itinerary.state == PlanState.READY,
+            Itinerary.deleted_at.is_(None),
+        )
         return self.db.scalars(stmt).first()
 
     def list_for_user(

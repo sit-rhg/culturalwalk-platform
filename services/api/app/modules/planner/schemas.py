@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.planner.models import Itinerary, PlanState
 from app.modules.planner.pricing import REASON_UNKNOWN, UNVERIFIED
@@ -237,3 +237,32 @@ class ToDraftOut(BaseModel):
     """
 
     draft_id: uuid.UUID
+
+
+class PlanShareOut(BaseModel):
+    """POST /plans/{plan_id}/share 的响应（契约 PlanShare）。"""
+
+    share_token: str
+    share_path: str
+
+
+class SharedPlanDetailOut(BaseModel):
+    """GET /plans/shared/{share_token} 的脱敏只读响应（契约 SharedPlanDetail）。
+
+    刻意排除 id、user_id、run_id、share_token、steps 等内部/私密字段。
+    """
+
+    city: str
+    days: int
+    people: int
+    budget_total: int
+    cost: CostSummaryOut = Field(default_factory=CostSummaryOut)
+    days_plan: list[PlanDayOut] = Field(default_factory=list)
+    created_at: datetime
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def _assume_utc(cls, value: object) -> object:
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value

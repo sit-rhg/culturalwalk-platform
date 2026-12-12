@@ -67,6 +67,15 @@ cases:
     expect_code: UNAUTHORIZED
     note: 未登录不能删除行程
 
+  - id: anon-share-plan
+    method: POST
+    path: /api/v1/plans/{plan_id}/share
+    actor: anonymous
+    scenario: plan_owned_by_user
+    expected: 401
+    expect_code: UNAUTHORIZED
+    note: 未登录不能生成行程分享链接
+
   - id: anon-create-place
     method: POST
     path: /api/v1/places
@@ -283,6 +292,15 @@ cases:
     expected: 403
     expect_code: FORBIDDEN
     note: 不能把别人的行程转成自己的草稿
+
+  - id: peer-share-user-plan
+    method: POST
+    path: /api/v1/plans/{plan_id}/share
+    actor: peer
+    scenario: plan_owned_by_user
+    expected: 403
+    expect_code: FORBIDDEN
+    note: 不能为别人的行程生成公开分享链接
 
   - id: peer-read-user-submission
     method: GET
