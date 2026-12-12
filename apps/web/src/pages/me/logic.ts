@@ -4,7 +4,7 @@
 
 import type { Schemas } from '@/api/types'
 
-import { durationLabel, moneyRange } from '@/shared/format'
+import { costText, durationLabel } from '@/shared/format'
 
 type User = Schemas['User']
 type UserProfile = Schemas['UserProfile']
@@ -80,10 +80,9 @@ export interface RouteCardMeta {
 }
 
 export function routeMeta(route: RouteSummary): RouteCardMeta {
-  const cost = route.cost
   return {
     duration: durationLabel(route.duration_minutes),
-    cost: moneyRange(cost?.min_total, cost?.max_total),
+    cost: route.cost ? costText(route.cost) : '价格待核实',
     comments: route.comment_count ?? 0,
     favorites: route.favorite_count ?? 0,
   }

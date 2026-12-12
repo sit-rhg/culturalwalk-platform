@@ -13,7 +13,7 @@ import json
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, Query, Response, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel
 
 from app.core.db import DbDep
@@ -129,9 +129,12 @@ def get_route(
     if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
 ) -> RouteDetailOut | Response:
     detail = CommunityService(db).get_route(route_id=route_id, viewer_id=_user_id_of(viewer))
-    etag = f'"{detail.content_hash}"'
-    headers = {"ETag": etag, "Cache-Control": _CACHE_CONTROL}
-    if if_none_match is not None and if_none_match.strip() in {etag, detail.content_hash}:
+    # 详情含 is_favorited / comment_count / favorite_count / 实时点位状态，
+    # 必须按完整序列化体算 ETag，避免收藏/评论后返回 304 脏状态；登录态走 private 防代理串缓存。
+    etag = _payload_etag(detail)
+    cache_control = "private, no-cache" if viewer is not None else _CACHE_CONTROL
+    headers = {"ETag": etag, "Cache-Control": cache_control, "Vary": "Authorization"}
+    if if_none_match is not None and if_none_match.strip() in {etag, etag.strip('"')}:
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
     response.headers.update(headers)
     return detail
@@ -180,12 +183,14 @@ def create_comment(
     user: CurrentUserDep,
     db: DbDep,
     idempotency_key: IdempotencyKey,
+    request: Request,
 ) -> CommentOut:
     return CommunityService(db).create_comment(
         route_id=route_id,
         body=payload.body,
         user=user,
         idempotency_key=idempotency_key,
+        request_id=getattr(request.state, "request_id", None),
     )
 
 
@@ -195,11 +200,13 @@ def pin_comment(
     user: CurrentUserDep,
     db: DbDep,
     idempotency_key: IdempotencyKey,
+    request: Request,
 ) -> CommentOut:
     return CommunityService(db).pin_comment(
         comment_id=comment_id,
         user=user,
         idempotency_key=idempotency_key,
+        request_id=getattr(request.state, "request_id", None),
     )
 
 
@@ -216,11 +223,13 @@ def add_favorite(
     user: CurrentUserDep,
     db: DbDep,
     idempotency_key: IdempotencyKey,
+    request: Request,
 ) -> Response:
     CommunityService(db).add_favorite(
         route_id=route_id,
         user=user,
         idempotency_key=idempotency_key,
+        request_id=getattr(request.state, "request_id", None),
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -234,6 +243,11 @@ def remove_favorite(
     route_id: uuid.UUID,
     user: CurrentUserDep,
     db: DbDep,
+    request: Request,
 ) -> Response:
-    CommunityService(db).remove_favorite(route_id=route_id, user=user)
+    CommunityService(db).remove_favorite(
+        route_id=route_id,
+        user=user,
+        request_id=getattr(request.state, "request_id", None),
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

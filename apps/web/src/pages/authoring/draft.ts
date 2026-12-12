@@ -6,6 +6,7 @@
 import type { Schemas } from '@/api/types'
 
 import { moneyRange } from '@/shared/format'
+import { safeUuid } from '@/shared/uuid'
 
 /** 交通方式，与契约 RouteNodeInput.transport 的枚举一致 */
 export type Transport = NonNullable<Schemas['RouteNodeInput']['transport']>
@@ -47,6 +48,12 @@ export type EditableNode = {
   note: string
   price_yuan: string
   source_ids: string[]
+  /** 保留既有媒体配图编号，避免整表替换 PUT /nodes 时静默清空 */
+  media_asset_ids?: string[]
+  /** 记录载入时的区间价快照：未改价格框时原样回传区间，不把 price_max 抹平为 price_min */
+  _orig_price_yuan?: string
+  _orig_price_min?: number | null
+  _orig_price_max?: number | null
 }
 
 export type DraftCost = Schemas['CostSummary']
@@ -58,16 +65,21 @@ export function normalizeTransport(value: string | null | undefined): Transport 
 }
 
 export function toEditableNode(node: DraftNode): EditableNode {
+  const priceYuan = fenToYuan(node.price_min ?? node.price_max)
   return {
-    uid: crypto.randomUUID(),
+    uid: safeUuid(),
     place_id: node.place?.id ?? '',
     name: node.place?.name ?? '未命名地点',
     district: node.place?.district ?? null,
     stay_minutes: node.stay_minutes ?? 60,
     transport: normalizeTransport(node.transport),
     note: node.note ?? '',
-    price_yuan: fenToYuan(node.price_min ?? node.price_max),
+    price_yuan: priceYuan,
     source_ids: [...(node.source_ids ?? [])],
+    media_asset_ids: [...(node.media_asset_ids ?? [])],
+    _orig_price_yuan: priceYuan,
+    _orig_price_min: node.price_min ?? null,
+    _orig_price_max: node.price_max ?? null,
   }
 }
 
@@ -135,25 +147,44 @@ export function validateNodes(nodes: readonly EditableNode[]): string | null {
   return null
 }
 
-/** 门票只填一个价：写回时 price_min = price_max = 元 × 100 */
+/**
+ * 门票写回：
+ * - 用户未改过价格框且原始为区间价（如行程规划转来的 0–40 元）→ 原样回传 (price_min, price_max)；
+ * - 用户改过价格框 → price_min = price_max = 元 × 100；
+ * - 始终保留既有 media_asset_ids，杜绝静默清空配图。
+ */
 export function buildNodePayload(nodes: readonly EditableNode[]): Schemas['RouteNodeInput'][] {
   return nodes.map((node) => {
+    const unchangedPrice =
+      node._orig_price_yuan !== undefined &&
+      node.price_yuan.trim() === node._orig_price_yuan.trim() &&
+      node._orig_price_min !== undefined &&
+      node._orig_price_max !== undefined
     const fen = yuanToFen(node.price_yuan)
+    const priceMin = unchangedPrice ? (node._orig_price_min ?? null) : fen
+    const priceMax = unchangedPrice ? (node._orig_price_max ?? null) : fen
     const note = node.note.trim()
-    return {
+    const payload: Schemas['RouteNodeInput'] = {
       place_id: node.place_id,
       stay_minutes: Math.round(Number(node.stay_minutes)),
       transport: node.transport,
       note: note ? note : null,
-      price_min: fen,
-      price_max: fen,
+      price_min: priceMin,
+      price_max: priceMax,
       source_ids: [...node.source_ids],
     }
+    if (node.media_asset_ids && node.media_asset_ids.length > 0) {
+      payload.media_asset_ids = [...node.media_asset_ids]
+    }
+    return payload
   })
 }
 
 export function costText(cost: DraftCost | null | undefined): string {
   if (!cost) return '价格待核实'
+  if ((cost.unknown_count ?? 0) > 0 && !cost.min_total && !cost.max_total) {
+    return '费用待核实'
+  }
   return moneyRange(cost.min_total, cost.max_total)
 }
 
@@ -204,14 +235,18 @@ export function extractPlaceSources(
   return Array.from(byId.values())
 }
 
-/** 校验草稿头部元数据（标题必填、建议时长可空或 10..1440 分钟）。 */
+/** 校验草稿头部元数据（标题必填 1..60 字、摘要 0..300 字、建议时长可空或 10..1440 分钟）。 */
 export function validateDraftMeta(input: {
   title: string
+  summary?: string
   durationMinutes: string
 }): string | null {
   const title = input.title.trim()
   if (!title) return '标题必填'
   if (title.length > 60) return '标题不能超过 60 字'
+  if (input.summary && input.summary.trim().length > 300) {
+    return '摘要不能超过 300 字'
+  }
   const rawDur = input.durationMinutes.trim()
   if (rawDur) {
     const mins = Number(rawDur)

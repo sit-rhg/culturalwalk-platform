@@ -132,10 +132,11 @@ jobs:
       - name: Install Playwright Chromium
         working-directory: apps/web
         run: pnpm exec playwright install --with-deps chromium
-      - name: Start API
+      - name: Start API & Planner Worker
         working-directory: services/api
         run: |
           nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/api.log 2>&1 &
+          nohup python -m app.modules.planner.worker > /tmp/worker.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS -o /dev/null http://127.0.0.1:8000/api/v1/health; then
               echo "api ready"; exit 0
@@ -143,6 +144,8 @@ jobs:
             sleep 1
           done
           echo "api 没起来，日志如下："; cat /tmp/api.log; exit 1
+      - name: API 全链路验收（e2e_demo.py）
+        run: python scripts/e2e_demo.py --base http://127.0.0.1:8000
       - name: E2E（真接口 + 真浏览器）
         working-directory: apps/web
         env:

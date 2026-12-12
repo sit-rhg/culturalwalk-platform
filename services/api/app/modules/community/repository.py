@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.community.models import (
@@ -128,6 +128,16 @@ class CommunityRepository:
     def add_favorite(self, favorite: Favorite) -> Favorite:
         self.db.add(favorite)
         return favorite
+
+    def delete_favorite_cas(self, *, user_id: uuid.UUID, route_id: uuid.UUID) -> int:
+        """原子条件删除收藏，避免并发重复取消收藏时触发 SQLAlchemy StaleDataError。"""
+        result = self.db.execute(
+            delete(Favorite).where(
+                Favorite.user_id == user_id,
+                Favorite.route_id == route_id,
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
     def delete_favorite(self, favorite: Favorite) -> None:
         self.db.delete(favorite)
@@ -283,9 +293,12 @@ class CommunityRepository:
         return self.db.execute(stmt).scalar_one_or_none()
 
     def versions_of(self, route_id: uuid.UUID) -> list[RouteVersion]:
+        """仅返回曾经通过 Publication 正式发布过的版本，不暴露未过审/已拒绝草稿版本。"""
         stmt = (
             select(RouteVersion)
+            .join(Publication, Publication.version_id == RouteVersion.id)
             .where(RouteVersion.route_id == route_id)
+            .distinct()
             .order_by(RouteVersion.created_at.desc(), RouteVersion.version_no.desc())
         )
         return list(self.db.execute(stmt).scalars())

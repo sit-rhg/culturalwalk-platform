@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 任务卡 FE-09：用户名、简介、已发布路线 + 我的通知 + 退出登录
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
@@ -63,8 +63,12 @@ const routeCards = computed(() =>
 )
 const stats = computed(() => profileStats(profile.value))
 const unreadCount = computed(() => notifications.value.filter(isUnread).length)
-// 会话里缓存的 role 可能过期，以 /users/me 返回的为准
-const showAdmin = computed(() => me.value?.role === 'admin' || canModerate.value)
+// 以服务端 /users/me 返回的最新 role 为准（缺省才回退本地缓存），避免角色升降级后显示错位
+const showAdmin = computed(() => {
+  const role = me.value?.role
+  if (role) return role === 'admin' || role === 'editor'
+  return canModerate.value
+})
 
 function describe(error: unknown, fallback: string): string {
   return readError(error, fallback)
@@ -96,6 +100,7 @@ async function load(): Promise<void> {
   try {
     const user = await api.get<User>('/users/me')
     me.value = user
+    updateCachedUser(user)
     const [loadedProfile, loadedNotifications, loadedPlans] = await Promise.all([
       fetchUserProfile(user.id),
       api.get<{ items: Notification[] }>('/notifications?limit=20'),
@@ -189,6 +194,15 @@ async function handleLogout(): Promise<void> {
 }
 
 onMounted(load)
+watch(isLoggedIn, (logged) => {
+  if (!logged) {
+    needsLogin.value = true
+    me.value = null
+    profile.value = null
+    notifications.value = []
+    plans.value = []
+  }
+})
 </script>
 
 <template>
@@ -228,6 +242,7 @@ onMounted(load)
               <textarea
                 v-model="bioDraft"
                 class="bio-input"
+                aria-label="个人简介"
                 rows="3"
                 maxlength="200"
                 placeholder="介绍一下你喜欢漫步的城市和主题（0–200 字，留空可清空）"

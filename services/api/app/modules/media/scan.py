@@ -67,12 +67,31 @@ def scan_image(raw: bytes, declared_mime: str, *, thumb_max_px: int = THUMB_MAX_
     # 第一遍只验证结构：verify() 之后对象不可再用，所以第二遍重新 open。
     try:
         with Image.open(io.BytesIO(raw)) as probe:
+            raw_w, raw_h = probe.size
+            if max(raw_w, raw_h) > MAX_SIDE or raw_w * raw_h > MAX_PIXELS:
+                raise ScanRejected(
+                    "MEDIA_TOO_LARGE",
+                    f"图片过大：{raw_w}×{raw_h}，上限 {MAX_SIDE}px / {MAX_PIXELS} 像素",
+                )
             probe.verify()
+    except ScanRejected:
+        raise
+    except Image.DecompressionBombError as exc:
+        raise ScanRejected(
+            "MEDIA_TOO_LARGE",
+            f"图片像素超限，上限 {MAX_SIDE}px / {MAX_PIXELS} 像素",
+        ) from exc
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise ScanRejected("MEDIA_UNDECODABLE", "图片无法解码") from exc
 
     try:
         with Image.open(io.BytesIO(raw)) as opened:
+            raw_w, raw_h = opened.size
+            if max(raw_w, raw_h) > MAX_SIDE or raw_w * raw_h > MAX_PIXELS:
+                raise ScanRejected(
+                    "MEDIA_TOO_LARGE",
+                    f"图片过大：{raw_w}×{raw_h}，上限 {MAX_SIDE}px / {MAX_PIXELS} 像素",
+                )
             opened.load()
             # 格式要在 open 的对象上读：exif_transpose 会产出一张内存图，format 是空的。
             mime = _FORMATS.get(opened.format or "")
@@ -103,6 +122,11 @@ def scan_image(raw: bytes, declared_mime: str, *, thumb_max_px: int = THUMB_MAX_
             )
     except ScanRejected:
         raise
+    except Image.DecompressionBombError as exc:
+        raise ScanRejected(
+            "MEDIA_TOO_LARGE",
+            f"图片像素超限，上限 {MAX_SIDE}px / {MAX_PIXELS} 像素",
+        ) from exc
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise ScanRejected("MEDIA_UNDECODABLE", "图片无法解码") from exc
 

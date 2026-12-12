@@ -6,9 +6,9 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.modules.planner.models import Itinerary, PlanState
 from app.modules.planner.pricing import REASON_UNKNOWN, UNVERIFIED
@@ -63,7 +63,7 @@ class PlanIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    city: str = Field(min_length=1, max_length=64)
+    city: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     days: int = Field(ge=1, le=7, description="天数，1-7")
     people: int = Field(ge=1, le=12, description="人数，1-12")
     budget_total: int = Field(ge=0, description="总预算，单位：分")
@@ -110,6 +110,13 @@ class PlanOut(BaseModel):
     share_token: str | None = None
     error_code: str | None = None
     created_at: datetime
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def _assume_utc(cls, value: object) -> object:
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
 
     @classmethod
     def from_itinerary(
@@ -172,6 +179,7 @@ class PlaceBriefOut(BaseModel):
     district: str | None = None
     lat: float = 0.0
     lon: float = 0.0
+    crs: str = "OGC:CRS84"
     summary: str | None = None
     culture_tags: list[str] = Field(default_factory=list)
     status: str = "draft"
@@ -188,6 +196,7 @@ class PlanItemOut(BaseModel):
 
     order: int
     place: PlaceBriefOut | None = None
+    place_missing: bool = False
     stay_minutes: int = 0
     transport: str | None = None
     price_min: int | None = None

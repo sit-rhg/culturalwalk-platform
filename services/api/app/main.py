@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.deps import register_session_guard, register_user_guard
 from app.core.errors import (
     AppError,
+    NotFound,
     app_error_handler,
     request_validation_handler,
     unhandled_handler,
@@ -58,14 +59,6 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json",
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     # 登出/轮换后 access 令牌立刻失效，检查器由 identity 提供（core 不反向依赖模块）。
     register_session_guard(session_is_revoked)
     register_user_guard(user_is_inactive)
@@ -92,6 +85,15 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers["X-Request-Id"] = request.state.request_id
         return response
+
+    # CORS 放最外层，保证 4xx/5xx 响应也带 Access-Control-Allow-Origin 头。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     app.add_exception_handler(AppError, app_error_handler)  # type: ignore[arg-type]
     # 请求体/查询参数校验失败也走统一信封，契约要求所有非 2xx 都是 {"error": {...}}。
@@ -179,6 +181,10 @@ def _mount_web(app: FastAPI) -> None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str) -> FileResponse:
+        # 未知 API 路径绝不能落到 index.html 返回 200 text/html，必须按契约返 404 JSON。
+        normalized = full_path.lstrip("/")
+        if normalized == "api" or normalized.startswith("api/"):
+            raise NotFound("接口不存在")
         candidate = (dist / full_path).resolve()
         # resolve() 之后再比对父目录，挡住 ../ 穿越读到包外文件。
         if candidate.is_file() and resolved_root in candidate.parents:

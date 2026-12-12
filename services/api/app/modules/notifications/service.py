@@ -73,7 +73,14 @@ class NotificationsService:
         if row.read_at is not None:
             return False
 
-        row.read_at = datetime.now(UTC)
+        now = datetime.now(UTC)
+        updated = self.repo.mark_read_cas(
+            notification_id=row.id,
+            user_id=user_id,
+            read_at=now,
+        )
+        if updated == 0:
+            return False
         audit.write(
             self.db,
             action="notification.read",
@@ -81,7 +88,7 @@ class NotificationsService:
             object_id=str(row.id),
             actor_id=str(user_id),
             actor_username=username,
-            after_hash=audit.AuditService.digest({"read_at": row.read_at.isoformat()}),
+            after_hash=audit.AuditService.digest({"read_at": now.isoformat()}),
             request_id=request_id,
         )
         return True

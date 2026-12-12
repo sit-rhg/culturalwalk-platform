@@ -108,7 +108,11 @@ def _parse_duration(value: str | None) -> tuple[int | None, int | None] | None:
     """把 "0-120" / "120-" 解析成分钟区间；格式错按参数错误 400。"""
     if not value:
         return None
-    low_text, _, high_text = value.partition("-")
+    if value.strip().startswith("-"):
+        raise AppError("时长筛选格式应为 0-120", code="INVALID_DURATION_FILTER")
+    low_text, sep, high_text = value.partition("-")
+    if not sep:
+        raise AppError("时长筛选格式应为 0-120", code="INVALID_DURATION_FILTER")
     try:
         low = int(low_text) if low_text.strip() else None
         high = int(high_text) if high_text.strip() else None
@@ -117,6 +121,8 @@ def _parse_duration(value: str | None) -> tuple[int | None, int | None] | None:
             "时长筛选格式应为 0-120",
             code="INVALID_DURATION_FILTER",
         ) from exc
+    if (low is not None and low < 0) or (high is not None and high < 0):
+        raise AppError("时长筛选不能为负数", code="INVALID_DURATION_FILTER")
     if low is None and high is None:
         raise AppError("时长筛选格式应为 0-120", code="INVALID_DURATION_FILTER")
     if low is not None and high is not None and low > high:
@@ -414,6 +420,7 @@ class CommunityService:
         body: str,
         user: CurrentUser,
         idempotency_key: str,
+        request_id: str | None = None,
     ) -> CommentOut:
         key = _normalize_idempotency_key(idempotency_key)
         self._require_published(route_id)
@@ -456,8 +463,9 @@ class CommunityService:
             object_id=comment.id,
             user=user,
             after={"route_id": str(route_id), "body": comment.body},
+            request_id=request_id,
         )
-        self.db.commit()
+        self.db.flush()
         return self._comment_out(comment)
 
     def _replay_comment(self, comment: Comment, request_hash: str) -> CommentOut:
@@ -531,7 +539,12 @@ class CommunityService:
         return None
 
     def pin_comment(
-        self, *, comment_id: uuid.UUID, user: CurrentUser, idempotency_key: str
+        self,
+        *,
+        comment_id: uuid.UUID,
+        user: CurrentUser,
+        idempotency_key: str,
+        request_id: str | None = None,
     ) -> CommentOut:
         key = _normalize_idempotency_key(idempotency_key)
         actor_id = _actor_id(user)
@@ -573,6 +586,7 @@ class CommunityService:
                 object_id=comment.id,
                 user=user,
                 after={"route_id": str(comment.route_id), "pinned": True},
+                request_id=request_id,
             )
         out = self._comment_out(comment)
         winner = self._remember_idempotent_response(
@@ -585,12 +599,19 @@ class CommunityService:
         )
         if winner is not None:
             return CommentOut.model_validate(winner.response_body)
-        self.db.commit()
+        self.db.flush()
         return out
 
     # ---------- 收藏 ----------
 
-    def add_favorite(self, *, route_id: uuid.UUID, user: CurrentUser, idempotency_key: str) -> None:
+    def add_favorite(
+        self,
+        *,
+        route_id: uuid.UUID,
+        user: CurrentUser,
+        idempotency_key: str,
+        request_id: str | None = None,
+    ) -> None:
         key = _normalize_idempotency_key(idempotency_key)
         actor_id = _actor_id(user)
         request_hash = hashlib.sha256(f"favorite:{route_id}".encode()).hexdigest()
@@ -622,6 +643,7 @@ class CommunityService:
                     object_id=favorite.id,
                     user=user,
                     after={"user_id": str(actor_id), "route_id": str(route_id)},
+                    request_id=request_id,
                 )
         self._remember_idempotent_response(
             actor_id=actor_id,
@@ -631,26 +653,35 @@ class CommunityService:
             status_code=204,
             body=None,
         )
-        self.db.commit()
+        self.db.flush()
 
-    def remove_favorite(self, *, route_id: uuid.UUID, user: CurrentUser) -> None:
+    def remove_favorite(
+        self,
+        *,
+        route_id: uuid.UUID,
+        user: CurrentUser,
+        request_id: str | None = None,
+    ) -> None:
         self._require_published(route_id)
         actor_id = _actor_id(user)
         favorite = self.repo.get_favorite(user_id=actor_id, route_id=route_id)
         if favorite is None:
             # 幂等：本来就没收藏，同样 204，不制造一条无意义的审计。
             return
+        favorite_id = favorite.id
+        deleted = self.repo.delete_favorite_cas(user_id=actor_id, route_id=route_id)
+        if deleted == 0:
+            return
         before = {"user_id": str(actor_id), "route_id": str(route_id)}
-        self.repo.delete_favorite(favorite)
-        self.db.flush()
         self._audit(
             action="favorite.delete",
             object_type="favorite",
-            object_id=favorite.id,
+            object_id=favorite_id,
             user=user,
             before=before,
+            request_id=request_id,
         )
-        self.db.commit()
+        self.db.flush()
 
     # ---------- 内部 ----------
 
@@ -758,6 +789,7 @@ class CommunityService:
         user: CurrentUser,
         before: dict[str, Any] | None = None,
         after: dict[str, Any] | None = None,
+        request_id: str | None = None,
     ) -> None:
         """与业务写同一事务（audit.write 只 flush 不 commit），提交由调用方做。"""
         self.audit.write(
@@ -768,4 +800,5 @@ class CommunityService:
             actor_username=user.username,
             before_hash=AuditService.digest(before) if before is not None else None,
             after_hash=AuditService.digest(after) if after is not None else None,
+            request_id=request_id,
         )

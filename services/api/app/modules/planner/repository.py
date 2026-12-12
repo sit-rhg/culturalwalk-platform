@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.modules.planner.models import (
@@ -40,6 +40,31 @@ class PlannerRepository:
             Itinerary.deleted_at.is_(None),
         )
         return self.db.scalars(stmt).first()
+
+    def get_by_idempotency_key_any(
+        self, *, user_id: uuid.UUID, idempotency_key: str
+    ) -> Itinerary | None:
+        """含已软删记录：唯一约束不随 deleted_at 释放，用来在撞键前明确返回 409 而非 500。"""
+        stmt = select(Itinerary).where(
+            Itinerary.user_id == user_id,
+            Itinerary.idempotency_key == idempotency_key,
+        )
+        return self.db.scalars(stmt).first()
+
+    def set_share_token_cas(self, *, itinerary_id: uuid.UUID, share_token: str) -> int:
+        """原子条件设置分享令牌：仅在尚未签发 share_token 且 READY 未删时写入，防并发覆盖。"""
+        stmt = (
+            update(Itinerary)
+            .where(
+                Itinerary.id == itinerary_id,
+                Itinerary.state == PlanState.READY,
+                Itinerary.deleted_at.is_(None),
+                Itinerary.share_token.is_(None),
+            )
+            .values(share_token=share_token, visibility=VISIBILITY_LINK_SHARED)
+        )
+        result = self.db.execute(stmt)
+        return int(getattr(result, "rowcount", 0) or 0)
 
     def add(self, itinerary: Itinerary) -> Itinerary:
         self.db.add(itinerary)
@@ -123,7 +148,7 @@ class PlannerRepository:
         stmt = (
             select(PlanRun)
             .where(PlanRun.itinerary_id == itinerary_id)
-            .order_by(PlanRun.created_at.desc())
+            .order_by(PlanRun.created_at.desc(), PlanRun.id.desc())
             .limit(1)
         )
         return self.db.scalars(stmt).first()

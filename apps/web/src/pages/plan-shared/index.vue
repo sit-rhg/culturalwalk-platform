@@ -32,6 +32,7 @@ const plan = ref<SharedPlanDetail | null>(null)
 const loading = ref(true)
 const errorText = ref('')
 const notFound = ref(false)
+let loadSeq = 0
 
 const cityText = computed(
   () => CITY_OPTIONS.find((city) => city.value === plan.value?.city)?.label ?? plan.value?.city ?? '',
@@ -49,6 +50,7 @@ const days = computed(() =>
 )
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   const current = token.value.trim()
   loading.value = true
   errorText.value = ''
@@ -61,13 +63,16 @@ async function load(): Promise<void> {
     return
   }
   try {
-    plan.value = await fetchSharedPlan(current)
+    const loaded = await fetchSharedPlan(current)
+    if (seq !== loadSeq) return
+    plan.value = loaded
   } catch (error) {
+    if (seq !== loadSeq) return
     plan.value = null
     notFound.value = error instanceof ApiError && error.status === 404
     errorText.value = readError(error, '分享链接加载失败，请稍后重试')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -120,7 +125,7 @@ watch(token, load)
             :key="`${day.day_index}-${item.order ?? index}`"
             class="item"
           >
-            <div class="row">
+            <div class="row item-head">
               <span class="order mono">{{ item.order ?? index + 1 }}</span>
               <strong>{{ item.place?.name ?? '待定地点' }}</strong>
               <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
@@ -154,6 +159,10 @@ watch(token, load)
 
 .actions {
   margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.item-head {
   flex-wrap: wrap;
 }
 

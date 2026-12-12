@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.0.0
+  version: 1.0.2
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -733,6 +733,10 @@ paths:
           in: query
           description: 适合人群，命中路线 audience 里包含该值即可
           schema: { $ref: "#/components/schemas/Audience" }
+        - name: city
+          in: query
+          description: 城市筛选（当前仅收录长沙）
+          schema: { type: string }
         - name: duration
           in: query
           description: 例如 0-120 / 120-240
@@ -746,6 +750,13 @@ paths:
           schema:
             type: string
             enum: [official, user]
+        - name: sort
+          in: query
+          description: 排序方式（默认 hot 按收藏数倒序；latest/oldest 按发布时间）
+          schema:
+            type: string
+            enum: [hot, latest, oldest]
+            default: hot
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"
         - name: If-None-Match
@@ -1616,8 +1627,13 @@ components:
                         position: { type: integer }
                         start_time: { type: [string, "null"] }
                         stay_minutes: { type: integer }
-                        transport: { type: string }
-                        place: { $ref: "#/components/schemas/PlaceDetail" }
+                        transport: { type: [string, "null"] }
+                        place:
+                          anyOf:
+                            - $ref: "#/components/schemas/PlaceDetail"
+                            - type: "null"
+                          description: 点位被下线/删除时为 null，同时 place_missing 为 true。
+                        place_missing: { type: boolean, default: false }
                         note: { type: [string, "null"] }
                         source_ids:
                           type: array
@@ -1641,7 +1657,7 @@ components:
       required: [id, state]
       properties:
         id: { type: string, format: uuid }
-        route_id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid }
         version_id: { type: string, format: uuid }
         content_hash: { type: string }
         state:
@@ -1688,7 +1704,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        route_id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid }
         version_id: { type: string, format: uuid }
         content_hash: { type: string }
         state: { type: string, enum: [PUBLISHED, UNPUBLISHED, ARCHIVED] }
@@ -1715,7 +1731,7 @@ components:
       required: [id, body]
       properties:
         id: { type: string, format: uuid }
-        route_id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid }
         body: { type: string }
         pinned: { type: boolean }
         author:
@@ -1803,7 +1819,7 @@ components:
                           description: 点位资料查不到、或地点被删/下线时为 null，此时 place_missing 为 true。
                         place_missing: { type: boolean, default: false }
                         stay_minutes: { type: integer }
-                        transport: { type: string }
+                        transport: { type: [string, "null"] }
                         price_min: { type: [integer, "null"] }
                         price_max: { type: [integer, "null"] }
                         confidence: { type: string, enum: [verified, likely, unverified] }
@@ -1844,7 +1860,7 @@ components:
                         - type: "null"
                     place_missing: { type: boolean, default: false }
                     stay_minutes: { type: integer }
-                    transport: { type: string }
+                    transport: { type: [string, "null"] }
                     price_min: { type: [integer, "null"] }
                     price_max: { type: [integer, "null"] }
                     confidence: { type: string, enum: [verified, likely, unverified] }

@@ -35,6 +35,13 @@ class SourceOut(BaseModel):
     accessed_at: datetime | None = None
     license: str | None = None
 
+    @field_validator("accessed_at", mode="before")
+    @classmethod
+    def _utc_accessed(cls, value: object) -> object:
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
+
 
 class PlaceOut(BaseModel):
     """openapi.yaml#Place 的字段，多一个都不返回。

@@ -69,7 +69,6 @@ const loadingPlanDetail = ref(false)
 const converting = ref(false)
 const draftError = ref('')
 const draftId = ref('')
-const draftTitle = ref('')
 
 const sharing = ref(false)
 const sharePath = ref('')
@@ -77,6 +76,8 @@ const shareNotice = ref('')
 const shareError = ref('')
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollAbort: (() => void) | null = null
+let planSeq = 0
 let pageClosed = false
 
 /** 直接根据后端真实返回的 steps[] 映射四位助手状态，不再用前端假定时器 */
@@ -162,12 +163,19 @@ function clearPollTimer(): void {
     clearTimeout(pollTimer)
     pollTimer = null
   }
+  if (pollAbort !== null) {
+    const abort = pollAbort
+    pollAbort = null
+    abort()
+  }
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    pollAbort = () => reject(new ApiError(0, 'PLAN_ABORTED', '页面已切换，已取消等待'))
     pollTimer = setTimeout(() => {
       pollTimer = null
+      pollAbort = null
       resolve()
     }, ms)
   })
@@ -190,23 +198,29 @@ async function loadSavedPlans(): Promise<void> {
   }
 }
 
-async function waitUntilReady(initial: PlanDetail): Promise<PlanDetail> {
+async function waitUntilReady(initial: PlanDetail, seq: number): Promise<PlanDetail> {
   let current = initial
   liveSteps.value = current.steps ?? []
   for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
     if (current.state === 'READY' || current.state === 'FAILED') return current
     await sleep(POLL_INTERVAL_MS)
-    if (pageClosed) throw new ApiError(0, 'PLAN_ABORTED', '页面已离开，不再等待结果')
+    if (pageClosed || seq !== planSeq) {
+      throw new ApiError(0, 'PLAN_ABORTED', '页面已切换，不再等待结果')
+    }
     current = await fetchPlanDetail(initial.id)
+    if (seq !== planSeq) {
+      throw new ApiError(0, 'PLAN_ABORTED', '页面已切换，不再等待结果')
+    }
     liveSteps.value = current.steps ?? []
   }
+  // 第 45 次查询刚变成 READY/FAILED 时直接返回，不误判超时
+  if (current.state === 'READY' || current.state === 'FAILED') return current
   throw new ApiError(504, 'PLAN_TIMEOUT', '生成超时，请稍后在「已保存的行程」中查看')
 }
 
 function resetResultActions(): void {
   draftError.value = ''
   draftId.value = ''
-  draftTitle.value = ''
   sharePath.value = ''
   shareNotice.value = ''
   shareError.value = ''
@@ -215,18 +229,23 @@ function resetResultActions(): void {
 async function openSavedPlan(planId: string, syncUrl = true): Promise<void> {
   if (!isLoggedIn.value) return
   clearPollTimer()
+  const seq = ++planSeq
   loadingPlanDetail.value = true
   errorMessage.value = ''
+  lastPayload.value = null
   resetResultActions()
   try {
     const detail = await fetchPlanDetail(planId)
+    if (seq !== planSeq) return
     if (detail.state === 'GENERATING') {
       phase.value = 'loading'
-      const ready = await waitUntilReady(detail)
+      const ready = await waitUntilReady(detail, seq)
+      if (seq !== planSeq) return
       if (ready.state === 'FAILED') {
         throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', '该行程生成失败，请重新规划')
       }
       plan.value = ready
+      if (ready.share_token) sharePath.value = `/plans/shared/${ready.share_token}`
       phase.value = 'result'
     } else if (detail.state === 'FAILED') {
       throw new ApiError(502, detail.error_code ?? 'PLAN_FAILED', '该行程生成失败，请重新规划')
@@ -239,12 +258,13 @@ async function openSavedPlan(planId: string, syncUrl = true): Promise<void> {
       await router.replace({ path: '/planner', query: { planId } })
     }
   } catch (error) {
+    if (seq !== planSeq || (error instanceof ApiError && error.code === 'PLAN_ABORTED')) return
     phase.value = 'form'
     plan.value = null
     errorStatus.value = error instanceof ApiError ? error.status : 0
     errorMessage.value = describeError(error)
   } finally {
-    loadingPlanDetail.value = false
+    if (seq === planSeq) loadingPlanDetail.value = false
   }
 }
 
@@ -285,10 +305,14 @@ async function startPlan(payload: PlanInput): Promise<void> {
     return
   }
 
+  clearPollTimer()
+  const seq = ++planSeq
   phase.value = 'loading'
   try {
     const created = await api.post<PlanDetail>('/plans', payload, { idempotencyKey: intentKey })
-    const ready = await waitUntilReady(created)
+    if (seq !== planSeq) return
+    const ready = await waitUntilReady(created, seq)
+    if (seq !== planSeq) return
     if (ready.state === 'FAILED') {
       throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', '行程生成失败，请调整条件后重试')
     }
@@ -298,6 +322,7 @@ async function startPlan(payload: PlanInput): Promise<void> {
     void loadSavedPlans()
     await router.replace({ path: '/planner', query: { planId: ready.id } })
   } catch (error) {
+    if (seq !== planSeq || (error instanceof ApiError && error.code === 'PLAN_ABORTED')) return
     phase.value = 'form'
     errorStatus.value = error instanceof ApiError ? error.status : 0
     errorMessage.value = describeError(error)
@@ -317,10 +342,9 @@ async function convertToDraft(): Promise<void> {
   draftError.value = ''
   try {
     const draft = await api.post<Parameters<typeof draftIdFromResponse>[0]>(
-      `/plans/${plan.value.id}/to-draft`,
+      `/plans/${encodeURIComponent(plan.value.id)}/to-draft`,
     )
     draftId.value = draftIdFromResponse(draft)
-    draftTitle.value = ''
   } catch (error) {
     draftError.value = describeError(error)
   } finally {
@@ -358,6 +382,7 @@ async function copyShareLink(): Promise<void> {
 }
 
 function backToForm(): void {
+  planSeq += 1
   clearPollTimer()
   plan.value = null
   liveSteps.value = []
@@ -381,8 +406,12 @@ onMounted(() => {
 watch(
   () => route.query.planId,
   (nextId) => {
-    if (typeof nextId === 'string' && nextId && isLoggedIn.value && plan.value?.id !== nextId) {
-      void openSavedPlan(nextId, false)
+    if (typeof nextId === 'string' && nextId) {
+      if (isLoggedIn.value && plan.value?.id !== nextId) {
+        void openSavedPlan(nextId, false)
+      }
+    } else if (phase.value !== 'form' && !submitting.value) {
+      backToForm()
     }
   },
 )
@@ -531,7 +560,7 @@ onBeforeUnmount(() => {
 
         <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
         <p v-if="draftId" class="ok-text">
-          已转成草稿{{ draftTitle ? '：' + draftTitle : '' }}，
+          已转成草稿，
           <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
         </p>
       </div>

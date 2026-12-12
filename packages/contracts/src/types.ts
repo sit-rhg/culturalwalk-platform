@@ -1295,11 +1295,15 @@ export interface paths {
                     theme?: string;
                     /** @description 适合人群，命中路线 audience 里包含该值即可 */
                     audience?: components["schemas"]["Audience"];
+                    /** @description 城市筛选（当前仅收录长沙） */
+                    city?: string;
                     /** @description 例如 0-120 / 120-240 */
                     duration?: string;
                     /** @description 分 */
                     budget_max?: number;
                     channel?: "official" | "user";
+                    /** @description 排序方式（默认 hot 按收藏数倒序；latest/oldest 按发布时间） */
+                    sort?: "hot" | "latest" | "oldest";
                     cursor?: components["parameters"]["Cursor"];
                     limit?: components["parameters"]["Limit"];
                 };
@@ -2419,8 +2423,11 @@ export interface components {
                     position?: number;
                     start_time?: string | null;
                     stay_minutes?: number;
-                    transport?: string;
-                    place?: components["schemas"]["PlaceDetail"];
+                    transport?: string | null;
+                    /** @description 点位被下线/删除时为 null，同时 place_missing 为 true。 */
+                    place?: components["schemas"]["PlaceDetail"] | null;
+                    /** @default false */
+                    place_missing: boolean;
                     note?: string | null;
                     source_ids?: string[];
                     price_min?: number | null;
@@ -2445,7 +2452,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
-            route_id?: string;
+            route_id?: string | null;
             /** Format: uuid */
             version_id?: string;
             content_hash?: string;
@@ -2497,7 +2504,7 @@ export interface components {
             /** Format: uuid */
             id?: string;
             /** Format: uuid */
-            route_id?: string;
+            route_id?: string | null;
             /** Format: uuid */
             version_id?: string;
             content_hash?: string;
@@ -2521,7 +2528,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
-            route_id?: string;
+            route_id?: string | null;
             body: string;
             pinned?: boolean;
             author?: {
@@ -2589,7 +2596,7 @@ export interface components {
                     /** @default false */
                     place_missing: boolean;
                     stay_minutes?: number;
-                    transport?: string;
+                    transport?: string | null;
                     price_min?: number | null;
                     price_max?: number | null;
                     /** @enum {string} */
@@ -2617,7 +2624,7 @@ export interface components {
                     /** @default false */
                     place_missing: boolean;
                     stay_minutes?: number;
-                    transport?: string;
+                    transport?: string | null;
                     price_min?: number | null;
                     price_max?: number | null;
                     /** @enum {string} */

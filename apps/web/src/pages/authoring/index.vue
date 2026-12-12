@@ -19,6 +19,7 @@ import { ApiError, api } from '@/shared/api'
 import { AUDIENCE_OPTIONS } from '@/shared/audience'
 import { confidenceLabel, draftStateLabel, shortDate, transportLabel } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
+import { safeUuid } from '@/shared/uuid'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
@@ -251,6 +252,7 @@ async function saveMeta(): Promise<void> {
   metaNotice.value = ''
   const invalid = validateDraftMeta({
     title: metaForm.title,
+    summary: metaForm.summary,
     durationMinutes: metaForm.duration_minutes,
   })
   if (invalid) {
@@ -259,12 +261,13 @@ async function saveMeta(): Promise<void> {
   }
   savingMeta.value = true
   const current = detail.value
+  const targetId = current.id
   try {
     const durationVal = metaForm.duration_minutes.trim()
       ? Number(metaForm.duration_minutes.trim())
       : null
     const updated = await patchDraft(
-      current.id,
+      targetId,
       {
         title: metaForm.title.trim(),
         summary: metaForm.summary.trim() || null,
@@ -274,19 +277,23 @@ async function saveMeta(): Promise<void> {
       },
       current.lock_version,
     )
-    detail.value = { ...current, ...updated }
+    if (detail.value?.id !== targetId) return
+    detail.value = { ...detail.value, ...updated }
     syncMetaForm(updated)
     metaNotice.value = '基本信息已保存'
     await loadDrafts()
   } catch (error) {
+    if (detail.value?.id !== targetId) return
     if (isStaleDraftVersion(error)) {
-      metaError.value = '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
+      const conflictMsg = '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
       try {
-        const latest = await fetchDraftDetail(current.id)
-        applyDetail(latest)
+        const latest = await fetchDraftDetail(targetId)
+        if (detail.value?.id === targetId) applyDetail(latest)
       } catch {
         /* 保持错误提示 */
       }
+      // 必须在 applyDetail(syncMetaForm) 之后赋值，否则会被 syncMetaForm 瞬间清空
+      metaError.value = conflictMsg
     } else {
       metaError.value = errorText(error)
     }
@@ -327,8 +334,10 @@ async function save(): Promise<void> {
   }
   saving.value = true
   const draft = detail.value
+  const targetId = draft.id
   try {
-    const result = await saveDraftNodes(draft.id, buildNodePayload(nodes.value), draft.lock_version)
+    const result = await saveDraftNodes(targetId, buildNodePayload(nodes.value), draft.lock_version)
+    if (detail.value?.id !== targetId) return
     if (result.ok) {
       applyDetail(result.draft)
       saveNotice.value = '已保存'
@@ -366,21 +375,22 @@ function addNode(): void {
     addError.value = '先选一个地点'
     return
   }
-  const stay = Number(addForm.stayMinutes)
-  if (!Number.isFinite(stay) || stay <= 0) {
-    addError.value = '停留分钟要大于 0'
+  const stay = Math.round(Number(addForm.stayMinutes))
+  if (!Number.isFinite(stay) || stay < 10 || stay > 480) {
+    addError.value = '停留分钟要在 10–480 之间'
     return
   }
   nodes.value.push({
-    uid: crypto.randomUUID(),
+    uid: safeUuid(),
     place_id: place.id,
     name: place.name,
     district: place.district ?? null,
-    stay_minutes: Math.round(stay),
+    stay_minutes: stay,
     transport: 'walk',
     note: '',
     price_yuan: '',
     source_ids: [],
+    media_asset_ids: [],
   })
   addOpen.value = false
   addForm.placeId = ''
@@ -454,6 +464,25 @@ async function submitContribution(node: EditableNode): Promise<void> {
     contribError.value = { ...contribError.value, [node.uid]: '请填写来源标题' }
     return
   }
+  const rawUrl = form.url.trim()
+  if (rawUrl) {
+    if (rawUrl.length > 2048) {
+      contribError.value = { ...contribError.value, [node.uid]: '来源链接过长（最多 2048 字符）' }
+      return
+    }
+    try {
+      const parsed = new URL(rawUrl)
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+        throw new Error('invalid')
+      }
+    } catch {
+      contribError.value = {
+        ...contribError.value,
+        [node.uid]: '来源链接需以 http:// 或 https:// 开头',
+      }
+      return
+    }
+  }
   contribSubmitting.value = { ...contribSubmitting.value, [node.uid]: true }
   contribError.value = { ...contribError.value, [node.uid]: '' }
   try {
@@ -487,6 +516,7 @@ watch(
   loggedIn,
   (value) => {
     if (value) {
+      authError.value = false
       void loadDrafts()
       const id = typeof route.params.id === 'string' ? route.params.id : null
       if (id) void loadDetail(id)
@@ -494,6 +524,7 @@ watch(
       drafts.value = []
       detail.value = null
       nodes.value = []
+      loadingDetail.value = false
     }
   },
   { immediate: true },
@@ -505,6 +536,7 @@ watch(
     if (typeof id === 'string' && id) void loadDetail(id)
     else {
       draftLoader.cancel()
+      loadingDetail.value = false
       detail.value = null
       nodes.value = []
       savedSnapshot.value = ''
@@ -556,6 +588,7 @@ onBeforeUnmount(() => draftLoader.cancel())
             v-model="createForm.summary"
             class="textarea"
             rows="2"
+            maxlength="300"
             placeholder="一句话说清这条线讲什么"
           />
         </div>
@@ -760,7 +793,8 @@ onBeforeUnmount(() => draftLoader.cancel())
                       v-model.number="node.stay_minutes"
                       class="input"
                       type="number"
-                      min="1"
+                      min="10"
+                      max="480"
                       :disabled="!editable"
                     />
                   </label>
@@ -940,7 +974,13 @@ onBeforeUnmount(() => draftLoader.cancel())
                 </label>
                 <label class="field">
                   <span class="label">停留（分钟）</span>
-                  <input v-model.number="addForm.stayMinutes" class="input" type="number" min="1" />
+                  <input
+                    v-model.number="addForm.stayMinutes"
+                    class="input"
+                    type="number"
+                    min="10"
+                    max="480"
+                  />
                 </label>
                 <div class="row">
                   <button class="btn small" type="button" @click="addNode">加入末尾</button>
@@ -964,12 +1004,23 @@ onBeforeUnmount(() => draftLoader.cancel())
       </div>
     </template>
 
-    <Modal :open="deleteModalOpen" title="确认删除草稿" @close="deleteModalOpen = false">
+    <Modal
+      :open="deleteModalOpen"
+      title="确认删除草稿"
+      @close="!deleting && (deleteModalOpen = false)"
+    >
       <p v-if="detail" class="muted">
         删除后「<strong>{{ detail.title }}</strong>」及其节点将无法恢复，确认删除？
       </p>
       <template #footer>
-        <button class="btn ghost small" type="button" @click="deleteModalOpen = false">取消</button>
+        <button
+          class="btn ghost small"
+          type="button"
+          :disabled="deleting"
+          @click="deleteModalOpen = false"
+        >
+          取消
+        </button>
         <button
           class="btn small danger-btn"
           type="button"

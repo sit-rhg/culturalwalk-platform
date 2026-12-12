@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 审核后台：审核队列 / 已发布路线（下线闭环） / 审计日志（仅管理员）
 import { computed, onMounted, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError } from '@/api/adapters'
@@ -28,7 +28,7 @@ import {
 import { notificationKindLabel, payloadText } from '@/pages/me/logic'
 import { api } from '@/shared/api'
 import { relativeTime, reviewActionLabel } from '@/shared/format'
-import { canModerate, isAdmin, isLoggedIn, refreshMe } from '@/shared/session'
+import { canModerate, currentUser, isAdmin, isLoggedIn, logout, refreshMe } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
@@ -42,6 +42,7 @@ type SubmissionDetail = Schemas['SubmissionDetail']
 
 type AdminTab = 'queue' | 'publications' | 'audit'
 
+const router = useRouter()
 const activeTab = ref<AdminTab>('queue')
 
 const tasks = ref<ReviewTask[]>([])
@@ -75,6 +76,7 @@ const pubCursor = ref<string | null>(null)
 const pubLoading = ref(false)
 const pubLoadingMore = ref(false)
 const pubError = ref('')
+const pubMoreError = ref('')
 const pubLoaded = ref(false)
 
 const unpubTarget = ref<PublicationSummary | null>(null)
@@ -85,11 +87,17 @@ const unpublishing = ref(false)
 /* ---------------- 审计日志 Tab（仅 admin） ---------------- */
 const auditLogs = ref<AuditLog[]>([])
 const auditFilter = reactive({ object_type: '', object_id: '' })
+const appliedAuditFilter = reactive({ object_type: '', object_id: '' })
 const auditCursor = ref<string | null>(null)
 const auditLoading = ref(false)
 const auditLoadingMore = ref(false)
 const auditError = ref('')
+const auditMoreError = ref('')
 const auditLoaded = ref(false)
+
+let detailSeq = 0
+let pubSeq = 0
+let auditSeq = 0
 
 const AUDIT_OBJECT_TYPES = [
   { value: '', label: '全部对象' },
@@ -221,12 +229,15 @@ async function loadNotices(): Promise<void> {
 
 async function loadPublications(reset = true): Promise<void> {
   if (!canModerate.value) return
+  const seq = ++pubSeq
   if (reset) {
     pubLoading.value = true
     pubError.value = ''
+    pubMoreError.value = ''
   } else {
     if (!pubCursor.value || pubLoadingMore.value) return
     pubLoadingMore.value = true
+    pubMoreError.value = ''
   }
   try {
     const page = await fetchPublications({
@@ -234,14 +245,19 @@ async function loadPublications(reset = true): Promise<void> {
       cursor: reset ? undefined : (pubCursor.value ?? undefined),
       limit: 20,
     })
+    if (seq !== pubSeq) return
     publications.value = reset ? page.items : [...publications.value, ...page.items]
     pubCursor.value = page.nextCursor
     pubLoaded.value = true
   } catch (error) {
-    pubError.value = errorMessage(error)
+    if (seq !== pubSeq) return
+    if (reset) pubError.value = errorMessage(error)
+    else pubMoreError.value = errorMessage(error)
   } finally {
-    pubLoading.value = false
-    pubLoadingMore.value = false
+    if (seq === pubSeq) {
+      pubLoading.value = false
+      pubLoadingMore.value = false
+    }
   }
 }
 
@@ -280,6 +296,9 @@ async function confirmUnpublish(): Promise<void> {
     unpubTarget.value = null
     unpubReason.value = ''
     auditLoaded.value = false
+    // 同步刷新任务与已发布标记，保证切回「审核队列」后可重新发布该投稿
+    publishedSubmissionIds.value = []
+    void loadTaskLabels()
   } catch (error) {
     unpubError.value = errorMessage(error)
   } finally {
@@ -289,28 +308,38 @@ async function confirmUnpublish(): Promise<void> {
 
 async function loadAuditLogs(reset = true): Promise<void> {
   if (!isAdmin.value) return
+  const seq = ++auditSeq
   if (reset) {
+    appliedAuditFilter.object_type = auditFilter.object_type
+    appliedAuditFilter.object_id = auditFilter.object_id.trim()
     auditLoading.value = true
     auditError.value = ''
+    auditMoreError.value = ''
   } else {
     if (!auditCursor.value || auditLoadingMore.value) return
     auditLoadingMore.value = true
+    auditMoreError.value = ''
   }
   try {
     const page = await fetchAuditLogs({
-      object_type: auditFilter.object_type || undefined,
-      object_id: auditFilter.object_id || undefined,
+      object_type: appliedAuditFilter.object_type || undefined,
+      object_id: appliedAuditFilter.object_id || undefined,
       cursor: reset ? undefined : (auditCursor.value ?? undefined),
       limit: 20,
     })
+    if (seq !== auditSeq) return
     auditLogs.value = reset ? page.items : [...auditLogs.value, ...page.items]
     auditCursor.value = page.nextCursor
     auditLoaded.value = true
   } catch (error) {
-    auditError.value = errorMessage(error)
+    if (seq !== auditSeq) return
+    if (reset) auditError.value = errorMessage(error)
+    else auditMoreError.value = errorMessage(error)
   } finally {
-    auditLoading.value = false
-    auditLoadingMore.value = false
+    if (seq === auditSeq) {
+      auditLoading.value = false
+      auditLoadingMore.value = false
+    }
   }
 }
 
@@ -358,6 +387,7 @@ async function publish(task: ReviewTask): Promise<void> {
 }
 
 async function selectTask(task: ReviewTask): Promise<void> {
+  const seq = ++detailSeq
   activeTask.value = task
   submission.value = null
   detailError.value = ''
@@ -369,12 +399,20 @@ async function selectTask(task: ReviewTask): Promise<void> {
   }
   detailLoading.value = true
   try {
-    submission.value = await fetchSubmission(submissionId)
+    const loaded = await fetchSubmission(submissionId)
+    if (seq !== detailSeq) return
+    submission.value = loaded
   } catch (error) {
+    if (seq !== detailSeq) return
     detailError.value = errorMessage(error)
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
+}
+
+async function switchToReviewerAccount(): Promise<void> {
+  await logout()
+  await router.push({ path: '/login', query: { redirect: '/admin' } })
 }
 
 function openModal(action: ReviewDecision): void {
@@ -432,7 +470,9 @@ onMounted(async () => {
     </EmptyState>
 
     <EmptyState v-else-if="!canModerate" title="需要审核权限" hint="当前账号不是审核编辑，换一个身份再试">
-      <RouterLink class="btn small" to="/login">用审核编辑身份登录</RouterLink>
+      <button class="btn small" type="button" @click="switchToReviewerAccount">
+        退出并切换审核编辑账号
+      </button>
     </EmptyState>
 
     <template v-else>
@@ -531,7 +571,10 @@ onMounted(async () => {
               <p v-else-if="detailError" class="error-text">{{ detailError }}</p>
               <DiffView v-else :previous="previousContent" :current="currentContent" />
             </div>
-            <div v-if="canDecide(activeTask) && !detailLoading && !detailError" class="row actions">
+            <div
+              v-if="canDecide(activeTask, currentUser?.id) && !detailLoading && !detailError"
+              class="row actions"
+            >
               <button class="btn small" type="button" @click="openModal('approve')">通过</button>
               <button class="btn ghost small" type="button" @click="openModal('request_changes')">
                 退回修改
@@ -548,6 +591,7 @@ onMounted(async () => {
             v-else
             :tasks="doneTasks"
             :labels="labels"
+            :busy-id="busyId"
             :published-submission-ids="publishedSubmissionIds"
             :active-id="activeTask?.id ?? null"
             @publish="publish"
@@ -638,6 +682,7 @@ onMounted(async () => {
           </li>
         </ul>
 
+        <p v-if="pubMoreError" class="error-text">{{ pubMoreError }}</p>
         <div v-if="pubCursor" class="more-row">
           <button
             type="button"
@@ -705,6 +750,7 @@ onMounted(async () => {
           </li>
         </ul>
 
+        <p v-if="auditMoreError" class="error-text">{{ auditMoreError }}</p>
         <div v-if="auditCursor" class="more-row">
           <button
             type="button"

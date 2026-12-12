@@ -6,12 +6,15 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
 
 
 class AppError(Exception):
@@ -98,6 +101,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
 
 async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None) or f"req_{uuid.uuid4().hex[:16]}"
+    logger.exception("Unhandled error request_id=%s path=%s", request_id, request.url.path)
     # 生产环境不外泄堆栈，只记录工单号
     return JSONResponse(
         status_code=500,
@@ -178,7 +182,9 @@ async def request_validation_handler(request: Request, exc: RequestValidationErr
     details = [_validation_detail(error) for error in exc.errors()]
     missing = [item["field"] for item in details if item["reason"] == "缺少必填字段"]
     if len(details) == 1:
-        message = f"参数校验未通过：{details[0]['field']}（{details[0]['reason']}）"
+        field = details[0]["field"]
+        reason = details[0]["reason"]
+        message = f"参数校验未通过：{field}（{reason}）" if field else f"参数校验未通过：{reason}"
     elif missing:
         message = "参数校验未通过，缺少必填字段：" + "、".join(str(name) for name in missing)
     else:

@@ -84,6 +84,7 @@ const state = {
   drafts: [...DRAFTS],
   draftNodes: JSON.parse(JSON.stringify(DRAFT_NODES)) as typeof DRAFT_NODES,
   submissions: [...SUBMISSIONS],
+  submissionDrafts: new Map<string, string>(),
   reviewTasks: REVIEW_TASKS.map((task) => ({ ...task })),
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
@@ -147,12 +148,20 @@ function durationIn(range: string, minutes: number | null | undefined): boolean 
 function filteredRoutes(query: URLSearchParams): RouteSummary[] {
   const q = (query.get('q') ?? '').trim().toLowerCase()
   const theme = query.get('theme') ?? ''
+  const audience = query.get('audience') ?? ''
   const duration = query.get('duration') ?? ''
   const channel = query.get('channel') ?? ''
+  const budgetMaxRaw = query.get('budget_max')
+  const budgetMax = budgetMaxRaw !== null && budgetMaxRaw !== '' ? Number(budgetMaxRaw) : null
   return state.routes.filter((route) => {
     if (theme && !(route.theme_tags ?? []).includes(theme)) return false
+    if (audience && !(route.audience ?? []).includes(audience as never)) return false
     if (channel && route.channel !== channel) return false
     if (duration && !durationIn(duration, route.duration_minutes)) return false
+    if (budgetMax !== null && Number.isFinite(budgetMax)) {
+      const minCost = route.cost?.min_total ?? 0
+      if (minCost > budgetMax) return false
+    }
     if (q) {
       const hay = (route.title + ' ' + (route.summary ?? '') + ' ' + (route.theme_tags ?? []).join(' ')).toLowerCase()
       if (!hay.includes(q)) return false
@@ -314,9 +323,13 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['POST', '/routes/:route_id/favorite', (_ctx, params) => {
-    if (state.favorites.has(params.route_id)) state.favorites.delete(params.route_id)
-    else state.favorites.add(params.route_id)
-    return { is_favorited: state.favorites.has(params.route_id) }
+    state.favorites.add(params.route_id)
+    return undefined
+  }],
+
+  ['DELETE', '/routes/:route_id/favorite', (_ctx, params) => {
+    state.favorites.delete(params.route_id)
+    return undefined
   }],
 
   ['GET', '/route-drafts', ({ query, user }) => {
@@ -410,6 +423,7 @@ const table: Array<[string, string, Handler]> = [
       created_at: nowIso(),
     }
     state.submissions.unshift(submission)
+    state.submissionDrafts.set(submission.id, draft.id)
     draft.state = 'SUBMITTED_LOCKED'
     bump(draft)
     state.reviewTasks.unshift({
@@ -430,6 +444,64 @@ const table: Array<[string, string, Handler]> = [
       after: nodes.map((node) => (node.place?.name ?? '未知地点') + ' ' + (node.stay_minutes ?? 60) + ' 分钟').join(' → '),
     })
     return submission
+  }],
+
+  ['POST', '/route-drafts/:draft_id/withdraw', (_ctx, params) => {
+    const draft = requireDraft(params.draft_id)
+    if (draft.state !== 'SUBMITTED_LOCKED') {
+      throw new MockError(409, 'DRAFT_NOT_SUBMITTED', '草稿当前不在审核中')
+    }
+    draft.state = 'EDITING'
+    bump(draft)
+    for (const sub of state.submissions) {
+      if (state.submissionDrafts.get(sub.id) === draft.id && sub.state === 'PENDING_REVIEW') {
+        sub.state = 'WITHDRAWN'
+        const task = state.reviewTasks.find((t) => t.submission_id === sub.id && t.state === 'OPEN')
+        if (task) task.state = 'CANCELLED'
+      }
+    }
+    return draft
+  }],
+
+  ['POST', '/submissions/:submission_id/publish', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const submission = state.submissions.find((item) => item.id === params.submission_id)
+    if (!submission) throw new MockError(404, 'SUBMISSION_NOT_FOUND', '提交不存在')
+    if (submission.state !== 'APPROVED') {
+      throw new MockError(409, 'SUBMISSION_NOT_APPROVED', '投稿尚未通过审核，不能发布')
+    }
+    const routeId = submission.route_id ?? makeId('r')
+    submission.route_id = routeId
+    const draftId = state.submissionDrafts.get(submission.id)
+    const draft = draftId ? findDraft(draftId) : undefined
+    if (draft) {
+      draft.state = 'APPROVED_LOCKED'
+      draft.route_id = routeId
+    }
+    if (!state.routes.some((r) => r.id === routeId)) {
+      state.routes.unshift({
+        id: routeId,
+        title: draft?.title ?? '新发布路线',
+        summary: draft?.summary ?? '',
+        channel: 'user',
+        author: { id: user.id, username: user.username },
+        theme_tags: draft?.theme_tags ?? [],
+        audience: draft?.audience ?? [],
+        duration_minutes: draft?.duration_minutes ?? 120,
+        cost: costOf(draftId ? (state.draftNodes[draftId] ?? []) : []),
+        comment_count: 0,
+        favorite_count: 0,
+      })
+    }
+    return {
+      id: 'pub-' + routeId,
+      route_id: routeId,
+      version_id: submission.version_id ?? makeId('v'),
+      content_hash: submission.content_hash ?? 'mock-hash',
+      state: 'PUBLISHED',
+      published_at: nowIso(),
+      unpublished_reason: null,
+    }
   }],
 
   ['GET', '/submissions/:submission_id', (_ctx, params) => {
@@ -466,7 +538,8 @@ const table: Array<[string, string, Handler]> = [
     const task = state.reviewTasks.find((item) => item.id === params.task_id) as ReviewTask | undefined
     if (!task) throw new MockError(404, 'TASK_NOT_FOUND', '审核任务不存在')
     const action = String(body.action ?? '')
-    const note = String(body.note ?? '').trim()
+    // 对齐真实契约 DecisionRequest.reason（兼容旧调用方传 note）
+    const note = String(body.reason ?? body.note ?? '').trim()
     if (action !== 'approve' && action !== 'request_changes' && action !== 'reject') {
       throw new MockError(422, 'VALIDATION_FAILED', 'action 只能是 approve / request_changes / reject')
     }
@@ -480,7 +553,10 @@ const table: Array<[string, string, Handler]> = [
     if (submission) {
       submission.state = action === 'approve' ? 'APPROVED' : action === 'reject' ? 'REJECTED' : 'CHANGES_REQUESTED'
       if (note) submission.note = note
-      const draft = state.drafts.find((item) => item.state === 'SUBMITTED_LOCKED' && item.title && submission.version_id?.includes(item.id))
+      const linkedDraftId = state.submissionDrafts.get(submission.id)
+      const draft = linkedDraftId
+        ? findDraft(linkedDraftId)
+        : state.drafts.find((item) => item.state === 'SUBMITTED_LOCKED' && submission.version_id?.includes(item.id))
       if (draft && action !== 'approve') draft.state = 'EDITING'
     }
     state.notifications.unshift({
@@ -602,7 +678,7 @@ const table: Array<[string, string, Handler]> = [
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
     const plan = state.plans.get(params.plan_id)
     if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
-    const firstDay = plan.days_plan?.[0]?.items ?? []
+    const allItems = (plan.days_plan ?? []).flatMap((day) => day.items ?? [])
     const draft: RouteDraft = {
       id: makeId('d'),
       title: plan.city + ' ' + (plan.days ?? 1) + ' 日行程',
@@ -613,7 +689,7 @@ const table: Array<[string, string, Handler]> = [
       updated_at: nowIso(),
     }
     state.drafts.unshift(draft)
-    state.draftNodes[draft.id] = firstDay.map((item, index) => ({
+    state.draftNodes[draft.id] = allItems.map((item, index) => ({
       position: index + 1,
       place_missing: item.place == null,
       // 规划结果里的点位查不到时是 null；草稿节点用「没有 place」表达同一件事

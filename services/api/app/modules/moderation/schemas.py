@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.modules.moderation.models import (
     PublicationState,
@@ -50,7 +50,7 @@ class UnpublishRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    reason: str = Field(min_length=5, max_length=500)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
 
 
 class DecisionRequest(BaseModel):
@@ -63,7 +63,10 @@ class DecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: ReviewDecision
-    reason: str | None = Field(default=None, min_length=10, max_length=1000)
+    reason: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=1000)]
+        | None
+    ) = None
 
 
 class AuthorOut(BaseModel):

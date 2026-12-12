@@ -19,7 +19,7 @@ function place(partial: Partial<PlaceDetail>): PlaceDetail {
 }
 
 function item(partial: Partial<RouteItem>): RouteItem {
-  return { position: 1, stay_minutes: 60, transport: 'walk', ...partial }
+  return { position: 1, stay_minutes: 60, transport: 'walk', place_missing: false, ...partial }
 }
 
 describe('projectPoints', () => {

@@ -284,6 +284,7 @@ def _as_brief(place: PlaceView) -> PlaceBriefOut:
         district=place.district,
         lat=place.lat,
         lon=place.lon,
+        crs=getattr(place, "crs", "OGC:CRS84") or "OGC:CRS84",
         summary=place.summary,
         culture_tags=list(place.culture_tags),
         status=place.status,
@@ -360,10 +361,16 @@ class PlannerService:
         """
         request_hash = canonical_input_hash(payload)
 
-        existing = self.repo.get_by_idempotency_key(
+        existing = self.repo.get_by_idempotency_key_any(
             user_id=user_id, idempotency_key=idempotency_key
         )
         if existing is not None:
+            if existing.deleted_at is not None:
+                raise Conflict(
+                    "这个 Idempotency-Key 对应的行程已删除，请换一个新的 key",
+                    code="IDEMPOTENCY_KEY_REUSED",
+                    details=[{"field": "Idempotency-Key", "reason": "该 key 对应的历史行程已删除"}],
+                )
             return self._replay(existing, request_hash)
 
         itinerary = Itinerary(
@@ -378,16 +385,21 @@ class PlannerService:
             idempotency_key=idempotency_key,
             input_hash=request_hash,
         )
-        self.repo.add(itinerary)
         try:
-            self.db.flush()
+            with self.db.begin_nested():
+                self.repo.add(itinerary)
+                self.db.flush()
         except IntegrityError:
-            self.db.rollback()
-            winner = self.repo.get_by_idempotency_key(
+            winner = self.repo.get_by_idempotency_key_any(
                 user_id=user_id, idempotency_key=idempotency_key
             )
             if winner is None:  # 撞的是别的唯一约束，不是幂等键
                 raise
+            if winner.deleted_at is not None:
+                raise Conflict(
+                    "这个 Idempotency-Key 对应的行程已删除，请换一个新的 key",
+                    code="IDEMPOTENCY_KEY_REUSED",
+                ) from None
             return self._replay(winner, request_hash)
 
         run = self.start_run(itinerary, input_hash=request_hash)
@@ -729,19 +741,22 @@ class PlannerService:
 
         days_plan: list[PlanDayOut] = []
         for day in days:
-            items = [
-                PlanItemOut(
-                    order=item.order,
-                    place=_maybe_brief(lookup(item.place_id)) if item.place_id else None,
-                    stay_minutes=item.stay_minutes,
-                    transport=item.transport,
-                    price_min=item.price_min,
-                    price_max=item.price_max,
-                    confidence=item.confidence or UNVERIFIED,
-                    reason=item.note or REASON_UNKNOWN,
+            items = []
+            for item in day.items:
+                brief = _maybe_brief(lookup(item.place_id)) if item.place_id else None
+                items.append(
+                    PlanItemOut(
+                        order=item.order,
+                        place=brief,
+                        place_missing=brief is None,
+                        stay_minutes=item.stay_minutes,
+                        transport=item.transport,
+                        price_min=item.price_min,
+                        price_max=item.price_max,
+                        confidence=item.confidence or UNVERIFIED,
+                        reason=item.note or REASON_UNKNOWN,
+                    )
                 )
-                for item in day.items
-            ]
             days_plan.append(PlanDayOut(day_index=day.day_index, items=items))
 
         # 单价是每人票价：这里必须按全队人数乘，否则详情显示人均、闸门按总额，
@@ -807,9 +822,16 @@ class PlannerService:
                 share_path=f"/plans/shared/{itinerary.share_token}",
             )
         token = secrets.token_urlsafe(24)
-        itinerary.share_token = token
-        itinerary.visibility = VISIBILITY_LINK_SHARED
-        self.db.flush()
+        updated = self.repo.set_share_token_cas(itinerary_id=itinerary.id, share_token=token)
+        if updated == 0:
+            self.db.refresh(itinerary)
+            if itinerary.share_token and itinerary.visibility == VISIBILITY_LINK_SHARED:
+                return PlanShareOut(
+                    share_token=itinerary.share_token,
+                    share_path=f"/plans/shared/{itinerary.share_token}",
+                )
+            raise Conflict("这份行程状态已变化，请刷新后重试", code="PLAN_NOT_READY")
+        self.db.refresh(itinerary)
         audit.write(
             self.db,
             action="plan.share",

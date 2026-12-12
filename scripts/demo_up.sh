@@ -84,7 +84,7 @@ done
 if [ -z "$PY_BIN" ]; then
   PY_BIN="$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)"
 fi
-[ -n "$PY_BIN" ] || die "找不到 python。先建虚拟环境：cd services/api && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt"
+[ -n "$PY_BIN" ] || die "找不到 python。先建虚拟环境：cd services/api && python -m venv .venv && .venv/bin/pip install -e \".[dev]\""
 echo "python: $PY_BIN"
 
 # ---- 找 pnpm / node（Git Bash 常常两者都不在 PATH 里）---------------------
@@ -132,9 +132,9 @@ if (( FRESH )); then
       db_file="${DB_URL#sqlite:///}"
       db_file="${db_file#./}"
       target="$ROOT/services/api/$db_file"
-      if [ -f "$target" ]; then
+      if [ -f "$target" ] || [ -f "${target}-wal" ] || [ -f "${target}-shm" ]; then
         say "删掉旧库 $target"
-        rm -f "$target" || die "删不掉 $target"
+        rm -f "$target" "${target}-wal" "${target}-shm" || die "删不掉 $target"
       fi
       ;;
     *) echo "警告：--fresh 只会删 SQLite 文件；$DB_URL 需要你自己清库" ;;

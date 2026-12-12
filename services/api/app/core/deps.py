@@ -116,13 +116,23 @@ def _user_from_auth_header(
     payload = decode_token(token)
     if payload.get("typ") != "access":
         raise Unauthorized("令牌类型错误")
+    sub = payload.get("sub")
+    username = payload.get("username")
+    role = payload.get("role")
+    if (
+        not isinstance(sub, str)
+        or not sub
+        or not isinstance(username, str)
+        or not isinstance(role, str)
+    ):
+        raise Unauthorized("令牌缺少必要身份字段")
     if check_session:
         _assert_session_active(db, payload.get("sid"))
-        _assert_user_active(db, payload["sub"])
+        _assert_user_active(db, sub)
     return CurrentUser(
-        id=payload["sub"],
-        username=payload["username"],
-        role=payload["role"],
+        id=sub,
+        username=username,
+        role=role,
         session_id=payload.get("sid"),
     )
 
@@ -196,8 +206,8 @@ def require_role(*allowed_roles: str) -> Callable[..., CurrentUser]:
     return dependency
 
 
-# 账号级操作（审计日志、发布/下线、账号管理）只给管理员；编辑可以做内容审核与
-# 点位维护，但看不到审计、也不能管账号。两者的差别集中写在这两行，端点上不写 if。
+# 账号级操作（审计日志、账号管理）只给管理员；编辑与管理员共同拥有内容审核、
+# 路线发布/下线及点位维护权限（详见 docs/00 §2 与 authz_matrix.yaml）。
 require_admin = require_role("admin")
 require_editor = require_role("admin", "editor")
 

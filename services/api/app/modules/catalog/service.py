@@ -296,11 +296,13 @@ class CatalogService:
         来源必填由 schema 保证（422）；这里再判一次地点存在，避免给不存在的点位
         挂一条永远读不到的 fact。幂等重放返回同一个 fact，不会重复挂来源。
         """
+        # 指纹必须纳入 place_id：同 key 换地点重放报 409，不跨地点错放。
+        fingerprint_payload = {"place_id": str(place_id), **payload.model_dump(mode="json")}
         record, replayed = self._start_idempotent(
             actor=actor,
             scope=IDEMPOTENCY_SCOPE_FACT,
             key=idempotency_key,
-            payload=payload,
+            payload=fingerprint_payload,
             object_type="place_fact",
             load=lambda item: self.repo.get_fact(item.object_id) if item.object_id else None,
         )

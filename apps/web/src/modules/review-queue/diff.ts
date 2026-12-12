@@ -3,6 +3,8 @@
  * 纯函数，便于单测；页面和组件只负责渲染。
  */
 
+import { audienceLabel } from '@/shared/audience'
+
 export type DiffKind = 'same' | 'add' | 'del'
 
 export interface DiffOp {
@@ -176,6 +178,13 @@ export function snapshotToText(
 
   const tags = Array.isArray(snapshot.theme_tags) ? snapshot.theme_tags : []
   if (tags.length > 0) lines.push(`主题：${tags.join('、')}`)
+
+  const audience = Array.isArray(snapshot.audience)
+    ? snapshot.audience
+        .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+        .map((v) => audienceLabel(v))
+    : []
+  if (audience.length > 0) lines.push(`适合人群：${audience.join('、')}`)
 
   const minutes = typeof snapshot.duration_minutes === 'number' ? snapshot.duration_minutes : null
   if (minutes !== null) lines.push(`时长：${Math.round((minutes / 60) * 10) / 10} 小时`)

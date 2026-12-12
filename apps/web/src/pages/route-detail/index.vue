@@ -48,28 +48,40 @@ const notFound = ref(false)
 const favoriteBusy = ref(false)
 const favoriteHint = ref('')
 const favoriteOk = ref(false)
+let loadSeq = 0
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   const id = routeId.value
   loading.value = true
   loadError.value = ''
   notFound.value = false
   favoriteHint.value = ''
   try {
-    detail.value = await fetchRouteDetail(id)
+    const loaded = await fetchRouteDetail(id)
+    if (seq !== loadSeq) return
+    detail.value = loaded
   } catch (error) {
+    if (seq !== loadSeq) return
     detail.value = null
     notFound.value = error instanceof ApiError && error.status === 404
     loadError.value = readError(error, '网络异常，稍后再试')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 onMounted(load)
 watch(routeId, load)
 
-const days = computed(() => detail.value?.days ?? [])
+const days = computed(() =>
+  [...(detail.value?.days ?? [])]
+    .sort((a, b) => (a.day_index ?? 0) - (b.day_index ?? 0))
+    .map((day) => ({
+      ...day,
+      items: [...(day.items ?? [])].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
+    })),
+)
 const allItems = computed<RouteItem[]>(() => days.value.flatMap((day) => day.items ?? []))
 const mapPins = computed(() => buildMapPins(allItems.value))
 const errorTitle = computed(() => (notFound.value ? '这条路线不存在或已下架' : '路线加载失败'))

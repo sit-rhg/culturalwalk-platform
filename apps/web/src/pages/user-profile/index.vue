@@ -33,6 +33,7 @@ const loading = ref(true)
 const errorText = ref('')
 const notFound = ref(false)
 const profile = ref<UserProfile | null>(null)
+let loadSeq = 0
 
 const stats = computed(() => profileStats(profile.value))
 const routeCards = computed(() =>
@@ -40,6 +41,7 @@ const routeCards = computed(() =>
 )
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   const id = userId.value.trim()
   loading.value = true
   errorText.value = ''
@@ -52,13 +54,16 @@ async function load(): Promise<void> {
     return
   }
   try {
-    profile.value = await fetchUserProfile(id)
+    const loaded = await fetchUserProfile(id)
+    if (seq !== loadSeq) return
+    profile.value = loaded
   } catch (error) {
+    if (seq !== loadSeq) return
     profile.value = null
     notFound.value = error instanceof ApiError && error.status === 404
     errorText.value = readError(error, '加载作者主页失败，请稍后重试')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -83,7 +88,7 @@ watch(userId, load)
         <div class="row">
           <div class="avatar" aria-hidden="true">{{ avatarInitial(profile.user?.username) }}</div>
           <div class="who">
-            <div class="row">
+            <div class="row who-head">
               <strong class="name">{{ profile.user?.username ?? '未知用户' }}</strong>
               <span class="badge">{{ roleLabel(profile.user?.role) }}</span>
             </div>
@@ -149,6 +154,10 @@ watch(userId, load)
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+}
+
+.who-head {
+  flex-wrap: wrap;
 }
 
 .name {
