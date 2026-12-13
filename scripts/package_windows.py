@@ -127,7 +127,7 @@ def _write_readme(staging: Path, version: str) -> None:
    reviewer@demo.local / Demo12345!   审核与发布
 
 第一次启动会自动建库并灌演示数据（约 10 秒），之后直接起服务。
-关掉黑窗口即停止；数据在 data\\ 目录，删掉 data\\demo.db 就是全新环境。
+关掉黑窗口即停止；数据在 data\\ 目录，清空 data\\ 目录就是全新环境。
 
 接口文档：http://127.0.0.1:8000/docs
 """
@@ -136,7 +136,7 @@ def _write_readme(staging: Path, version: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="打 Windows 免安装包")
-    parser.add_argument("--version", default="0.1.0", help="版本号，进文件名")
+    parser.add_argument("--version", default="1.0.2", help="版本号，进文件名")
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "release"), help="zip 输出目录")
     parser.add_argument(
         "--python-dir",
@@ -161,7 +161,11 @@ def main() -> int:
         (staging / "site-packages").mkdir()
 
     print("[copy] 后端与迁移")
-    _copy_tree(API_ROOT / "app", staging / "app")
+    shutil.copytree(
+        API_ROOT / "app",
+        staging / "app",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "*.pytest_cache"),
+    )
     _copy_tree(API_ROOT / "migrations", staging / "migrations")
     shutil.copy2(API_ROOT / "alembic.ini", staging / "alembic.ini")
     (staging / "scripts").mkdir()

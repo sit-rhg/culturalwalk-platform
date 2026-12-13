@@ -173,6 +173,14 @@ def _scenario_place_exists(client: TestClient) -> dict[str, Any]:
     return {"params": {"place_id": place_id}}
 
 
+def _scenario_verified_place_exists(client: TestClient) -> dict[str, Any]:
+    admin = _headers_for("admin")
+    place_id = _create_place(client, admin)
+    resp = _request(client, "PATCH", f"{API}/places/{place_id}", admin, json={"status": "verified"})
+    assert resp.status_code == 200, resp.text
+    return {"params": {"place_id": place_id}}
+
+
 def _scenario_open_task_owned_by_user(client: TestClient) -> dict[str, Any]:
     """作者是 user，任务还开着（没被任何人领取）。"""
     submission = _submit(client, _headers_for("user"), _create_draft(client, _headers_for("user")))
@@ -232,6 +240,7 @@ SCENARIOS: dict[str, Callable[[TestClient], dict[str, Any]]] = {
     "draft_owned_by_user": _scenario_draft_owned_by_user,
     "plan_owned_by_user": _scenario_plan_owned_by_user,
     "place_exists": _scenario_place_exists,
+    "verified_place_exists": _scenario_verified_place_exists,
     "open_task_owned_by_user": _scenario_open_task_owned_by_user,
     "claimed_own_task": _scenario_claimed_own_task,
     "claimed_peer_task_by_admin": _scenario_claimed_peer_task_by_admin,

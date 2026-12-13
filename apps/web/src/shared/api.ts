@@ -10,6 +10,7 @@
 
 import { MockError, handleMock } from './mock/handlers'
 import { readItem, removeItem, writeItem } from './storage'
+import { safeUuid } from './uuid'
 
 export interface ApiErrorBody {
   error: { code: string; message: string; request_id?: string; details?: unknown[] }
@@ -21,6 +22,7 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly requestId?: string,
+    readonly details?: unknown[],
   ) {
     super(message)
     this.name = 'ApiError'
@@ -41,11 +43,15 @@ export const USE_MOCK =
   mockFlag === 'true' ? true : mockFlag === 'false' ? false : import.meta.env.DEV
 
 function uuid(): string {
-  return crypto.randomUUID()
+  return safeUuid()
 }
 
 let accessToken: string | null = readItem(TOKEN_KEY)
+/** 单调递增的会话代际号：登出/失效时递增，防止飞行中的 /auth/refresh 完成后把旧会话重新写盘 */
+let sessionEpoch = 0
+
 export function setToken(token: string | null): void {
+  if (!token) sessionEpoch += 1
   accessToken = token
   if (token) writeItem(TOKEN_KEY, token)
   else removeItem(TOKEN_KEY)
@@ -120,6 +126,7 @@ async function parseBody<T>(res: Response): Promise<T> {
       envelope?.code ?? 'UNKNOWN',
       envelope?.message ?? `请求失败（${res.status}）`,
       envelope?.request_id,
+      envelope?.details,
     )
   }
   return data as T
@@ -169,7 +176,8 @@ async function send<T>(path: string, init: RequestOptions, token: string | null)
     if (external?.aborted) {
       throw new ApiError(0, 'ABORTED', '请求已取消')
     }
-    throw error
+    if (error instanceof ApiError) throw error
+    throw new ApiError(0, 'NETWORK_ERROR', '网络连接失败，请检查网络后重试')
   } finally {
     clearTimeout(timer)
     external?.removeEventListener('abort', forwardAbort)
@@ -185,24 +193,41 @@ interface RefreshResponse {
 /** 多个请求同时撞上 401 时只发一次刷新，其余等同一个 promise */
 let refreshing: Promise<string> | null = null
 
-async function refreshAccessToken(): Promise<string> {
+async function refreshAccessToken(failedToken: string | null): Promise<string> {
+  // 并发 401 保护：若前序请求已经把令牌换新，直接复用新令牌重试，
+  // 绝不能拿新 refresh_token 再刷一次（后端严格轮换会当场吊销刚换出来的新会话）。
+  if (accessToken && accessToken !== failedToken) return accessToken
   if (refreshing) return refreshing
   const refreshToken = readItem(REFRESH_KEY)
   if (!refreshToken) {
     expireSession()
     throw new ApiError(401, 'UNAUTHORIZED', '登录已失效，请重新登录')
   }
+  const epochAtStart = sessionEpoch
 
   const pending = (async () => {
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, REQUEST_TIMEOUT_MS)
+
     let res: Response
     try {
       res = await fetch(BASE + '/auth/refresh', {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken }),
+        signal: controller.signal,
       })
     } catch {
+      if (timedOut) {
+        throw new ApiError(408, 'TIMEOUT', '刷新登录态超时，请稍后重试')
+      }
       throw new ApiError(0, 'NETWORK_ERROR', '网络连接失败，请检查网络后重试')
+    } finally {
+      clearTimeout(timer)
     }
 
     let data: RefreshResponse | null = null
@@ -210,6 +235,11 @@ async function refreshAccessToken(): Promise<string> {
       data = (await res.json()) as RefreshResponse
     } catch {
       data = null
+    }
+
+    // 刷新飞行期间若用户主动登出或会话已被清空，丢弃响应防止把旧 token 回写。
+    if (epochAtStart !== sessionEpoch) {
+      throw new ApiError(401, 'UNAUTHORIZED', '登录已失效，请重新登录')
     }
 
     if (!res.ok || !data?.access_token) {
@@ -254,15 +284,16 @@ export async function request<T>(path: string, init: RequestOptions = {}): Promi
     }
   }
 
+  const sentToken = accessToken
   try {
-    return await send<T>(path, init, accessToken)
+    return await send<T>(path, init, sentToken)
   } catch (error) {
     // 登录/注册/刷新自己返回的 401 是业务结果（密码错、刷新令牌过期），
     // 不能再拿去换令牌：否则 INVALID_CREDENTIALS 会被换成「登录已失效」。
     const isAuthEntry = path.startsWith('/auth/')
     const expired = error instanceof ApiError && error.status === 401
     if (!expired || isAuthEntry) throw error
-    const fresh = await refreshAccessToken()
+    const fresh = await refreshAccessToken(sentToken)
     return send<T>(path, init, fresh)
   }
 }
@@ -276,11 +307,11 @@ export const api = {
       body: body ? JSON.stringify(body) : undefined,
       idempotencyKey: options?.idempotencyKey,
     }),
-  patch: <T>(path: string, body: unknown, lockVersion: number) =>
+  patch: <T>(path: string, body: unknown, lockVersion?: number) =>
     request<T>(path, {
       method: 'PATCH',
       body: JSON.stringify(body),
-      headers: { 'If-Match': String(lockVersion) },
+      headers: lockVersion !== undefined ? { 'If-Match': String(lockVersion) } : undefined,
     }),
   /** PUT 是整表替换（如草稿节点），同样靠 If-Match 做乐观锁 */
   put: <T>(path: string, body: unknown, lockVersion: number) =>

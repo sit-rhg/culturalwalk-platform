@@ -4,6 +4,7 @@
  */
 
 import type { Schemas } from '@/api/types'
+import { toAmapCoord } from '@/shared/geo'
 
 type RouteDetail = Schemas['RouteDetail']
 export type RouteItem = NonNullable<NonNullable<RouteDetail['days']>[number]['items']>[number]
@@ -54,9 +55,22 @@ export function projectPoints(
   }))
 }
 
-/** 高德 uri 的经纬度顺序是 lon,lat，别写反了。 */
-export function amapMarkerUrl(name: string, lat: number, lon: number): string {
-  return 'https://uri.amap.com/marker?position=' + lon + ',' + lat + '&name=' + encodeURIComponent(name)
+/** 高德 uri 的经纬度顺序是 lon,lat，且使用 GCJ-02；WGS84/OGC:CRS84 会先纠偏再拼接。 */
+export function amapMarkerUrl(
+  name: string,
+  lat: number,
+  lon: number,
+  crs?: string | null,
+): string {
+  const coord = toAmapCoord(lat, lon, crs)
+  return (
+    'https://uri.amap.com/marker?position=' +
+    coord.lon +
+    ',' +
+    coord.lat +
+    '&name=' +
+    encodeURIComponent(name)
+  )
 }
 
 /** 时间线序号 + 坐标；没有 place 的节点跳过，但序号仍按原位置算。 */

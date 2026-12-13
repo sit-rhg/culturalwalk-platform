@@ -76,7 +76,7 @@ class SeedSource(BaseModel):
     url: str | None = None
     publisher: str | None = Field(default=None, max_length=128)
     # 授权信息：能不能转载、能不能引用，是这个平台敢不敢把资料摆上网页的前提（D8）。
-    license: str | None = Field(default=None, max_length=128)
+    license: str | None = Field(default=None, max_length=64)
 
 
 class SeedFact(BaseModel):

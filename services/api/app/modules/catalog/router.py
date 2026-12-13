@@ -12,9 +12,10 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Request
 
 from app.core.db import DbDep
-from app.core.deps import EditorDep
+from app.core.deps import CurrentUserDep, EditorDep
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.catalog.schemas import (
+    PlaceContributionCreateIn,
     PlaceCreateIn,
     PlaceDetailOut,
     PlaceFactCreateIn,
@@ -125,6 +126,29 @@ def create_place_fact(
     idempotency_key: IdempotencyKey,
 ) -> PlaceFactOut:
     return CatalogService(db).add_fact(
+        place_id,
+        payload,
+        actor=user,
+        request_id=_request_id(request),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post(
+    "/{place_id}/contributions",
+    response_model=PlaceFactOut,
+    status_code=201,
+    summary="普通用户补充待核实事实与来源",
+)
+def contribute_place_fact(
+    place_id: uuid.UUID,
+    payload: PlaceContributionCreateIn,
+    user: CurrentUserDep,
+    db: DbDep,
+    request: Request,
+    idempotency_key: IdempotencyKey,
+) -> PlaceFactOut:
+    return CatalogService(db).contribute_fact(
         place_id,
         payload,
         actor=user,

@@ -1,34 +1,53 @@
 <script setup lang="ts">
-// 创作页：左栏草稿列表，右栏节点编辑器。
-// 排序/删除/新增只改本地数组，点「保存」才一次性 PUT 回接口。
+// 创作页：左栏草稿列表，右栏草稿元数据 + 节点与文化来源编辑器。
+// 排序/删除/新增/勾选来源只改本地数组，点「保存节点」一次性 PUT 回接口；
+// 头部元数据点「保存基本信息」走 PATCH + If-Match；编辑中且未发布的草稿可删除。
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
+import { isStaleDraftVersion } from '@/api/adapters'
+import {
+  contributePlaceFact,
+  createDraft as apiCreateDraft,
+  deleteDraft as apiDeleteDraft,
+  fetchDraftDetail,
+  fetchPlaceDetail,
+  patchDraft,
+} from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
 import { AUDIENCE_OPTIONS } from '@/shared/audience'
-import { draftStateLabel, shortDate, transportLabel } from '@/shared/format'
+import { confidenceLabel, draftStateLabel, shortDate, transportLabel } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
+import { safeUuid } from '@/shared/uuid'
 import EmptyState from '@/shared/ui/EmptyState.vue'
+import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
 import {
+  THEME_TAG_OPTIONS,
   TRANSPORT_OPTIONS,
   buildNodePayload,
+  canDeleteDraft,
   costText,
   costUnknownHint,
+  extractPlaceSources,
   moveNode,
   removeNode,
   toEditableNode,
+  toggleSourceId,
+  validateDraftMeta,
   validateNodes,
 } from './draft'
-import type { EditableNode } from './draft'
+import type { EditableNode, PlaceSourceOption } from './draft'
 import { createDraftLoader } from './load'
 import { saveDraftNodes } from './save'
 
+type Audience = Schemas['Audience']
 type Draft = Schemas['RouteDraft']
 type DraftDetail = Schemas['RouteDraftDetail']
 type Place = Schemas['Place']
+type PlaceDetail = Schemas['PlaceDetail']
 
 const route = useRoute()
 const router = useRouter()
@@ -48,6 +67,20 @@ const saving = ref(false)
 const saveNotice = ref('')
 const savedSnapshot = ref('')
 
+/** 头部元数据表单（与 detail 同步，保存走 PATCH /route-drafts/{id} + If-Match） */
+const metaForm = reactive({
+  title: '',
+  summary: '',
+  theme_tags: [] as string[],
+  duration_minutes: '',
+  audience: [] as Audience[],
+})
+const savingMeta = ref(false)
+const metaNotice = ref('')
+const metaError = ref('')
+const deleteModalOpen = ref(false)
+const deleting = ref(false)
+
 /** 详情加载只认最后一次：切草稿时旧请求直接 abort，晚到的响应不会覆盖新草稿 */
 const draftLoader = createDraftLoader<DraftDetail>((id, signal) =>
   api.get<DraftDetail>('/route-drafts/' + id, { signal }),
@@ -56,7 +89,13 @@ const draftLoader = createDraftLoader<DraftDetail>((id, signal) =>
 const createOpen = ref(false)
 const creating = ref(false)
 const createError = ref('')
-const createForm = reactive({ title: '', summary: '', audience: [] as string[] })
+const createForm = reactive({
+  title: '',
+  summary: '',
+  theme_tags: [] as string[],
+  duration_minutes: '',
+  audience: [] as Audience[],
+})
 
 const addOpen = ref(false)
 const addError = ref('')
@@ -64,7 +103,22 @@ const addForm = reactive({ placeId: '', stayMinutes: 60 })
 const places = ref<Place[]>([])
 let placesLoaded = false
 
+/** 节点文化来源面板状态：按 place_id 缓存地点详情（含 facts/sources） */
+const expandedSources = ref<Record<string, boolean>>({})
+const placeDetailCache = ref<Record<string, PlaceDetail>>({})
+const placeLoading = ref<Record<string, boolean>>({})
+const placeLoadError = ref<Record<string, string>>({})
+
+/** 节点内联「+ 补充新来源」小表单状态（按 node.uid 隔离） */
+const contribOpen = ref<Record<string, boolean>>({})
+const contribSubmitting = ref<Record<string, boolean>>({})
+const contribError = ref<Record<string, string>>({})
+const contribForms = ref<
+  Record<string, { claim: string; title: string; url: string; publisher: string }>
+>({})
+
 const editable = computed(() => detail.value?.state === 'EDITING')
+const deletable = computed(() => canDeleteDraft(detail.value))
 const dirty = computed(
   () => editable.value && savedSnapshot.value !== JSON.stringify(buildNodePayload(nodes.value)),
 )
@@ -77,12 +131,24 @@ function errorText(error: unknown): string {
   return '网络异常，请稍后再试'
 }
 
+function syncMetaForm(draft: Draft): void {
+  metaForm.title = draft.title ?? ''
+  metaForm.summary = draft.summary ?? ''
+  metaForm.theme_tags = [...(draft.theme_tags ?? [])]
+  metaForm.duration_minutes = draft.duration_minutes != null ? String(draft.duration_minutes) : ''
+  metaForm.audience = [...(draft.audience ?? [])]
+  metaError.value = ''
+}
+
 function applyDetail(res: DraftDetail): void {
   detail.value = res
+  syncMetaForm(res)
   nodes.value = (res.nodes ?? []).map(toEditableNode)
   savedSnapshot.value = JSON.stringify(buildNodePayload(nodes.value))
   addOpen.value = false
   addError.value = ''
+  expandedSources.value = {}
+  contribOpen.value = {}
 }
 
 async function loadDrafts(): Promise<void> {
@@ -104,8 +170,8 @@ async function loadDetail(id: string): Promise<void> {
   loadingDetail.value = true
   detailError.value = ''
   saveNotice.value = ''
+  metaNotice.value = ''
   const result = await draftLoader.load(id)
-  // 已被更新的加载取代：状态交给那次加载收尾，这里一个字都不要改
   if (!result) return
   loadingDetail.value = false
   if (result.ok) {
@@ -137,27 +203,37 @@ function closeCreate(): void {
   createError.value = ''
   createForm.title = ''
   createForm.summary = ''
+  createForm.theme_tags = []
+  createForm.duration_minutes = ''
   createForm.audience = []
 }
 
-function toggleCreateAudience(value: string): void {
-  const index = createForm.audience.indexOf(value)
-  if (index >= 0) createForm.audience.splice(index, 1)
-  else createForm.audience.push(value)
+function toggleStringItem<T extends string>(list: T[], value: T): void {
+  const index = list.indexOf(value)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(value)
 }
 
 async function createDraft(): Promise<void> {
   createError.value = ''
-  const title = createForm.title.trim()
-  if (!title) {
-    createError.value = '标题必填'
+  const err = validateDraftMeta({
+    title: createForm.title,
+    durationMinutes: createForm.duration_minutes,
+  })
+  if (err) {
+    createError.value = err
     return
   }
   creating.value = true
   try {
-    const created = await api.post<Draft>('/route-drafts', {
-      title,
-      summary: createForm.summary.trim(),
+    const durationVal = createForm.duration_minutes.trim()
+      ? Number(createForm.duration_minutes.trim())
+      : null
+    const created = await apiCreateDraft({
+      title: createForm.title.trim(),
+      summary: createForm.summary.trim() || null,
+      theme_tags: [...createForm.theme_tags],
+      duration_minutes: durationVal,
       audience: [...createForm.audience],
     })
     closeCreate()
@@ -167,6 +243,83 @@ async function createDraft(): Promise<void> {
     createError.value = errorText(error)
   } finally {
     creating.value = false
+  }
+}
+
+async function saveMeta(): Promise<void> {
+  if (!detail.value || !editable.value || savingMeta.value) return
+  metaError.value = ''
+  metaNotice.value = ''
+  const invalid = validateDraftMeta({
+    title: metaForm.title,
+    summary: metaForm.summary,
+    durationMinutes: metaForm.duration_minutes,
+  })
+  if (invalid) {
+    metaError.value = invalid
+    return
+  }
+  savingMeta.value = true
+  const current = detail.value
+  const targetId = current.id
+  try {
+    const durationVal = metaForm.duration_minutes.trim()
+      ? Number(metaForm.duration_minutes.trim())
+      : null
+    const updated = await patchDraft(
+      targetId,
+      {
+        title: metaForm.title.trim(),
+        summary: metaForm.summary.trim() || null,
+        theme_tags: [...metaForm.theme_tags],
+        duration_minutes: durationVal,
+        audience: [...metaForm.audience],
+      },
+      current.lock_version,
+    )
+    if (detail.value?.id !== targetId) return
+    detail.value = { ...detail.value, ...updated }
+    syncMetaForm(updated)
+    metaNotice.value = '基本信息已保存'
+    await loadDrafts()
+  } catch (error) {
+    if (detail.value?.id !== targetId) return
+    if (isStaleDraftVersion(error)) {
+      const conflictMsg = '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
+      try {
+        const latest = await fetchDraftDetail(targetId)
+        if (detail.value?.id === targetId) applyDetail(latest)
+      } catch {
+        /* 保持错误提示 */
+      }
+      // 必须在 applyDetail(syncMetaForm) 之后赋值，否则会被 syncMetaForm 瞬间清空
+      metaError.value = conflictMsg
+    } else {
+      metaError.value = errorText(error)
+    }
+  } finally {
+    savingMeta.value = false
+  }
+}
+
+async function confirmDeleteDraft(): Promise<void> {
+  if (!detail.value || !deletable.value || deleting.value) return
+  deleting.value = true
+  metaError.value = ''
+  const targetId = detail.value.id
+  try {
+    await apiDeleteDraft(targetId)
+    deleteModalOpen.value = false
+    detail.value = null
+    nodes.value = []
+    savedSnapshot.value = ''
+    await loadDrafts()
+    await router.push({ name: 'authoring' })
+  } catch (error) {
+    metaError.value = errorText(error)
+    deleteModalOpen.value = false
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -181,15 +334,15 @@ async function save(): Promise<void> {
   }
   saving.value = true
   const draft = detail.value
+  const targetId = draft.id
   try {
-    // If-Match 必须带当前 lock_version：契约里它是必填，缺了后端直接 422
-    const result = await saveDraftNodes(draft.id, buildNodePayload(nodes.value), draft.lock_version)
+    const result = await saveDraftNodes(targetId, buildNodePayload(nodes.value), draft.lock_version)
+    if (detail.value?.id !== targetId) return
     if (result.ok) {
       applyDetail(result.draft)
       saveNotice.value = '已保存'
       await loadDrafts()
     } else if (result.stale) {
-      // 版本已经落后：换上服务器那份，别让用户对着作废的节点继续改
       if (result.draft) applyDetail(result.draft)
       detailError.value = result.message
     } else {
@@ -202,7 +355,7 @@ async function save(): Promise<void> {
 
 async function ensurePlaces(): Promise<void> {
   if (placesLoaded) return
-  const res = await api.get<{ items: Place[] }>('/places')
+  const res = await api.get<{ items: Place[] }>('/places?limit=50')
   places.value = res.items ?? []
   placesLoaded = true
 }
@@ -222,21 +375,22 @@ function addNode(): void {
     addError.value = '先选一个地点'
     return
   }
-  const stay = Number(addForm.stayMinutes)
-  if (!Number.isFinite(stay) || stay <= 0) {
-    addError.value = '停留分钟要大于 0'
+  const stay = Math.round(Number(addForm.stayMinutes))
+  if (!Number.isFinite(stay) || stay < 10 || stay > 480) {
+    addError.value = '停留分钟要在 10–480 之间'
     return
   }
   nodes.value.push({
-    uid: crypto.randomUUID(),
+    uid: safeUuid(),
     place_id: place.id,
     name: place.name,
     district: place.district ?? null,
-    stay_minutes: Math.round(stay),
+    stay_minutes: stay,
     transport: 'walk',
     note: '',
     price_yuan: '',
     source_ids: [],
+    media_asset_ids: [],
   })
   addOpen.value = false
   addForm.placeId = ''
@@ -251,10 +405,118 @@ function remove(index: number): void {
   nodes.value = removeNode(nodes.value, index)
 }
 
+/* ---------------- 节点文化来源勾选与补充（REQ-02） ---------------- */
+
+async function loadPlaceSources(placeId: string, force = false): Promise<void> {
+  if (!placeId) return
+  if (!force && placeDetailCache.value[placeId]) return
+  placeLoading.value = { ...placeLoading.value, [placeId]: true }
+  placeLoadError.value = { ...placeLoadError.value, [placeId]: '' }
+  try {
+    const placeDetail = await fetchPlaceDetail(placeId)
+    placeDetailCache.value = { ...placeDetailCache.value, [placeId]: placeDetail }
+  } catch (error) {
+    placeLoadError.value = { ...placeLoadError.value, [placeId]: errorText(error) }
+  } finally {
+    placeLoading.value = { ...placeLoading.value, [placeId]: false }
+  }
+}
+
+function toggleSourcesPanel(node: EditableNode): void {
+  const next = !expandedSources.value[node.uid]
+  expandedSources.value = { ...expandedSources.value, [node.uid]: next }
+  if (next && node.place_id) {
+    void loadPlaceSources(node.place_id)
+  }
+}
+
+function sourcesForNode(node: EditableNode): PlaceSourceOption[] {
+  return extractPlaceSources(placeDetailCache.value[node.place_id])
+}
+
+function onToggleNodeSource(node: EditableNode, sourceId: string): void {
+  if (!editable.value) return
+  node.source_ids = toggleSourceId(node.source_ids, sourceId)
+}
+
+function openContribForm(node: EditableNode): void {
+  if (!contribForms.value[node.uid]) {
+    contribForms.value = {
+      ...contribForms.value,
+      [node.uid]: { claim: '', title: '', url: '', publisher: '' },
+    }
+  }
+  contribOpen.value = { ...contribOpen.value, [node.uid]: !contribOpen.value[node.uid] }
+  contribError.value = { ...contribError.value, [node.uid]: '' }
+}
+
+async function submitContribution(node: EditableNode): Promise<void> {
+  if (!editable.value || !node.place_id) return
+  const form = contribForms.value[node.uid]
+  if (!form) return
+  const claim = form.claim.trim()
+  const title = form.title.trim()
+  if (!claim) {
+    contribError.value = { ...contribError.value, [node.uid]: '请填写文化说明' }
+    return
+  }
+  if (!title) {
+    contribError.value = { ...contribError.value, [node.uid]: '请填写来源标题' }
+    return
+  }
+  const rawUrl = form.url.trim()
+  if (rawUrl) {
+    if (rawUrl.length > 2048) {
+      contribError.value = { ...contribError.value, [node.uid]: '来源链接过长（最多 2048 字符）' }
+      return
+    }
+    try {
+      const parsed = new URL(rawUrl)
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+        throw new Error('invalid')
+      }
+    } catch {
+      contribError.value = {
+        ...contribError.value,
+        [node.uid]: '来源链接需以 http:// 或 https:// 开头',
+      }
+      return
+    }
+  }
+  contribSubmitting.value = { ...contribSubmitting.value, [node.uid]: true }
+  contribError.value = { ...contribError.value, [node.uid]: '' }
+  try {
+    const created = await contributePlaceFact(node.place_id, {
+      claim,
+      source: {
+        title,
+        url: form.url.trim() || null,
+        publisher: form.publisher.trim() || null,
+      },
+    })
+    const newSourceId = created.sources?.[0]?.id
+    await loadPlaceSources(node.place_id, true)
+    if (newSourceId && !node.source_ids.includes(newSourceId)) {
+      node.source_ids = [...node.source_ids, newSourceId]
+    }
+    contribForms.value = {
+      ...contribForms.value,
+      [node.uid]: { claim: '', title: '', url: '', publisher: '' },
+    }
+    contribOpen.value = { ...contribOpen.value, [node.uid]: false }
+    saveNotice.value = '已补充待核实来源并勾选到当前节点，请点下方「保存」写入草稿'
+  } catch (error) {
+    contribError.value = { ...contribError.value, [node.uid]: errorText(error) }
+  } finally {
+    contribSubmitting.value = { ...contribSubmitting.value, [node.uid]: false }
+  }
+}
+
 watch(
   loggedIn,
   (value) => {
     if (value) {
+      authError.value = false
       void loadDrafts()
       const id = typeof route.params.id === 'string' ? route.params.id : null
       if (id) void loadDetail(id)
@@ -262,6 +524,7 @@ watch(
       drafts.value = []
       detail.value = null
       nodes.value = []
+      loadingDetail.value = false
     }
   },
   { immediate: true },
@@ -273,6 +536,7 @@ watch(
     if (typeof id === 'string' && id) void loadDetail(id)
     else {
       draftLoader.cancel()
+      loadingDetail.value = false
       detail.value = null
       nodes.value = []
       savedSnapshot.value = ''
@@ -282,7 +546,6 @@ watch(
   },
 )
 
-// 离开页面时取消在途请求：组件都卸载了，响应回来也没人收
 onBeforeUnmount(() => draftLoader.cancel())
 </script>
 
@@ -300,7 +563,7 @@ onBeforeUnmount(() => draftLoader.cancel())
       <div class="head">
         <div>
           <h2>创作路线</h2>
-          <p class="muted">排序、加减节点都在本地改，点「保存」才写回。</p>
+          <p class="muted">编辑草稿元数据、节点顺序与文化来源，保存后即可提交审核。</p>
         </div>
         <button class="btn small" type="button" @click="toggleCreate">
           {{ createOpen ? '收起' : '新建草稿' }}
@@ -325,7 +588,33 @@ onBeforeUnmount(() => draftLoader.cancel())
             v-model="createForm.summary"
             class="textarea"
             rows="2"
+            maxlength="300"
             placeholder="一句话说清这条线讲什么"
+          />
+        </div>
+        <div class="field">
+          <span class="label">文化主题（可多选，发现页按此筛选）</span>
+          <div class="chips">
+            <button
+              v-for="tag in THEME_TAG_OPTIONS"
+              :key="tag"
+              type="button"
+              class="chip"
+              :class="{ active: createForm.theme_tags.includes(tag) }"
+              @click="toggleStringItem(createForm.theme_tags, tag)"
+            >
+              {{ tag }}
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="new-duration">建议时长（分钟，选填，例如 180）</label>
+          <input
+            id="new-duration"
+            v-model="createForm.duration_minutes"
+            class="input"
+            inputmode="numeric"
+            placeholder="10–1440 分钟"
           />
         </div>
         <div class="field">
@@ -337,7 +626,7 @@ onBeforeUnmount(() => draftLoader.cancel())
               type="button"
               class="chip"
               :class="{ active: createForm.audience.includes(option.value) }"
-              @click="toggleCreateAudience(option.value)"
+              @click="toggleStringItem(createForm.audience, option.value)"
             >
               {{ option.label }}
             </button>
@@ -386,12 +675,99 @@ onBeforeUnmount(() => draftLoader.cancel())
                   {{ draftStateLabel(detail.state) }} · 更新于 {{ shortDate(detail.updated_at) }}
                 </p>
               </div>
-              <span v-if="dirty" class="badge">未保存</span>
+              <div class="row">
+                <span v-if="dirty" class="badge">节点未保存</span>
+                <button
+                  v-if="deletable"
+                  type="button"
+                  class="btn ghost small danger-btn"
+                  @click="deleteModalOpen = true"
+                >
+                  删除草稿
+                </button>
+              </div>
             </div>
 
             <p v-if="!editable" class="locked">
               {{ draftStateLabel(detail.state) }}：已提交审核，不能再改
             </p>
+
+            <!-- 草稿头部元数据编辑区（REQ-06） -->
+            <form class="meta-box" @submit.prevent="saveMeta">
+              <div class="field">
+                <label class="label" for="meta-title">路线标题</label>
+                <input
+                  id="meta-title"
+                  v-model="metaForm.title"
+                  class="input"
+                  maxlength="60"
+                  :disabled="!editable"
+                />
+              </div>
+              <div class="field">
+                <label class="label" for="meta-summary">路线摘要</label>
+                <textarea
+                  id="meta-summary"
+                  v-model="metaForm.summary"
+                  class="textarea"
+                  rows="2"
+                  maxlength="300"
+                  placeholder="简要说明这条路线的文化脉络与特色"
+                  :disabled="!editable"
+                />
+              </div>
+              <div class="field">
+                <span class="label">文化主题</span>
+                <div class="chips">
+                  <button
+                    v-for="tag in THEME_TAG_OPTIONS"
+                    :key="tag"
+                    type="button"
+                    class="chip"
+                    :class="{ active: metaForm.theme_tags.includes(tag) }"
+                    :disabled="!editable"
+                    @click="toggleStringItem(metaForm.theme_tags, tag)"
+                  >
+                    {{ tag }}
+                  </button>
+                </div>
+              </div>
+              <div class="meta-inline">
+                <label class="field">
+                  <span class="label">建议时长（分钟）</span>
+                  <input
+                    v-model="metaForm.duration_minutes"
+                    class="input"
+                    inputmode="numeric"
+                    placeholder="如 180"
+                    :disabled="!editable"
+                  />
+                </label>
+              </div>
+              <div class="field">
+                <span class="label">适合人群</span>
+                <div class="chips">
+                  <button
+                    v-for="option in AUDIENCE_OPTIONS"
+                    :key="option.value"
+                    type="button"
+                    class="chip"
+                    :class="{ active: metaForm.audience.includes(option.value) }"
+                    :disabled="!editable"
+                    @click="toggleStringItem(metaForm.audience, option.value)"
+                  >
+                    {{ option.label }}
+                  </button>
+                </div>
+              </div>
+              <p v-if="metaError" class="error-text">{{ metaError }}</p>
+              <p v-if="metaNotice" class="saved">{{ metaNotice }}</p>
+              <div v-if="editable" class="row">
+                <button class="btn small" type="submit" :disabled="savingMeta">
+                  {{ savingMeta ? '保存中…' : '保存基本信息' }}
+                </button>
+              </div>
+            </form>
 
             <p class="cost">
               预算：<strong>{{ costText(detail.cost) }}</strong>
@@ -417,7 +793,8 @@ onBeforeUnmount(() => draftLoader.cancel())
                       v-model.number="node.stay_minutes"
                       class="input"
                       type="number"
-                      min="1"
+                      min="10"
+                      max="480"
                       :disabled="!editable"
                     />
                   </label>
@@ -450,6 +827,114 @@ onBeforeUnmount(() => draftLoader.cancel())
                     :disabled="!editable"
                   />
                 </label>
+
+                <!-- 文化来源折叠区（REQ-02） -->
+                <div class="sources-box">
+                  <button
+                    type="button"
+                    class="sources-toggle"
+                    @click="toggleSourcesPanel(node)"
+                  >
+                    <span>文化来源（已选 {{ node.source_ids.length }} 条）</span>
+                    <span class="muted">{{ expandedSources[node.uid] ? '收起' : '展开选择 / 补充' }}</span>
+                  </button>
+
+                  <div v-if="expandedSources[node.uid]" class="sources-body">
+                    <Skeleton v-if="placeLoading[node.place_id]" :lines="2" />
+                    <p v-else-if="placeLoadError[node.place_id]" class="error-text">
+                      {{ placeLoadError[node.place_id] }}
+                    </p>
+                    <template v-else>
+                      <p v-if="!sourcesForNode(node).length" class="muted small-text">
+                        该地点暂未收录文化来源，可在下方补充一条待核实来源。
+                      </p>
+                      <ul v-else class="source-list">
+                        <li v-for="src in sourcesForNode(node)" :key="src.id" class="source-item">
+                          <label class="source-check">
+                            <input
+                              type="checkbox"
+                              :checked="node.source_ids.includes(src.id)"
+                              :disabled="!editable"
+                              @change="onToggleNodeSource(node, src.id)"
+                            />
+                            <div class="source-info">
+                              <div class="source-head">
+                                <strong>{{ src.title }}</strong>
+                                <span class="badge">{{ confidenceLabel(src.confidence) }}</span>
+                                <span v-if="src.publisher" class="muted">{{ src.publisher }}</span>
+                              </div>
+                              <p v-if="src.claim" class="muted small-text">{{ src.claim }}</p>
+                            </div>
+                          </label>
+                        </li>
+                      </ul>
+
+                      <div v-if="editable" class="contrib-wrap">
+                        <button
+                          type="button"
+                          class="btn ghost small"
+                          @click="openContribForm(node)"
+                        >
+                          {{ contribOpen[node.uid] ? '取消补充' : '+ 补充新来源' }}
+                        </button>
+
+                        <div v-if="contribOpen[node.uid] && contribForms[node.uid]" class="contrib-form">
+                          <label class="field">
+                            <span class="label">文化说明（必填）</span>
+                            <textarea
+                              v-model="contribForms[node.uid].claim"
+                              class="textarea"
+                              rows="2"
+                              maxlength="2000"
+                              placeholder="写清楚关于此地点的具体文化事实或见闻（将标为待核实）"
+                            />
+                          </label>
+                          <label class="field">
+                            <span class="label">来源出处标题（必填）</span>
+                            <input
+                              v-model="contribForms[node.uid].title"
+                              class="input"
+                              maxlength="255"
+                              placeholder="例如：长沙市地方志 / 实地碑刻抄录"
+                            />
+                          </label>
+                          <div class="node-grid">
+                            <label class="field">
+                              <span class="label">来源链接（选填）</span>
+                              <input
+                                v-model="contribForms[node.uid].url"
+                                class="input"
+                                placeholder="https://..."
+                              />
+                            </label>
+                            <label class="field">
+                              <span class="label">出版方/整理人（选填）</span>
+                              <input
+                                v-model="contribForms[node.uid].publisher"
+                                class="input"
+                                maxlength="128"
+                                placeholder="例如：湖南大学"
+                              />
+                            </label>
+                          </div>
+                          <p v-if="contribError[node.uid]" class="error-text">
+                            {{ contribError[node.uid] }}
+                          </p>
+                          <div class="row">
+                            <button
+                              type="button"
+                              class="btn small"
+                              :disabled="contribSubmitting[node.uid]"
+                              @click="submitContribution(node)"
+                            >
+                              {{ contribSubmitting[node.uid] ? '提交中…' : '提交待核实来源并勾选' }}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
 
                 <div v-if="editable" class="row node-actions">
                   <button
@@ -489,7 +974,13 @@ onBeforeUnmount(() => draftLoader.cancel())
                 </label>
                 <label class="field">
                   <span class="label">停留（分钟）</span>
-                  <input v-model.number="addForm.stayMinutes" class="input" type="number" min="1" />
+                  <input
+                    v-model.number="addForm.stayMinutes"
+                    class="input"
+                    type="number"
+                    min="10"
+                    max="480"
+                  />
                 </label>
                 <div class="row">
                   <button class="btn small" type="button" @click="addNode">加入末尾</button>
@@ -512,6 +1003,34 @@ onBeforeUnmount(() => draftLoader.cancel())
         </section>
       </div>
     </template>
+
+    <Modal
+      :open="deleteModalOpen"
+      title="确认删除草稿"
+      @close="!deleting && (deleteModalOpen = false)"
+    >
+      <p v-if="detail" class="muted">
+        删除后「<strong>{{ detail.title }}</strong>」及其节点将无法恢复，确认删除？
+      </p>
+      <template #footer>
+        <button
+          class="btn ghost small"
+          type="button"
+          :disabled="deleting"
+          @click="deleteModalOpen = false"
+        >
+          取消
+        </button>
+        <button
+          class="btn small danger-btn"
+          type="button"
+          :disabled="deleting"
+          @click="confirmDeleteDraft"
+        >
+          {{ deleting ? '删除中…' : '确认删除' }}
+        </button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -579,6 +1098,22 @@ onBeforeUnmount(() => draftLoader.cancel())
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.meta-box {
+  margin: 12px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.meta-inline {
+  max-width: 240px;
 }
 
 .locked {
@@ -638,6 +1173,83 @@ onBeforeUnmount(() => draftLoader.cancel())
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
 }
 
+.sources-box {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.sources-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  text-align: left;
+}
+
+.sources-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.source-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.source-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.source-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.source-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.small-text {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.contrib-wrap {
+  margin-top: 10px;
+}
+
+.contrib-form {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .node-actions {
   margin-top: 8px;
 }
@@ -662,5 +1274,20 @@ onBeforeUnmount(() => draftLoader.cancel())
 
 .save-row {
   margin-top: 12px;
+}
+
+.danger-btn {
+  border-color: #c2410c;
+  color: #c2410c;
+}
+
+button.btn.danger-btn {
+  background: #c2410c;
+  color: #fff;
+}
+
+button.btn.ghost.danger-btn {
+  background: transparent;
+  color: #c2410c;
 }
 </style>

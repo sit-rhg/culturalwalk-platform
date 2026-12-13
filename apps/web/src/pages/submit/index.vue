@@ -369,6 +369,7 @@ onMounted(() => {
 }
 
 .detail-row {
+  display: flex;
   flex-wrap: wrap;
   gap: 8px;
   font-size: 14px;

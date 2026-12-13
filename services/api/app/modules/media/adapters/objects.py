@@ -123,7 +123,9 @@ class S3ObjectStore:
         canonical_request = "\n".join(
             [
                 method,
-                urllib.parse.quote(parsed.path, safe="/"),
+                # _url() 已对 key 做过 quote(key, safe="/")，
+                # 这里不能二次 quote 否则 %XX 会变成 %25XX。
+                parsed.path or "/",
                 "",
                 canonical_headers,
                 signed_headers,

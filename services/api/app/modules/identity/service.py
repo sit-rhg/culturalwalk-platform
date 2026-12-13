@@ -188,13 +188,18 @@ class IdentityService:
         return self._issue(user)
 
     def _revoke_after_refresh_reuse(self, user_id: uuid.UUID) -> None:
-        """旧 refresh 被再次兑换：撤销该用户全部会话，并留下一行审计。"""
+        """旧 refresh 被再次兑换：撤销该用户全部会话；仅在实际撤销到会话时写审计防放大。"""
         now = utcnow()
         revoked = self.repo.revoke_all_for_user(user_id, now)
+        if revoked <= 0:
+            return
+        user = self.repo.get_user(user_id)
         AuditService(self.db).write(
             action="auth.refresh_reuse",
             object_type="user",
             object_id=str(user_id),
+            actor_id=str(user_id),
+            actor_username=user.username if user is not None else None,
             reason=f"轮换后的旧 refresh 被再次使用，已撤销 {revoked} 个会话",
         )
         # 401 响应会触发统一回滚，安全动作必须自己先落库；否则撤销随异常一起消失，
@@ -207,38 +212,64 @@ class IdentityService:
         user_id: uuid.UUID,
         session_id: uuid.UUID | None = None,
         idempotency_key: str | None = None,
+        actor_username: str | None = None,
+        request_id: str | None = None,
     ) -> int:
-        """退出登录：按 access 令牌里的 sid 撤销**本次**会话。
+        """退出登录：按 access 令牌里的 sid 用 CAS 撤销本次会话。
 
-        契约的 /auth/logout 没有请求体，所以定位会话只能靠 access 令牌自带的 sid。
-        会话不存在或不属于本人时返回 0 且不报错：退出是幂等的，重复调用仍 204。
-        返回本次真正撤销的会话数：第二次带同一个 Idempotency-Key 调过来是 0，
-        审计也只记第一次，不会每次重试都堆一条。
-
-        兜底（有意为之，需要知道）：没有 sid 的 access 令牌会撤销该用户**全部**未撤销
-        会话——多设备会一起下线。当前只有 ID-02 之前签发的令牌没有 sid，等令牌全面带
-        sid 之后应当收紧成"只退本次"，或者干脆按 401 处理。
+        契约的 /auth/logout 没有请求体，定位会话只能靠 access 令牌自带的 sid。
+        改走 revoke_if_active 条件更新：即使并发两次登出，也只有实际撤销到会话的那一次
+        返回 1 并落一条带 actor 的审计，另一路返回 0，杜绝双审计。
         """
         now = utcnow()
         if session_id is None:
             revoked = self.repo.revoke_all_for_user(user_id, now)
         else:
-            session = self.repo.get_session(session_id)
-            if session is None or session.user_id != user_id:
-                return 0
-            if session.revoked_at is not None:
-                # 已经退过了：幂等返回，不重复写审计。
-                return 0
-            self.repo.revoke(session, now)
-            revoked = 1
-        if revoked:
+            revoked = 1 if self.repo.revoke_if_active(session_id, now, user_id=user_id) else 0
+        if revoked > 0:
+            resolved_username = actor_username
+            if resolved_username is None:
+                user = self.repo.get_user(user_id)
+                resolved_username = user.username if user is not None else None
             AuditService(self.db).write(
                 action="auth.logout",
                 object_type="user",
                 object_id=str(user_id),
+                actor_id=str(user_id),
+                actor_username=resolved_username,
                 reason=f"idempotency_key={idempotency_key}" if idempotency_key else None,
+                request_id=request_id,
             )
         return revoked
+
+    def update_profile(
+        self,
+        *,
+        user_id: uuid.UUID,
+        bio: str | None = None,
+        update_bio: bool = True,
+        request_id: str | None = None,
+    ) -> User:
+        """更新当前用户个人简介（strip 后空串转为 None），变更落库并写审计。"""
+        user = self.require_active_user(user_id)
+        if not update_bio:
+            return user
+        before_bio = user.bio
+        cleaned = (bio or "").strip() or None
+        if before_bio != cleaned:
+            user.bio = cleaned
+            self.db.flush()
+            AuditService(self.db).write(
+                action="user.update_profile",
+                object_type="user",
+                object_id=str(user.id),
+                actor_id=str(user.id),
+                actor_username=user.username,
+                before_hash=AuditService.digest({"bio": before_bio}),
+                after_hash=AuditService.digest({"bio": cleaned}),
+                request_id=request_id,
+            )
+        return user
 
     def get_user(self, user_id: uuid.UUID) -> User | None:
         return self.repo.get_user(user_id)

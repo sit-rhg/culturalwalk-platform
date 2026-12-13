@@ -16,8 +16,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // 前端只调 /api，代理到后端；不要在前端硬编码后端域名
-      '/api': { target: 'http://localhost:8000', changeOrigin: true },
+      // 前端只调 /api，代理到后端；固定 127.0.0.1 避免 Linux Node 24 下 localhost 解析 IPv6 ::1 连接拒绝
+      '/api': {
+        target: `http://127.0.0.1:${process.env.API_PORT || 8000}`,
+        changeOrigin: true,
+      },
     },
   },
 })

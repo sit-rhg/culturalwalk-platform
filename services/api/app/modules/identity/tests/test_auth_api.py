@@ -412,3 +412,89 @@ def test_login_unknown_user_still_runs_the_password_hash(
 
     assert resp.status_code == 401
     assert calls, "未知用户分支必须先跑一次 dummy 校验"
+
+
+def test_patch_me_updates_and_clears_bio_with_audit(
+    client: TestClient, db_session: Session
+) -> None:
+    """PATCH /users/me：更新简介（去首尾空格）、空串/空白/null 清空、落审计并同步公开主页。"""
+    tokens = _register(client, username="biouser")
+    headers = _bearer(tokens["access_token"])
+    user_id = tokens["user"]["id"]
+
+    updated = client.patch(ME, headers=headers, json={"bio": "  热爱长沙老街文化  "})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["bio"] == "热爱长沙老街文化"
+
+    profile = client.get(f"/api/v1/users/{user_id}/profile")
+    assert profile.status_code == 200
+    assert profile.json()["user"]["bio"] == "热爱长沙老街文化"
+
+    cleared = client.patch(ME, headers=headers, json={"bio": "   "})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["bio"] is None
+
+    logs = list(
+        db_session.scalars(
+            select(AuditLog)
+            .where(AuditLog.action == "user.update_profile")
+            .order_by(AuditLog.created_at.asc())
+        )
+    )
+    assert len(logs) == 2
+    assert logs[0].actor_id == user_id
+    assert logs[0].actor_username == "biouser"
+    assert logs[0].before_hash != logs[0].after_hash
+
+
+def test_patch_me_rejects_overlong_bio_and_anonymous(client: TestClient) -> None:
+    """简介超过 200 字返回 422；匿名返回 401。"""
+    anon = client.patch(ME, json={"bio": "未登录"})
+    assert anon.status_code == 401
+    assert anon.json()["error"]["code"] == "UNAUTHORIZED"
+
+    tokens = _register(client, username="longbio")
+    too_long = client.patch(ME, headers=_bearer(tokens["access_token"]), json={"bio": "湖" * 201})
+    assert too_long.status_code == 422, too_long.text
+    assert too_long.json()["error"]["code"] == "VALIDATION_FAILED"
+
+
+def test_logout_cas_prevents_double_audit_and_records_actor(
+    client: TestClient, db_session: Session
+) -> None:
+    """并发登出走 revoke_if_active CAS：仅首次落审计且包含 actor_id/actor_username。"""
+    tokens = _register(client, username="caslogout")
+    user_id = tokens["user"]["id"]
+    headers = _logout_headers(tokens["access_token"])
+
+    assert client.post(LOGOUT, headers=headers).status_code == 204
+    assert client.post(LOGOUT, headers=headers).status_code == 204
+
+    # 登出后原 access 令牌立即在受保护端点失效
+    assert client.get(ME, headers=_bearer(tokens["access_token"])).status_code == 401
+
+    logs = list(db_session.scalars(select(AuditLog).where(AuditLog.action == "auth.logout")))
+    assert len(logs) == 1
+    assert logs[0].actor_id == user_id
+    assert logs[0].actor_username == "caslogout"
+
+
+def test_refresh_reuse_records_actor_and_does_not_amplify_audit(
+    client: TestClient, db_session: Session
+) -> None:
+    """旧 refresh 重复重放：首次撤全家并写带 actor 的审计；后续已无活跃会话不再放大写审计。"""
+    tokens = _register(client, username="reuseguard")
+    user_id = tokens["user"]["id"]
+    rotated = client.post(REFRESH, json={"refresh_token": tokens["refresh_token"]})
+    assert rotated.status_code == 200
+
+    # 首次重放：撤销新会话并写 1 条审计
+    assert client.post(REFRESH, json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+    # 第二、三次继续重放：revoked == 0，不写多余审计
+    assert client.post(REFRESH, json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+    assert client.post(REFRESH, json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+
+    logs = list(db_session.scalars(select(AuditLog).where(AuditLog.action == "auth.refresh_reuse")))
+    assert len(logs) == 1
+    assert logs[0].actor_id == user_id
+    assert logs[0].actor_username == "reuseguard"

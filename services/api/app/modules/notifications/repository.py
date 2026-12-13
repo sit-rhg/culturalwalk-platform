@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.notifications.models import Notification
@@ -24,6 +24,26 @@ class NotificationsRepository:
 
     def get(self, notification_id: uuid.UUID) -> Notification | None:
         return self.db.get(Notification, notification_id)
+
+    def mark_read_cas(
+        self,
+        *,
+        notification_id: uuid.UUID,
+        user_id: uuid.UUID,
+        read_at: datetime,
+    ) -> int:
+        """原子条件标记已读：并发下只有首个请求返回 1 并写审计。"""
+        result = self.db.execute(
+            update(Notification)
+            .where(
+                Notification.id == notification_id,
+                Notification.user_id == user_id,
+                Notification.read_at.is_(None),
+            )
+            .values(read_at=read_at)
+            .execution_options(synchronize_session="evaluate")
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
     def list_for_user(
         self,

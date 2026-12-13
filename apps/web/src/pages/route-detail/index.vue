@@ -13,6 +13,7 @@ import {
   costText,
   durationLabel,
   moneyRange,
+  shortDate,
   transportLabel,
 } from '@/shared/format'
 import { currentUser, isLoggedIn } from '@/shared/session'
@@ -47,28 +48,40 @@ const notFound = ref(false)
 const favoriteBusy = ref(false)
 const favoriteHint = ref('')
 const favoriteOk = ref(false)
+let loadSeq = 0
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   const id = routeId.value
   loading.value = true
   loadError.value = ''
   notFound.value = false
   favoriteHint.value = ''
   try {
-    detail.value = await fetchRouteDetail(id)
+    const loaded = await fetchRouteDetail(id)
+    if (seq !== loadSeq) return
+    detail.value = loaded
   } catch (error) {
+    if (seq !== loadSeq) return
     detail.value = null
     notFound.value = error instanceof ApiError && error.status === 404
     loadError.value = readError(error, '网络异常，稍后再试')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 onMounted(load)
 watch(routeId, load)
 
-const days = computed(() => detail.value?.days ?? [])
+const days = computed(() =>
+  [...(detail.value?.days ?? [])]
+    .sort((a, b) => (a.day_index ?? 0) - (b.day_index ?? 0))
+    .map((day) => ({
+      ...day,
+      items: [...(day.items ?? [])].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
+    })),
+)
 const allItems = computed<RouteItem[]>(() => days.value.flatMap((day) => day.items ?? []))
 const mapPins = computed(() => buildMapPins(allItems.value))
 const errorTitle = computed(() => (notFound.value ? '这条路线不存在或已下架' : '路线加载失败'))
@@ -123,7 +136,14 @@ async function toggleFavorite(): Promise<void> {
         </div>
         <p v-if="detail.summary" class="summary">{{ detail.summary }}</p>
         <p class="muted meta">
-          <span>{{ detail.author?.username ?? '匿名作者' }}</span>
+          <RouterLink
+            v-if="detail.author?.id"
+            class="author-link"
+            :to="`/users/${detail.author.id}`"
+          >
+            {{ detail.author?.username ?? '匿名作者' }}
+          </RouterLink>
+          <span v-else>{{ detail.author?.username ?? '匿名作者' }}</span>
           <span>·</span>
           <span>{{ durationLabel(detail.duration_minutes) }}</span>
           <span>·</span>
@@ -184,6 +204,14 @@ async function toggleFavorite(): Promise<void> {
               <span>{{ moneyRange(item.price_min, item.price_max) }}</span>
             </p>
 
+            <p v-if="item.note" class="node-note">作者备注：{{ item.note }}</p>
+            <p v-if="item.place?.open_hours" class="muted open-hours">
+              开放时间：{{ item.place.open_hours }}
+              <span v-if="item.place.open_hours_verified_at">
+                （核验于 {{ shortDate(item.place.open_hours_verified_at) }}）
+              </span>
+            </p>
+
             <details v-if="item.place" class="sources">
               <summary>文化说明与来源（{{ item.place?.facts?.length ?? 0 }} 条）</summary>
               <p v-if="item.place?.summary" class="muted place-summary">{{ item.place?.summary }}</p>
@@ -213,7 +241,7 @@ async function toggleFavorite(): Promise<void> {
             <a
               v-if="item.place"
               class="btn ghost small nav"
-              :href="amapMarkerUrl(item.place.name, item.place.lat, item.place.lon)"
+              :href="amapMarkerUrl(item.place.name, item.place.lat, item.place.lon, item.place.crs)"
               target="_blank"
               rel="noreferrer"
             >
@@ -382,5 +410,26 @@ async function toggleFavorite(): Promise<void> {
 
 .nav {
   margin-top: 4px;
+}
+
+.author-link {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.node-note {
+  margin: 4px 0 6px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--brand);
+  background: #faf6f0;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.open-hours {
+  margin: 0 0 6px;
+  font-size: 13px;
 }
 </style>

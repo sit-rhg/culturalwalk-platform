@@ -19,7 +19,17 @@ export type SubmissionDetail = Schemas['SubmissionDetail']
 export type RouteDraft = Schemas['RouteDraft']
 export type RouteDraftDetail = Schemas['RouteDraftDetail']
 export type Notification = Schemas['Notification']
+export type User = Schemas['User']
 export type UserProfile = Schemas['UserProfile']
+export type PlaceDetail = Schemas['PlaceDetail']
+export type PlaceFact = Schemas['PlaceFact']
+export type Publication = Schemas['Publication']
+export type PublicationSummary = Schemas['PublicationSummary']
+export type AuditLog = Schemas['AuditLog']
+export type Plan = Schemas['Plan']
+export type PlanDetail = Schemas['PlanDetail']
+export type PlanShare = Schemas['PlanShare']
+export type SharedPlanDetail = Schemas['SharedPlanDetail']
 
 /** 分页响应归一：真接口的 items / next_cursor 都是可选的。 */
 export interface Page<T> {

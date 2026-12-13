@@ -878,3 +878,107 @@ def test_resubmit_keeps_rejected_submission_terminal(
     assert first_detail.json()["state"] == "REJECTED"
     second_detail = client.get(f"{API}/submissions/{second['id']}", headers=user_headers)
     assert second_detail.json()["state"] == "PENDING_REVIEW"
+
+
+def test_list_publications_auth_pagination_and_submission_current_pub_id(
+    client: TestClient,
+    db_session: Session,
+    user_headers: dict[str, str],
+    editor_headers: dict[str, str],
+    admin_headers: dict[str, str],
+) -> None:
+    """GET /publications：权限 401/403/200、状态筛选、游标分页、快照标题/作者回显与下线同步。"""
+    from app.modules.routes.models import RouteDraft
+
+    assert client.get(f"{API}/publications").status_code == 401
+    assert client.get(f"{API}/publications", headers=user_headers).status_code == 403
+
+    # 发布两条路线（一条用户投稿、一条官方渠道路线）
+    d1 = _create_draft(client, user_headers, title="湘江夜游记")
+    s1 = _submit(client, user_headers, d1)
+    s1_approved, _ = _approve(client, editor_headers, s1["id"])
+    assert s1_approved["current_publication_id"] is None
+    pub1 = _post(
+        client,
+        f"{API}/submissions/{s1['id']}/publish",
+        editor_headers,
+        json=_publish_payload(s1_approved),
+    )
+    assert pub1.status_code == 201, pub1.text
+    pub1_id = pub1.json()["id"]
+
+    # 发布后投稿详情回显 current_publication_id
+    s1_after = client.get(f"{API}/submissions/{s1['id']}", headers=editor_headers).json()
+    assert s1_after["current_publication_id"] == pub1_id
+
+    d2 = _create_draft(client, admin_headers, title="官方精选：岳麓书院")
+    draft2 = db_session.get(RouteDraft, uuid.UUID(d2))
+    assert draft2 is not None
+    draft2.channel = "official"
+    db_session.commit()
+    s2 = _submit(client, admin_headers, d2)
+    s2_approved, _ = _approve(client, editor_headers, s2["id"])
+    pub2 = _post(
+        client,
+        f"{API}/submissions/{s2['id']}/publish",
+        editor_headers,
+        json=_publish_payload(s2_approved),
+    )
+    assert pub2.status_code == 201, pub2.text
+    pub2_id = pub2.json()["id"]
+
+    # 管理端分页查询 PUBLISHED
+    page1 = client.get(
+        f"{API}/publications",
+        headers=editor_headers,
+        params={"state": "PUBLISHED", "limit": 1},
+    )
+    assert page1.status_code == 200, page1.text
+    body1 = page1.json()
+    assert len(body1["items"]) == 1
+    assert body1["items"][0]["id"] == pub2_id
+    assert body1["items"][0]["title"] == "官方精选：岳麓书院"
+    assert body1["items"][0]["channel"] == "official"
+    assert body1["items"][0]["author"] == {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "username": "boss",
+    }
+    assert body1["next_cursor"] is not None
+
+    page2 = client.get(
+        f"{API}/publications",
+        headers=admin_headers,
+        params={"state": "PUBLISHED", "limit": 1, "cursor": body1["next_cursor"]},
+    )
+    assert page2.status_code == 200, page2.text
+    body2 = page2.json()
+    assert len(body2["items"]) == 1
+    assert body2["items"][0]["id"] == pub1_id
+    assert body2["items"][0]["title"] == "湘江夜游记"
+    assert body2["items"][0]["channel"] == "user"
+    assert body2["items"][0]["author"] == {"id": USER_ID, "username": "xiaoming"}
+    assert body2["next_cursor"] is None
+
+    # 下线 pub1 后：PUBLISHED 列表不再包含它、UNPUBLISHED 列表包含它，
+    # 且投稿详情 current_publication_id 清空为 null
+    unpub = _post(
+        client,
+        f"{API}/publications/{pub1_id}/unpublish",
+        editor_headers,
+        json={"reason": "核实资料需补充，暂时下线"},
+    )
+    assert unpub.status_code == 200, unpub.text
+
+    still_published = client.get(
+        f"{API}/publications", headers=editor_headers, params={"state": "PUBLISHED"}
+    ).json()["items"]
+    assert [item["id"] for item in still_published] == [pub2_id]
+
+    unpublished = client.get(
+        f"{API}/publications", headers=editor_headers, params={"state": "UNPUBLISHED"}
+    ).json()["items"]
+    assert [item["id"] for item in unpublished] == [pub1_id]
+    assert unpublished[0]["unpublished_reason"] == "核实资料需补充，暂时下线"
+
+    s1_unpub = client.get(f"{API}/submissions/{s1['id']}", headers=editor_headers).json()
+    assert s1_unpub["current_publication_id"] is None

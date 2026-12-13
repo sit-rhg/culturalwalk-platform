@@ -1,6 +1,6 @@
 {
   "name": "@cw/contracts",
-  "version": "0.1.0",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "由 docs/api/openapi.yaml 生成的 TS 类型。禁止手改 src/types.ts。",

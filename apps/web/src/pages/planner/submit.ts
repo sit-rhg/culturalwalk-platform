@@ -5,6 +5,7 @@
  */
 
 import type { paths, PlanInput } from '@/api/types'
+import { safeUuid } from '@/shared/uuid'
 
 export interface PlanSubmitter {
   /** 开始一次提交；已有请求在飞时返回 null，调用方必须直接忽略这次点击 */
@@ -14,7 +15,7 @@ export interface PlanSubmitter {
 }
 
 function randomKey(): string {
-  return crypto.randomUUID()
+  return safeUuid()
 }
 
 export function createPlanSubmitter(newKey: () => string = randomKey): PlanSubmitter {

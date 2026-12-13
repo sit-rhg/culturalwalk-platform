@@ -6,17 +6,26 @@ import { api } from '@/shared/api'
 import type { Schemas } from '@/api/types'
 
 import {
+  type AuditLog,
   type Comment,
+  type DecisionAction,
   type Page,
+  type PlaceDetail,
+  type PlaceFact,
+  type Plan,
+  type PlanDetail,
+  type PlanShare,
+  type Publication,
+  type PublicationSummary,
+  type ReviewTask,
   type RouteDetail,
   type RouteDraft,
   type RouteDraftDetail,
   type RouteSummary,
-  type ReviewTask,
+  type SharedPlanDetail,
   type Submission,
   type SubmissionDetail,
   type UserProfile,
-  type DecisionAction,
   applyNotificationRead,
   decisionPayload,
   toDrafts,
@@ -25,6 +34,7 @@ import {
 } from './adapters'
 
 type RawPage<T> = { items?: T[]; next_cursor?: string | null }
+type User = Schemas['User']
 
 const seg = (value: string): string => encodeURIComponent(value)
 
@@ -97,19 +107,84 @@ export async function fetchSubmission(submissionId: string): Promise<SubmissionD
 export async function publishSubmission(
   submissionId: string,
   version: { version_id: string; content_hash: string },
-): Promise<Schemas['Publication']> {
-  return api.post<Schemas['Publication']>(`/submissions/${seg(submissionId)}/publish`, {
+): Promise<Publication> {
+  return api.post<Publication>(`/submissions/${seg(submissionId)}/publish`, {
     version_id: version.version_id,
     content_hash: version.content_hash,
   })
+}
+
+export async function fetchPublications(
+  params: { state?: Publication['state']; cursor?: string; limit?: number } = {},
+): Promise<Page<PublicationSummary>> {
+  const search = new URLSearchParams()
+  if (params.state) search.set('state', params.state)
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<PublicationSummary>>(`/publications${suffix}`))
+}
+
+export async function unpublishRoute(publicationId: string, reason: string): Promise<Publication> {
+  return api.post<Publication>(`/publications/${seg(publicationId)}/unpublish`, {
+    reason: reason.trim(),
+  })
+}
+
+export async function fetchAuditLogs(
+  params: {
+    object_type?: string
+    object_id?: string
+    actor_id?: string
+    cursor?: string
+    limit?: number
+  } = {},
+): Promise<Page<AuditLog>> {
+  const search = new URLSearchParams()
+  if (params.object_type?.trim()) search.set('object_type', params.object_type.trim())
+  if (params.object_id?.trim()) search.set('object_id', params.object_id.trim())
+  if (params.actor_id?.trim()) search.set('actor_id', params.actor_id.trim())
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<AuditLog>>(`/audit-logs${suffix}`))
 }
 
 export async function fetchMyDrafts(): Promise<RouteDraft[]> {
   return toDrafts(await api.get<RawPage<RouteDraft>>('/route-drafts'))
 }
 
+export async function createDraft(input: Schemas['RouteDraftCreate']): Promise<RouteDraft> {
+  return api.post<RouteDraft>('/route-drafts', input)
+}
+
 export async function fetchDraftDetail(draftId: string): Promise<RouteDraftDetail> {
   return api.get<RouteDraftDetail>(`/route-drafts/${seg(draftId)}`)
+}
+
+export async function patchDraft(
+  draftId: string,
+  patch: Schemas['RouteDraftPatch'],
+  lockVersion: number,
+): Promise<RouteDraft> {
+  return api.patch<RouteDraft>(`/route-drafts/${seg(draftId)}`, patch, lockVersion)
+}
+
+export async function deleteDraft(draftId: string): Promise<void> {
+  await api.del<void>(`/route-drafts/${seg(draftId)}`)
+}
+
+export async function fetchPlaceDetail(placeId: string): Promise<PlaceDetail> {
+  return api.get<PlaceDetail>(`/places/${seg(placeId)}`)
+}
+
+export async function contributePlaceFact(
+  placeId: string,
+  input: Schemas['PlaceContributionInput'],
+): Promise<PlaceFact> {
+  return api.post<PlaceFact>(`/places/${seg(placeId)}/contributions`, input)
 }
 
 /**
@@ -140,7 +215,37 @@ export async function markNotificationRead(notification: { id?: string; read_at?
   return applyNotificationRead(notification)
 }
 
-/** 用户主页：后端 `identity/router.py` 的端点被注释掉了（404），暂时仍由演示数据兜底。 */
 export async function fetchUserProfile(userId: string): Promise<UserProfile> {
   return api.get<UserProfile>(`/users/${seg(userId)}/profile`)
+}
+
+export async function updateMyBio(bio: string | null): Promise<User> {
+  return api.patch<User>('/users/me', { bio })
+}
+
+export async function fetchMyPlans(
+  params: { cursor?: string; limit?: number } = {},
+): Promise<Page<Plan>> {
+  const search = new URLSearchParams()
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<Plan>>(`/plans${suffix}`))
+}
+
+export async function fetchPlanDetail(planId: string): Promise<PlanDetail> {
+  return api.get<PlanDetail>(`/plans/${seg(planId)}`)
+}
+
+export async function deletePlan(planId: string): Promise<void> {
+  await api.del<void>(`/plans/${seg(planId)}`)
+}
+
+export async function sharePlan(planId: string): Promise<PlanShare> {
+  return api.post<PlanShare>(`/plans/${seg(planId)}/share`)
+}
+
+export async function fetchSharedPlan(shareToken: string): Promise<SharedPlanDetail> {
+  return api.get<SharedPlanDetail>(`/plans/shared/${seg(shareToken)}`)
 }

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends, Request
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
@@ -23,6 +23,28 @@ engine = create_engine(
     pool_pre_ping=True,
     future=True,
 )
+
+
+def attach_sqlite_pragmas(target_engine, *, url: str) -> None:  # type: ignore[no-untyped-def]
+    """为 SQLite 引擎注册 connect 钩子：开启外键级联约束、busy_timeout 与文件库 WAL。"""
+    if target_engine.dialect.name != "sqlite":
+        return
+    is_memory = ":memory:" in url or url.endswith("sqlite://")
+
+    @event.listens_for(target_engine, "connect")
+    def _configure_sqlite(dbapi_connection, _connection_record) -> None:  # type: ignore[no-untyped-def]
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode=WAL")
+        finally:
+            cursor.close()
+
+
+attach_sqlite_pragmas(engine, url=settings.database_url)
+
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 

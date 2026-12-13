@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildNodePayload,
+  canDeleteDraft,
   costText,
   costUnknownHint,
+  extractPlaceSources,
   fenToYuan,
   isPriceInputValid,
   moveNode,
   normalizeTransport,
   removeNode,
+  toggleSourceId,
+  validateDraftMeta,
   validateNodes,
   yuanToFen,
 } from './draft'
@@ -176,5 +180,75 @@ describe('预算展示', () => {
     )
     expect(costUnknownHint({ currency: 'CNY', unknown_count: 0 })).toBe('')
     expect(costUnknownHint(undefined)).toBe('')
+  })
+})
+
+describe('V102-A02 元数据校验、删除判定与节点文化来源', () => {
+  it('只有 EDITING 且未发布过（route_id 为空）的草稿才允许删除', () => {
+    expect(
+      canDeleteDraft({ id: 'd-1', title: '草稿', state: 'EDITING', lock_version: 1, route_id: null }),
+    ).toBe(true)
+    expect(
+      canDeleteDraft({
+        id: 'd-2',
+        title: '已发版',
+        state: 'EDITING',
+        lock_version: 1,
+        route_id: 'r-1',
+      }),
+    ).toBe(false)
+    expect(
+      canDeleteDraft({
+        id: 'd-3',
+        title: '审核中',
+        state: 'SUBMITTED_LOCKED',
+        lock_version: 2,
+        route_id: null,
+      }),
+    ).toBe(false)
+    expect(canDeleteDraft(null)).toBe(false)
+  })
+
+  it('校验草稿标题与建议时长', () => {
+    expect(validateDraftMeta({ title: '  ', durationMinutes: '' })).toBe('标题必填')
+    expect(validateDraftMeta({ title: '好路线', durationMinutes: '5' })).toContain('10–1440')
+    expect(validateDraftMeta({ title: '好路线', durationMinutes: '180' })).toBeNull()
+    expect(validateDraftMeta({ title: '好路线', durationMinutes: '' })).toBeNull()
+  })
+
+  it('勾选/取消节点来源 ID 并从地点详情去重提取可选来源', () => {
+    expect(toggleSourceId([], 's-1')).toEqual(['s-1'])
+    expect(toggleSourceId(['s-1', 's-2'], 's-1')).toEqual(['s-2'])
+
+    const options = extractPlaceSources({
+      id: 'p-1',
+      name: '岳麓书院',
+      lat: 28.18,
+      lon: 112.95,
+      facts: [
+        {
+          id: 'f-1',
+          claim: '始建于北宋',
+          confidence: 'verified',
+          sources: [{ id: 's-1', title: '湖南大学校史', publisher: '湖南大学' }],
+        },
+        {
+          id: 'f-2',
+          claim: '补充口述',
+          confidence: 'unverified',
+          sources: [{ id: 's-2', title: '碑刻摘录' }],
+        },
+        {
+          id: 'f-3',
+          claim: '同一出处弱说法',
+          confidence: 'unverified',
+          sources: [{ id: 's-1', title: '湖南大学校史' }],
+        },
+      ],
+    })
+    expect(options.map((item) => [item.id, item.confidence])).toEqual([
+      ['s-1', 'verified'],
+      ['s-2', 'unverified'],
+    ])
   })
 })

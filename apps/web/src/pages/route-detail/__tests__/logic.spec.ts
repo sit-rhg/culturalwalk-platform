@@ -19,7 +19,7 @@ function place(partial: Partial<PlaceDetail>): PlaceDetail {
 }
 
 function item(partial: Partial<RouteItem>): RouteItem {
-  return { position: 1, stay_minutes: 60, transport: 'walk', ...partial }
+  return { position: 1, stay_minutes: 60, transport: 'walk', place_missing: false, ...partial }
 }
 
 describe('projectPoints', () => {
@@ -54,10 +54,15 @@ describe('projectPoints', () => {
 })
 
 describe('amapMarkerUrl', () => {
-  it('经纬度顺序是 lon,lat，并转义点位名', () => {
-    expect(amapMarkerUrl('爱晚亭', 28.1834, 112.9442)).toBe(
+  it('GCJ-02 保持原坐标且顺序是 lon,lat，OGC:CRS84 对中国境内纠偏并转义点位名', () => {
+    expect(amapMarkerUrl('爱晚亭', 28.1834, 112.9442, 'GCJ-02')).toBe(
       'https://uri.amap.com/marker?position=112.9442,28.1834&name=' + encodeURIComponent('爱晚亭'),
     )
+    const wgsUrl = amapMarkerUrl('爱晚亭', 28.1834, 112.9442, 'OGC:CRS84')
+    expect(wgsUrl).toContain('https://uri.amap.com/marker?position=')
+    expect(wgsUrl).toContain('&name=' + encodeURIComponent('爱晚亭'))
+    expect(wgsUrl).not.toContain('112.9442,28.1834')
+
     expect(amapMarkerUrl('A&B 店', 1, 2)).toBe(
       'https://uri.amap.com/marker?position=2,1&name=A%26B%20%E5%BA%97',
     )

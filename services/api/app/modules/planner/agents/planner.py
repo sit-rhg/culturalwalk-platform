@@ -141,4 +141,4 @@ def _distance_m(start: tuple[float, float], candidate: Candidate) -> float:
     lat2, lon2 = math.radians(candidate.lat), math.radians(candidate.lon)
     dlat, dlon = lat2 - lat1, lon2 - lon1
     a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    return 2 * _EARTH_RADIUS_M * math.asin(math.sqrt(a))
+    return 2 * _EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, max(0.0, a))))

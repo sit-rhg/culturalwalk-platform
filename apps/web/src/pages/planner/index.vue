@@ -1,70 +1,106 @@
 <script setup lang="ts">
-// 输入条件 → 生成 → 转草稿
-// 任务卡：FE-07
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+// 行程规划：我的已存行程回访/删除 + 真实四步 Agent 进度轮询 + 公开分享 + 转草稿
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
-import type { PlanDetail, PlanInput } from '@/api/types'
+import type { PlanDetail, PlanInput, Schemas } from '@/api/types'
+import {
+  deletePlan as apiDeletePlan,
+  fetchMyPlans,
+  fetchPlanDetail,
+  sharePlan,
+} from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
 import {
   confidenceLabel,
   costText as costTextOf,
   durationLabel,
   moneyRange,
+  relativeTime,
   transportLabel,
 } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
+import Skeleton from '@/shared/ui/Skeleton.vue'
 
 import PlannerForm from '@/modules/planner-form/index.vue'
 import {
   CITY_OPTIONS,
   defaultForm,
-  stepState,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
 import { createPlanSubmitter, draftIdFromResponse } from './submit'
 
+type Plan = Schemas['Plan']
 type PlanDay = NonNullable<PlanDetail['days_plan']>[number]
+type PlanStep = NonNullable<PlanDetail['steps']>[number]
 
-const PLAN_STEPS: { agent: string; label: string }[] = [
+const PLAN_STEPS: { agent: NonNullable<PlanStep['agent']>; label: string }[] = [
   { agent: 'researcher', label: '查资料' },
   { agent: 'planner', label: '排行程' },
   { agent: 'critic', label: '挑问题' },
   { agent: 'verifier', label: '核价格' },
 ]
 
-const STEP_INTERVAL_MS = 700
 const POLL_INTERVAL_MS = 1000
-const POLL_MAX_ATTEMPTS = 20
+const POLL_MAX_ATTEMPTS = 45
+
+const route = useRoute()
+const router = useRouter()
 
 const form = ref<PlannerFormState>(defaultForm())
 const phase = ref<'form' | 'loading' | 'result'>('form')
-/** 提交中：按钮置灰，再点也不会多发一次请求 */
 const submitting = ref(false)
 const submitter = createPlanSubmitter()
 const errorMessage = ref('')
 const errorStatus = ref(0)
 const lastPayload = ref<PlanInput | null>(null)
 const plan = ref<PlanDetail | null>(null)
-const revealed = ref(0)
+const liveSteps = ref<PlanStep[]>([])
 
+/** 我的已存行程列表（REQ-03） */
+const savedPlans = ref<Plan[]>([])
+const loadingSaved = ref(false)
+const savedError = ref('')
+const deletingPlanId = ref<string | null>(null)
+const loadingPlanDetail = ref(false)
+
+/** 转草稿与公开分享（REQ-09） */
 const converting = ref(false)
 const draftError = ref('')
 const draftId = ref('')
-const draftTitle = ref('')
 
-let stepTimer: ReturnType<typeof setInterval> | null = null
-/** 轮询等待的定时器；离页要清掉，否则最多还会再发 20 次 GET */
+const sharing = ref(false)
+const sharePath = ref('')
+const shareNotice = ref('')
+const shareError = ref('')
+
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollAbort: (() => void) | null = null
+let planSeq = 0
 let pageClosed = false
 
-const visibleSteps = computed(() =>
-  PLAN_STEPS.slice(0, revealed.value).map((step, index) => ({
-    ...step,
-    state: stepState(index, revealed.value),
-  })),
-)
+/** 直接根据后端真实返回的 steps[] 映射四位助手状态，不再用前端假定时器 */
+const displaySteps = computed(() => {
+  const byAgent = new Map(liveSteps.value.map((step) => [step.agent, step]))
+  let firstPendingMarked = false
+  return PLAN_STEPS.map((spec) => {
+    const hit = byAgent.get(spec.agent)
+    if (hit) {
+      return {
+        agent: spec.agent,
+        label: spec.label,
+        state: (hit.status ?? 'done') as 'done' | 'running' | 'failed' | 'pending',
+        durationMs: hit.duration_ms ?? null,
+      }
+    }
+    if (!firstPendingMarked) {
+      firstPendingMarked = true
+      return { agent: spec.agent, label: spec.label, state: 'running' as const, durationMs: null }
+    }
+    return { agent: spec.agent, label: spec.label, state: 'pending' as const, durationMs: null }
+  })
+})
 
 const days = computed<PlanDay[]>(() => {
   const planDays = plan.value?.days_plan ?? []
@@ -74,32 +110,38 @@ const days = computed<PlanDay[]>(() => {
   }))
 })
 
-// 一处票价都没核过时不能显示成 ¥0：costText 会把它说成「费用待核实」。
 const costText = computed(() => costTextOf(plan.value?.cost))
 const unknownCount = computed(() => plan.value?.cost?.unknown_count ?? 0)
-const cityText = computed(
-  () => CITY_OPTIONS.find((city) => city.value === plan.value?.city)?.label ?? plan.value?.city ?? '',
-)
-
-function stopSteps(): void {
-  if (stepTimer !== null) {
-    clearInterval(stepTimer)
-    stepTimer = null
+const cityText = computed(() => cityName(plan.value?.city))
+const fullShareUrl = computed(() => {
+  if (!sharePath.value) return ''
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin + sharePath.value
   }
+  return sharePath.value
+})
+
+function cityName(code: string | undefined): string {
+  return CITY_OPTIONS.find((city) => city.value === code)?.label ?? code ?? ''
 }
 
-function startSteps(): void {
-  stopSteps()
-  revealed.value = 1
-  stepTimer = setInterval(() => {
-    if (revealed.value < PLAN_STEPS.length) revealed.value += 1
-    else stopSteps()
-  }, STEP_INTERVAL_MS)
+function planStateLabel(state: Plan['state'] | undefined): string {
+  if (state === 'READY') return '已生成'
+  if (state === 'GENERATING') return '生成中'
+  if (state === 'FAILED') return '生成失败'
+  return '草稿'
+}
+
+function stepStateLabel(state: 'done' | 'running' | 'failed' | 'pending'): string {
+  if (state === 'done') return '已完成'
+  if (state === 'running') return '进行中'
+  if (state === 'failed') return '失败'
+  return '等待中'
 }
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) return error.message
-  return '生成失败，请稍后再试'
+  return '操作失败，请稍后再试'
 }
 
 function agentLabel(agent: string | undefined): string {
@@ -111,48 +153,148 @@ function seconds(durationMs: number | null | undefined): string {
   return (durationMs / 1000).toFixed(1) + 's'
 }
 
+function budgetYuan(fen: number | undefined): string {
+  if (fen == null) return '—'
+  return '¥' + Math.round(fen / 100)
+}
+
+function clearPollTimer(): void {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (pollAbort !== null) {
+    const abort = pollAbort
+    pollAbort = null
+    abort()
+  }
+}
+
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    pollAbort = () => reject(new ApiError(0, 'PLAN_ABORTED', '页面已切换，已取消等待'))
     pollTimer = setTimeout(() => {
       pollTimer = null
+      pollAbort = null
       resolve()
     }, ms)
   })
 }
 
-/** 契约里 POST 可能先返回 GENERATING，等到 READY 才能展示日计划 */
-async function waitUntilReady(created: PlanDetail): Promise<PlanDetail> {
-  let current = created
+async function loadSavedPlans(): Promise<void> {
+  if (!isLoggedIn.value) {
+    savedPlans.value = []
+    return
+  }
+  loadingSaved.value = true
+  savedError.value = ''
+  try {
+    const page = await fetchMyPlans({ limit: 20 })
+    savedPlans.value = page.items
+  } catch (error) {
+    savedError.value = describeError(error)
+  } finally {
+    loadingSaved.value = false
+  }
+}
+
+async function waitUntilReady(initial: PlanDetail, seq: number): Promise<PlanDetail> {
+  let current = initial
+  liveSteps.value = current.steps ?? []
   for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
     if (current.state === 'READY' || current.state === 'FAILED') return current
     await sleep(POLL_INTERVAL_MS)
-    if (pageClosed) throw new ApiError(0, 'PLAN_ABORTED', '页面已离开，不再等待结果')
-    current = await api.get<PlanDetail>(`/plans/${created.id}`)
+    if (pageClosed || seq !== planSeq) {
+      throw new ApiError(0, 'PLAN_ABORTED', '页面已切换，不再等待结果')
+    }
+    current = await fetchPlanDetail(initial.id)
+    if (seq !== planSeq) {
+      throw new ApiError(0, 'PLAN_ABORTED', '页面已切换，不再等待结果')
+    }
+    liveSteps.value = current.steps ?? []
   }
-  // 超时不能把还在 GENERATING 的响应当结果返回：days_plan 还是空的，
-  // 页面会显示「这次没有排出日程」，让人误以为是条件太窄而不是还没生成完。
-  throw new ApiError(504, 'PLAN_TIMEOUT', '生成超时，请稍后重试')
+  // 第 45 次查询刚变成 READY/FAILED 时直接返回，不误判超时
+  if (current.state === 'READY' || current.state === 'FAILED') return current
+  throw new ApiError(504, 'PLAN_TIMEOUT', '生成超时，请稍后在「已保存的行程」中查看')
 }
 
-/** mock 不到 1 秒就返回，四步进度会一闪而过；至少让四步都露个面再切结果 */
-async function holdStepReveal(startedAtMs: number): Promise<void> {
-  const minVisible = STEP_INTERVAL_MS * (PLAN_STEPS.length - 1)
-  const rest = minVisible - (Date.now() - startedAtMs)
-  if (rest > 0) await sleep(rest)
+function resetResultActions(): void {
+  draftError.value = ''
+  draftId.value = ''
+  sharePath.value = ''
+  shareNotice.value = ''
+  shareError.value = ''
+}
+
+async function openSavedPlan(planId: string, syncUrl = true): Promise<void> {
+  if (!isLoggedIn.value) return
+  clearPollTimer()
+  const seq = ++planSeq
+  loadingPlanDetail.value = true
+  errorMessage.value = ''
+  lastPayload.value = null
+  resetResultActions()
+  try {
+    const detail = await fetchPlanDetail(planId)
+    if (seq !== planSeq) return
+    if (detail.state === 'GENERATING') {
+      phase.value = 'loading'
+      const ready = await waitUntilReady(detail, seq)
+      if (seq !== planSeq) return
+      if (ready.state === 'FAILED') {
+        throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', '该行程生成失败，请重新规划')
+      }
+      plan.value = ready
+      if (ready.share_token) sharePath.value = `/plans/shared/${ready.share_token}`
+      phase.value = 'result'
+    } else if (detail.state === 'FAILED') {
+      throw new ApiError(502, detail.error_code ?? 'PLAN_FAILED', '该行程生成失败，请重新规划')
+    } else {
+      plan.value = detail
+      if (detail.share_token) sharePath.value = `/plans/shared/${detail.share_token}`
+      phase.value = 'result'
+    }
+    if (syncUrl && route.query.planId !== planId) {
+      await router.replace({ path: '/planner', query: { planId } })
+    }
+  } catch (error) {
+    if (seq !== planSeq || (error instanceof ApiError && error.code === 'PLAN_ABORTED')) return
+    phase.value = 'form'
+    plan.value = null
+    errorStatus.value = error instanceof ApiError ? error.status : 0
+    errorMessage.value = describeError(error)
+  } finally {
+    if (seq === planSeq) loadingPlanDetail.value = false
+  }
+}
+
+async function removeSavedPlan(planId: string): Promise<void> {
+  if (deletingPlanId.value) return
+  deletingPlanId.value = planId
+  savedError.value = ''
+  try {
+    await apiDeletePlan(planId)
+    savedPlans.value = savedPlans.value.filter((item) => item.id !== planId)
+    if (plan.value?.id === planId) {
+      backToForm()
+    }
+  } catch (error) {
+    savedError.value = describeError(error)
+  } finally {
+    deletingPlanId.value = null
+  }
 }
 
 async function startPlan(payload: PlanInput): Promise<void> {
-  // 双击/连按：第一次请求还没回来就直接忽略后面的点击
   const intentKey = submitter.begin(payload)
   if (!intentKey) return
   submitting.value = true
 
   errorMessage.value = ''
   errorStatus.value = 0
-  draftError.value = ''
-  draftId.value = ''
-  draftTitle.value = ''
+  resetResultActions()
   plan.value = null
+  liveSteps.value = []
   lastPayload.value = payload
 
   if (!isLoggedIn.value) {
@@ -163,24 +305,24 @@ async function startPlan(payload: PlanInput): Promise<void> {
     return
   }
 
+  clearPollTimer()
+  const seq = ++planSeq
   phase.value = 'loading'
-  const startedAt = Date.now()
-  startSteps()
   try {
-    // 同一个意图固定用同一个幂等键：即使前端重发，后端也只落一条计划
     const created = await api.post<PlanDetail>('/plans', payload, { idempotencyKey: intentKey })
-    const ready = await waitUntilReady(created)
-    await holdStepReveal(startedAt)
+    if (seq !== planSeq) return
+    const ready = await waitUntilReady(created, seq)
+    if (seq !== planSeq) return
     if (ready.state === 'FAILED') {
       throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', '行程生成失败，请调整条件后重试')
     }
     plan.value = ready
-    revealed.value = PLAN_STEPS.length
-    stopSteps()
+    if (ready.share_token) sharePath.value = `/plans/shared/${ready.share_token}`
     phase.value = 'result'
+    void loadSavedPlans()
+    await router.replace({ path: '/planner', query: { planId: ready.id } })
   } catch (error) {
-    stopSteps()
-    revealed.value = 0
+    if (seq !== planSeq || (error instanceof ApiError && error.code === 'PLAN_ABORTED')) return
     phase.value = 'form'
     errorStatus.value = error instanceof ApiError ? error.status : 0
     errorMessage.value = describeError(error)
@@ -200,10 +342,9 @@ async function convertToDraft(): Promise<void> {
   draftError.value = ''
   try {
     const draft = await api.post<Parameters<typeof draftIdFromResponse>[0]>(
-      `/plans/${plan.value.id}/to-draft`,
+      `/plans/${encodeURIComponent(plan.value.id)}/to-draft`,
     )
     draftId.value = draftIdFromResponse(draft)
-    draftTitle.value = ''
   } catch (error) {
     draftError.value = describeError(error)
   } finally {
@@ -211,30 +352,80 @@ async function convertToDraft(): Promise<void> {
   }
 }
 
+async function copyShareLink(): Promise<void> {
+  if (!plan.value || sharing.value) return
+  sharing.value = true
+  shareError.value = ''
+  shareNotice.value = ''
+  try {
+    const res = await sharePlan(plan.value.id)
+    sharePath.value = res.share_path
+    const url =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin + res.share_path
+        : res.share_path
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(url)
+        shareNotice.value = '分享链接已复制，未登录用户也可只读查看'
+      } catch {
+        shareNotice.value = '已生成分享链接，请复制下方地址'
+      }
+    } else {
+      shareNotice.value = '已生成分享链接，请复制下方地址'
+    }
+  } catch (error) {
+    shareError.value = describeError(error)
+  } finally {
+    sharing.value = false
+  }
+}
+
 function backToForm(): void {
+  planSeq += 1
+  clearPollTimer()
   plan.value = null
-  draftId.value = ''
-  draftTitle.value = ''
-  draftError.value = ''
+  liveSteps.value = []
+  resetResultActions()
   errorMessage.value = ''
   errorStatus.value = 0
   phase.value = 'form'
+  if (route.query.planId) {
+    void router.replace({ path: '/planner' })
+  }
 }
+
+onMounted(() => {
+  if (isLoggedIn.value) {
+    void loadSavedPlans()
+    const queryPlanId = typeof route.query.planId === 'string' ? route.query.planId : ''
+    if (queryPlanId) void openSavedPlan(queryPlanId, false)
+  }
+})
+
+watch(
+  () => route.query.planId,
+  (nextId) => {
+    if (typeof nextId === 'string' && nextId) {
+      if (isLoggedIn.value && plan.value?.id !== nextId) {
+        void openSavedPlan(nextId, false)
+      }
+    } else if (phase.value !== 'form' && !submitting.value) {
+      backToForm()
+    }
+  },
+)
 
 onBeforeUnmount(() => {
   pageClosed = true
-  stopSteps()
-  if (pollTimer !== null) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
+  clearPollTimer()
 })
 </script>
 
 <template>
   <div>
     <h2>规划行程</h2>
-    <p class="muted">填好条件，四位助手排一版行程，满意就转成自己的草稿。</p>
+    <p class="muted">填好条件，四位助手排一版行程，可随时回访、分享或转成自己的草稿。</p>
 
     <div v-if="!isLoggedIn" class="card notice">
       <p><strong>登录后才能生成行程</strong></p>
@@ -243,6 +434,56 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="phase === 'form'">
+      <!-- 已保存的行程列表（REQ-03） -->
+      <section v-if="isLoggedIn" class="card saved-box">
+        <div class="row spread">
+          <p class="section-title flush">已保存的行程（{{ savedPlans.length }}）</p>
+          <button
+            class="btn ghost small"
+            type="button"
+            :disabled="loadingSaved"
+            @click="loadSavedPlans"
+          >
+            刷新
+          </button>
+        </div>
+        <Skeleton v-if="loadingSaved || loadingPlanDetail" :lines="2" />
+        <p v-else-if="savedError" class="error-text">{{ savedError }}</p>
+        <p v-else-if="!savedPlans.length" class="muted saved-empty">
+          还没有已保存的行程，在下方填写条件开始第一次规划吧。
+        </p>
+        <ul v-else class="saved-list">
+          <li v-for="item in savedPlans" :key="item.id" class="saved-item">
+            <div class="saved-info">
+              <div class="row">
+                <strong>{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
+                <span class="badge">{{ planStateLabel(item.state) }}</span>
+              </div>
+              <p class="muted saved-meta">
+                预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
+              </p>
+            </div>
+            <div class="row">
+              <button
+                class="btn ghost small"
+                type="button"
+                @click="openSavedPlan(item.id)"
+              >
+                查看
+              </button>
+              <button
+                class="btn ghost small danger-btn"
+                type="button"
+                :disabled="deletingPlanId === item.id"
+                @click="removeSavedPlan(item.id)"
+              >
+                {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
       <div v-if="errorMessage" class="card error-card">
         <p class="error-text" role="alert">{{ errorMessage }}</p>
         <div class="row">
@@ -255,19 +496,22 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else-if="phase === 'loading'" class="card">
-      <p class="section-title">助手们正在工作</p>
-      <p class="muted">大约需要 10 秒，请先不要离开这个页面。</p>
+      <p class="section-title">助手们正在工作（实时进度）</p>
+      <p class="muted">每完成一位助手都会实时写入步骤留痕，请稍候。</p>
 
       <ol class="steps">
-        <li v-for="step in visibleSteps" :key="step.agent" class="step">
+        <li v-for="step in displaySteps" :key="step.agent" class="step">
           <span class="dot" :class="step.state" aria-hidden="true"></span>
           <span class="step-agent mono">{{ step.agent }}</span>
           <span class="step-label">{{ step.label }}</span>
-          <span class="muted">{{ step.state === 'running' ? '进行中' : '已完成' }}</span>
+          <span class="muted">
+            {{ stepStateLabel(step.state) }}
+            <template v-if="seconds(step.durationMs)"> · {{ seconds(step.durationMs) }}</template>
+          </span>
         </li>
       </ol>
 
-      <button class="btn" type="button" disabled>开始规划</button>
+      <button class="btn" type="button" disabled>生成中…</button>
     </div>
 
     <div v-else-if="phase === 'result' && plan" class="stack">
@@ -295,13 +539,29 @@ onBeforeUnmount(() => {
           >
             {{ converting ? '正在转换…' : '转成我的草稿' }}
           </button>
-          <button class="btn ghost small" type="button" @click="backToForm">再规划一次</button>
+          <button
+            class="btn ghost small"
+            type="button"
+            :disabled="sharing"
+            @click="copyShareLink"
+          >
+            {{ sharing ? '生成中…' : '复制分享链接' }}
+          </button>
+          <button class="btn ghost small" type="button" @click="backToForm">返回行程列表 / 再规划</button>
+        </div>
+
+        <p v-if="shareError" class="error-text" role="alert">{{ shareError }}</p>
+        <div v-if="sharePath" class="share-box">
+          <p v-if="shareNotice" class="ok-text flush">{{ shareNotice }}</p>
+          <p class="share-url mono">
+            <RouterLink class="link" :to="sharePath">{{ fullShareUrl }}</RouterLink>
+          </p>
         </div>
 
         <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
         <p v-if="draftId" class="ok-text">
-          已转成草稿{{ draftTitle ? '：' + draftTitle : '' }}，
-          <RouterLink class="link" to="/authoring">去我的草稿继续编辑</RouterLink>
+          已转成草稿，
+          <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
         </p>
       </div>
 
@@ -340,17 +600,63 @@ onBeforeUnmount(() => {
   border-color: var(--brand);
 }
 
+.saved-box {
+  margin-bottom: 14px;
+}
+
+.saved-empty {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.saved-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.saved-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.saved-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.saved-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
 .error-card {
   border-color: #b3261e;
 }
 
-.section-title.flush {
+.section-title.flush,
+.ok-text.flush {
   margin: 0;
 }
 
 .row.spread {
   justify-content: space-between;
   align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .row.actions {
@@ -360,6 +666,20 @@ onBeforeUnmount(() => {
 
 .steps-summary {
   margin: 10px 0;
+}
+
+.share-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.share-url {
+  margin: 4px 0 0;
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .ok-text {
@@ -385,6 +705,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   font-size: 14px;
+  flex-wrap: wrap;
 }
 
 .step-agent {
@@ -406,8 +727,11 @@ onBeforeUnmount(() => {
 }
 
 .dot.done {
-  background: var(--brand);
-  opacity: 0.5;
+  background: #2f6b40;
+}
+
+.dot.failed {
+  background: #b3261e;
 }
 
 @keyframes pulse {
@@ -469,5 +793,10 @@ onBeforeUnmount(() => {
 .conf-unverified {
   background: #f7e7e5;
   color: #8c3b2e;
+}
+
+.danger-btn {
+  border-color: #c2410c;
+  color: #c2410c;
 }
 </style>

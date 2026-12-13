@@ -88,6 +88,8 @@ def test_create_returns_contract_shape(client: TestClient, user_headers: dict) -
         "route_id",
         "title",
         "summary",
+        "theme_tags",
+        "duration_minutes",
         "audience",
         "state",
         "lock_version",
@@ -95,11 +97,31 @@ def test_create_returns_contract_shape(client: TestClient, user_headers: dict) -
         "updated_at",
     }
     assert body["route_id"] is None
+    assert body["theme_tags"] == ["历史", "自然"]
+    assert body["duration_minutes"] == 240
     assert body["audience"] == []
     assert body["state"] == "EDITING"
     assert body["lock_version"] == 1
     assert body["title"] == "岳麓山到橘子洲半日"
     assert body["updated_at"], "updated_at 必须由数据库回填出来"
+
+    # PATCH 更新主题与时长后，列表与详情均完整回显
+    patched = _patch(
+        client,
+        user_headers,
+        body["id"],
+        if_match=body["lock_version"],
+        theme_tags=["非遗", "美食"],
+        duration_minutes=180,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["theme_tags"] == ["非遗", "美食"]
+    assert patched.json()["duration_minutes"] == 180
+
+    detail = client.get(f"{API}/{body['id']}", headers=user_headers)
+    assert detail.status_code == 200
+    assert detail.json()["theme_tags"] == ["非遗", "美食"]
+    assert detail.json()["duration_minutes"] == 180
 
 
 def test_create_same_key_replays_same_draft(client: TestClient, user_headers: dict) -> None:
@@ -268,14 +290,15 @@ def test_patch_updates_and_bumps_lock_version(client: TestClient, user_headers: 
     assert body["title"] == "改过的标题"
     assert body["summary"] == "改过的简介"
     assert body["lock_version"] == 2
-    # 契约的 RouteDraft 不返回 theme_tags，响应里就不该冒出来。
-    assert "theme_tags" not in body
+    assert body["theme_tags"] == ["历史", "自然"]
+    assert body["duration_minutes"] == 240
 
-    # 只带 title 的 PATCH 不能顺带清空 summary/theme_tags。
+    # 只带 theme_tags 的 PATCH 不能顺带清空 summary。
     again = _patch(client, user_headers, draft["id"], if_match=2, theme_tags=["非遗"])
     assert again.status_code == 200
     refreshed = client.get(f"{API}/{draft['id']}", headers=user_headers).json()
     assert refreshed["summary"] == "改过的简介"
+    assert refreshed["theme_tags"] == ["非遗"]
     assert refreshed["lock_version"] == 3
 
 

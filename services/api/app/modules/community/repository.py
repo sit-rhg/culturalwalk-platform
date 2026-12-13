@@ -7,10 +7,15 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.modules.community.models import Comment, CommentStatus, Favorite
+from app.modules.community.models import (
+    Comment,
+    CommentStatus,
+    CommunityIdempotencyResponse,
+    Favorite,
+)
 
 # ⚠️ 已知的跨模块 import models：routes 模块没有公开的「已发布路线」读服务
 # （RoutesService 只有草稿自己的 CRUD），而社区必须能按已发布态列路线。
@@ -124,6 +129,16 @@ class CommunityRepository:
         self.db.add(favorite)
         return favorite
 
+    def delete_favorite_cas(self, *, user_id: uuid.UUID, route_id: uuid.UUID) -> int:
+        """原子条件删除收藏，避免并发重复取消收藏时触发 SQLAlchemy StaleDataError。"""
+        result = self.db.execute(
+            delete(Favorite).where(
+                Favorite.user_id == user_id,
+                Favorite.route_id == route_id,
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
+
     def delete_favorite(self, favorite: Favorite) -> None:
         self.db.delete(favorite)
 
@@ -136,6 +151,25 @@ class CommunityRepository:
             .group_by(Favorite.route_id)
         )
         return {route_id: int(total) for route_id, total in self.db.execute(stmt)}
+
+    # ---------- 写操作幂等响应 ----------
+
+    def get_idempotency_response(
+        self, *, actor_id: uuid.UUID, scope: str, key: str
+    ) -> CommunityIdempotencyResponse | None:
+        stmt = select(CommunityIdempotencyResponse).where(
+            CommunityIdempotencyResponse.actor_id == actor_id,
+            CommunityIdempotencyResponse.scope == scope,
+            CommunityIdempotencyResponse.key == key,
+        )
+        return self.db.scalars(stmt).first()
+
+    def add_idempotency_response(
+        self, record: CommunityIdempotencyResponse
+    ) -> CommunityIdempotencyResponse:
+        self.db.add(record)
+        self.db.flush()
+        return record
 
     # ---------- 已发布路线（跨模块读 publications + routes 的表，原因见文件头） ----------
 
@@ -259,9 +293,12 @@ class CommunityRepository:
         return self.db.execute(stmt).scalar_one_or_none()
 
     def versions_of(self, route_id: uuid.UUID) -> list[RouteVersion]:
+        """仅返回曾经通过 Publication 正式发布过的版本，不暴露未过审/已拒绝草稿版本。"""
         stmt = (
             select(RouteVersion)
+            .join(Publication, Publication.version_id == RouteVersion.id)
             .where(RouteVersion.route_id == route_id)
+            .distinct()
             .order_by(RouteVersion.created_at.desc(), RouteVersion.version_no.desc())
         )
         return list(self.db.execute(stmt).scalars())

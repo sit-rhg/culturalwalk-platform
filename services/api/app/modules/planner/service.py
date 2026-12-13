@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from app.modules.planner.draft import (
     routes_idempotency_key,
 )
 from app.modules.planner.models import (
+    VISIBILITY_LINK_SHARED,
     AgentStep,
     Itinerary,
     ItineraryDay,
@@ -42,7 +44,12 @@ from app.modules.planner.models import (
     PlanRun,
     PlanState,
 )
-from app.modules.planner.orchestrator import AGENT_FAILED_CODE, Orchestrator, RunResult
+from app.modules.planner.orchestrator import (
+    AGENT_FAILED_CODE,
+    Orchestrator,
+    RunResult,
+    StepRecord,
+)
 from app.modules.planner.orchestrator import context_from_itinerary as _context_from_itinerary
 from app.modules.planner.place_facts import (
     PlaceFactsSource,
@@ -68,8 +75,10 @@ from app.modules.planner.schemas import (
     PlanIn,
     PlanItemOut,
     PlanOut,
+    PlanShareOut,
     PlansPageOut,
     PlanStepOut,
+    SharedPlanDetailOut,
 )
 
 logger = logging.getLogger(__name__)
@@ -275,6 +284,7 @@ def _as_brief(place: PlaceView) -> PlaceBriefOut:
         district=place.district,
         lat=place.lat,
         lon=place.lon,
+        crs=getattr(place, "crs", "OGC:CRS84") or "OGC:CRS84",
         summary=place.summary,
         culture_tags=list(place.culture_tags),
         status=place.status,
@@ -351,10 +361,16 @@ class PlannerService:
         """
         request_hash = canonical_input_hash(payload)
 
-        existing = self.repo.get_by_idempotency_key(
+        existing = self.repo.get_by_idempotency_key_any(
             user_id=user_id, idempotency_key=idempotency_key
         )
         if existing is not None:
+            if existing.deleted_at is not None:
+                raise Conflict(
+                    "这个 Idempotency-Key 对应的行程已删除，请换一个新的 key",
+                    code="IDEMPOTENCY_KEY_REUSED",
+                    details=[{"field": "Idempotency-Key", "reason": "该 key 对应的历史行程已删除"}],
+                )
             return self._replay(existing, request_hash)
 
         itinerary = Itinerary(
@@ -369,16 +385,21 @@ class PlannerService:
             idempotency_key=idempotency_key,
             input_hash=request_hash,
         )
-        self.repo.add(itinerary)
         try:
-            self.db.flush()
+            with self.db.begin_nested():
+                self.repo.add(itinerary)
+                self.db.flush()
         except IntegrityError:
-            self.db.rollback()
-            winner = self.repo.get_by_idempotency_key(
+            winner = self.repo.get_by_idempotency_key_any(
                 user_id=user_id, idempotency_key=idempotency_key
             )
             if winner is None:  # 撞的是别的唯一约束，不是幂等键
                 raise
+            if winner.deleted_at is not None:
+                raise Conflict(
+                    "这个 Idempotency-Key 对应的行程已删除，请换一个新的 key",
+                    code="IDEMPOTENCY_KEY_REUSED",
+                ) from None
             return self._replay(winner, request_hash)
 
         run = self.start_run(itinerary, input_hash=request_hash)
@@ -570,11 +591,33 @@ class PlannerService:
         # 没注入检索源就用地点库兜底：PL-03 当时的空实现会让日程为空，
         # 而「排不出一条行程」对用户来说等于功能没做。
         source = place_source or catalog_candidate_source(self.db)
+        persisted_count = 0
+
+        def _on_step(step: StepRecord) -> None:
+            nonlocal persisted_count
+            self.db.add(
+                AgentStep(
+                    run_id=run.id,
+                    step_index=persisted_count,
+                    agent=step.agent,
+                    status=step.status,
+                    output_digest=step.output_digest,
+                    duration_ms=step.duration_ms,
+                )
+            )
+            persisted_count += 1
+            self.db.flush()
+            if on_step is not None:
+                on_step()
+
         result = Orchestrator(
             place_source=source,
-            on_step=(lambda _record: on_step()) if on_step is not None else None,
+            on_step=_on_step,
         ).run(_context_from_itinerary(itinerary))
-        for index, step in enumerate(result.steps):
+        # Orchestrator 在某一步抛异常时不会触发 on_step，这里只补写未落库的失败尾步，
+        # 避免重复插入撞上 uq_agent_steps_run_step（0020）。
+        for index in range(persisted_count, len(result.steps)):
+            step = result.steps[index]
             self.db.add(
                 AgentStep(
                     run_id=run.id,
@@ -585,6 +628,8 @@ class PlannerService:
                     duration_ms=step.duration_ms,
                 )
             )
+        if len(result.steps) > persisted_count:
+            self.db.flush()
         if result.ok and not result.context.schedule:
             # 四个岗位都说「成功」，但日程是空的（候选点位不足/全被筛掉）。
             # 这种情况不能让 run 进 READY：前端会拿到一份空行程当成生成结果。
@@ -685,6 +730,46 @@ class PlannerService:
             unknown_count=total.unknown_count,
         )
 
+    def _build_days_and_cost(
+        self,
+        itinerary: Itinerary,
+        *,
+        places: PlaceFactsSource | None = None,
+    ) -> tuple[list[PlanDayOut], CostSummaryOut]:
+        lookup = places or catalog_place_source(self.db)
+        days = self.repo.days_for_itinerary(itinerary.id)
+
+        days_plan: list[PlanDayOut] = []
+        for day in days:
+            items = []
+            for item in day.items:
+                brief = _maybe_brief(lookup(item.place_id)) if item.place_id else None
+                items.append(
+                    PlanItemOut(
+                        order=item.order,
+                        place=brief,
+                        place_missing=brief is None,
+                        stay_minutes=item.stay_minutes,
+                        transport=item.transport,
+                        price_min=item.price_min,
+                        price_max=item.price_max,
+                        confidence=item.confidence or UNVERIFIED,
+                        reason=item.note or REASON_UNKNOWN,
+                    )
+                )
+            days_plan.append(PlanDayOut(day_index=day.day_index, items=items))
+
+        # 单价是每人票价：这里必须按全队人数乘，否则详情显示人均、闸门按总额，
+        # 两处口径对不上（3 人票 100 元时详情写 100、预算却扣 300）。
+        total = summarize((item for day in days for item in day.items), people=itinerary.people)
+        cost = CostSummaryOut(
+            min_total=total.min_total,
+            max_total=total.max_total,
+            currency=total.currency,
+            unknown_count=total.unknown_count,
+        )
+        return days_plan, cost
+
     def detail(
         self,
         *,
@@ -698,40 +783,89 @@ class PlannerService:
         拼装（还要读 catalog 拿点位摘要）属于业务。
         """
         itinerary, run, steps = self.get_detail(user_id=user_id, plan_id=plan_id)
-        lookup = places or catalog_place_source(self.db)
-        days = self.repo.days_for_itinerary(itinerary.id)
-
-        days_plan: list[PlanDayOut] = []
-        for day in days:
-            items = [
-                PlanItemOut(
-                    order=item.order,
-                    place=_maybe_brief(lookup(item.place_id)) if item.place_id else None,
-                    stay_minutes=item.stay_minutes,
-                    transport=item.transport,
-                    price_min=item.price_min,
-                    price_max=item.price_max,
-                    confidence=item.confidence or UNVERIFIED,
-                    reason=item.note or REASON_UNKNOWN,
-                )
-                for item in day.items
-            ]
-            days_plan.append(PlanDayOut(day_index=day.day_index, items=items))
-
+        days_plan, cost = self._build_days_and_cost(itinerary, places=places)
         base = PlanOut.from_itinerary(itinerary, run_id=run.id if run is not None else None)
-        # 单价是每人票价：这里必须按全队人数乘，否则详情显示人均、闸门按总额，
-        # 两处口径对不上（3 人票 100 元时详情写 100、预算却扣 300）。
-        total = summarize((item for day in days for item in day.items), people=itinerary.people)
         return PlanDetailOut(
             **base.model_dump(),
             steps=[PlanStepOut.model_validate(step) for step in steps],
-            cost=CostSummaryOut(
-                min_total=total.min_total,
-                max_total=total.max_total,
-                currency=total.currency,
-                unknown_count=total.unknown_count,
-            ),
+            cost=cost,
             days_plan=days_plan,
+        )
+
+    # ----- 行程公开分享（REQ-09） -------------------------------------------
+
+    def share_plan(
+        self,
+        *,
+        user_id: uuid.UUID,
+        plan_id: uuid.UUID,
+        actor: CurrentUser,
+        idempotency_key: str,
+        request_id: str | None = None,
+    ) -> PlanShareOut:
+        """幂等签发行程公开分享链接：仅本人且 READY 行程允许分享。"""
+        _ = idempotency_key  # 由 router 做长度校验；业务上对同一份行程天然幂等返回同一令牌
+        itinerary = self.repo.get_itinerary(plan_id)
+        if itinerary is None:
+            raise NotFound("行程不存在")
+        if itinerary.user_id != user_id:
+            raise Forbidden("这不是你的行程")
+        if itinerary.state != PlanState.READY:
+            raise Conflict(
+                "这份行程还没生成完，暂时不能分享",
+                code="PLAN_NOT_READY",
+                details=[{"field": "state", "reason": itinerary.state.value}],
+            )
+        if itinerary.share_token and itinerary.visibility == VISIBILITY_LINK_SHARED:
+            return PlanShareOut(
+                share_token=itinerary.share_token,
+                share_path=f"/plans/shared/{itinerary.share_token}",
+            )
+        token = secrets.token_urlsafe(24)
+        updated = self.repo.set_share_token_cas(itinerary_id=itinerary.id, share_token=token)
+        if updated == 0:
+            self.db.refresh(itinerary)
+            if itinerary.share_token and itinerary.visibility == VISIBILITY_LINK_SHARED:
+                return PlanShareOut(
+                    share_token=itinerary.share_token,
+                    share_path=f"/plans/shared/{itinerary.share_token}",
+                )
+            raise Conflict("这份行程状态已变化，请刷新后重试", code="PLAN_NOT_READY")
+        self.db.refresh(itinerary)
+        audit.write(
+            self.db,
+            action="plan.share",
+            object_type="itinerary",
+            object_id=str(itinerary.id),
+            actor_id=actor.id,
+            actor_username=actor.username,
+            after_hash=audit.AuditService.digest({"visibility": VISIBILITY_LINK_SHARED}),
+            request_id=request_id,
+        )
+        return PlanShareOut(share_token=token, share_path=f"/plans/shared/{token}")
+
+    def get_shared_plan(
+        self,
+        *,
+        share_token: str,
+        places: PlaceFactsSource | None = None,
+    ) -> SharedPlanDetailOut:
+        """通过公开分享令牌只读获取脱敏行程详情；无效/未分享/已删除一律 404。"""
+        token = share_token.strip()
+        if not 16 <= len(token) <= 64:
+            raise NotFound("分享链接无效或已失效")
+        itinerary = self.repo.get_by_share_token(token)
+        if itinerary is None:
+            raise NotFound("分享链接无效或已失效")
+        days_plan, cost = self._build_days_and_cost(itinerary, places=places)
+        return SharedPlanDetailOut(
+            city=itinerary.city,
+            days=itinerary.days,
+            people=itinerary.people,
+            budget_total=itinerary.budget_total,
+            cost=cost,
+            days_plan=days_plan,
+            created_at=itinerary.created_at,
         )
 
     # ----- 转路线草稿（PL-07） -----------------------------------------------

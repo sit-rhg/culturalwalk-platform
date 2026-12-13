@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.0.0
+  version: 1.0.2
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -143,6 +143,24 @@ paths:
               schema: { $ref: "#/components/schemas/User" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [users]
+      summary: 更新当前用户资料（个人简介）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserUpdateInput" }
+      responses:
+        "200":
+          description: 更新后的用户资料
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /users/{user_id}/profile:
     get:
@@ -272,6 +290,36 @@ paths:
               schema: { $ref: "#/components/schemas/PlaceFact" }
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /places/{place_id}/contributions:
+    post:
+      tags: [places]
+      summary: 普通用户补充待核实事实与来源
+      description: |
+        任意登录用户可为已核验（verified）地点补充文化说明与来源出处。
+        服务端强制写入 confidence=unverified，待审核员核实后升级。
+      parameters:
+        - $ref: "#/components/parameters/PlaceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaceContributionInput" }
+      responses:
+        "201":
+          description: 已创建（待核实）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlaceFact" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /route-drafts:
     get:
@@ -613,6 +661,34 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /publications:
+    get:
+      tags: [review]
+      summary: 发布记录列表（管理端）
+      parameters:
+        - name: state
+          in: query
+          schema: { type: string, enum: [PUBLISHED, UNPUBLISHED, ARCHIVED] }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 发布记录分页
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PublicationSummary" }
+                  next_cursor: { type: [string, "null"] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /publications/{publication_id}/unpublish:
     post:
       tags: [review]
@@ -657,6 +733,10 @@ paths:
           in: query
           description: 适合人群，命中路线 audience 里包含该值即可
           schema: { $ref: "#/components/schemas/Audience" }
+        - name: city
+          in: query
+          description: 城市筛选（当前仅收录长沙）
+          schema: { type: string }
         - name: duration
           in: query
           description: 例如 0-120 / 120-240
@@ -670,6 +750,13 @@ paths:
           schema:
             type: string
             enum: [official, user]
+        - name: sort
+          in: query
+          description: 排序方式（默认 hot 按收藏数倒序；latest/oldest 按发布时间）
+          schema:
+            type: string
+            enum: [hot, latest, oldest]
+            default: hot
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"
         - name: If-None-Match
@@ -789,6 +876,12 @@ paths:
               schema: { $ref: "#/components/schemas/Comment" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /comments/{comment_id}/pin:
     post:
@@ -806,8 +899,16 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Comment" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /routes/{route_id}/favorite:
     post:
@@ -818,6 +919,14 @@ paths:
         - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "204": { description: 已收藏（幂等） }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
     delete:
       tags: [community]
       summary: 取消收藏
@@ -867,6 +976,25 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /plans/shared/{share_token}:
+    get:
+      tags: [plans]
+      summary: 通过公开分享链接只读查看行程
+      security: []
+      parameters:
+        - name: share_token
+          in: path
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 64 }
+      responses:
+        "200":
+          description: 脱敏后的只读行程详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SharedPlanDetail" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /plans/{plan_id}:
     get:
       tags: [plans]
@@ -911,6 +1039,30 @@ paths:
                   draft_id: { type: string, format: uuid }
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /plans/{plan_id}/share:
+    post:
+      tags: [plans]
+      summary: 生成或获取行程公开分享链接
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 分享凭证与相对访问路径
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanShare" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /media/intent:
     post:
@@ -1184,6 +1336,12 @@ components:
         bio: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
 
+    UserUpdateInput:
+      type: object
+      additionalProperties: false
+      properties:
+        bio: { type: [string, "null"], maxLength: 200 }
+
     UserProfile:
       type: object
       required: [user, published_routes]
@@ -1271,9 +1429,32 @@ components:
         source:
           $ref: "#/components/schemas/Source"
 
+    ContributionSourceInput:
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 255 }
+        url: { type: [string, "null"], maxLength: 2048 }
+        publisher: { type: [string, "null"], maxLength: 128 }
+        license: { type: [string, "null"], maxLength: 64 }
+
+    PlaceContributionInput:
+      type: object
+      required: [claim, source]
+      additionalProperties: false
+      properties:
+        claim: { type: string, minLength: 1, maxLength: 2000 }
+        source: { $ref: "#/components/schemas/ContributionSourceInput" }
+
     Source:
       type: object
       properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: 来源唯一编号（路由节点 source_ids 关联此字段）
         title: { type: string }
         url: { type: [string, "null"] }
         publisher: { type: [string, "null"] }
@@ -1344,6 +1525,10 @@ components:
         route_id: { type: [string, "null"], format: uuid }
         title: { type: string }
         summary: { type: [string, "null"] }
+        theme_tags:
+          type: array
+          items: { type: string }
+        duration_minutes: { type: [integer, "null"] }
         audience:
           type: array
           items: { $ref: "#/components/schemas/Audience" }
@@ -1442,8 +1627,17 @@ components:
                         position: { type: integer }
                         start_time: { type: [string, "null"] }
                         stay_minutes: { type: integer }
-                        transport: { type: string }
-                        place: { $ref: "#/components/schemas/PlaceDetail" }
+                        transport: { type: [string, "null"] }
+                        place:
+                          anyOf:
+                            - $ref: "#/components/schemas/PlaceDetail"
+                            - type: "null"
+                          description: 点位被下线/删除时为 null，同时 place_missing 为 true。
+                        place_missing: { type: boolean, default: false }
+                        note: { type: [string, "null"] }
+                        source_ids:
+                          type: array
+                          items: { type: string, format: uuid }
                         price_min: { type: [integer, "null"] }
                         price_max: { type: [integer, "null"] }
                         confidence: { type: string, enum: [verified, likely, unverified] }
@@ -1463,7 +1657,7 @@ components:
       required: [id, state]
       properties:
         id: { type: string, format: uuid }
-        route_id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid }
         version_id: { type: string, format: uuid }
         content_hash: { type: string }
         state:
@@ -1490,6 +1684,10 @@ components:
               type: object
               additionalProperties: { type: string }
               description: place_id 到地名的映射；快照节点只存 id，审核页靠它显示"换了哪个地点"
+            current_publication_id:
+              type: [string, "null"]
+              format: uuid
+              description: 该投稿所属路线当前处于 PUBLISHED 状态的发布记录编号
 
     ReviewTask:
       type: object
@@ -1506,19 +1704,34 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        route_id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid }
         version_id: { type: string, format: uuid }
         content_hash: { type: string }
         state: { type: string, enum: [PUBLISHED, UNPUBLISHED, ARCHIVED] }
         published_at: { type: [string, "null"], format: date-time }
         unpublished_reason: { type: [string, "null"] }
 
+    PublicationSummary:
+      allOf:
+        - $ref: "#/components/schemas/Publication"
+        - type: object
+          required: [title, channel]
+          properties:
+            title: { type: string }
+            channel: { type: string, enum: [official, user] }
+            author:
+              type: [object, "null"]
+              required: [id, username]
+              properties:
+                id: { type: string, format: uuid }
+                username: { type: string }
+
     Comment:
       type: object
       required: [id, body]
       properties:
         id: { type: string, format: uuid }
-        route_id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid }
         body: { type: string }
         pinned: { type: boolean }
         author:
@@ -1606,11 +1819,53 @@ components:
                           description: 点位资料查不到、或地点被删/下线时为 null，此时 place_missing 为 true。
                         place_missing: { type: boolean, default: false }
                         stay_minutes: { type: integer }
-                        transport: { type: string }
+                        transport: { type: [string, "null"] }
                         price_min: { type: [integer, "null"] }
                         price_max: { type: [integer, "null"] }
                         confidence: { type: string, enum: [verified, likely, unverified] }
                         reason: { type: string }
+
+    PlanShare:
+      type: object
+      required: [share_token, share_path]
+      properties:
+        share_token: { type: string }
+        share_path: { type: string, example: /plans/shared/AbCdEf1234567890 }
+
+    SharedPlanDetail:
+      type: object
+      required: [city, days, people, budget_total, cost, days_plan, created_at]
+      properties:
+        city: { type: string }
+        days: { type: integer }
+        people: { type: integer }
+        budget_total: { type: integer }
+        cost:
+          $ref: "#/components/schemas/CostSummary"
+        days_plan:
+          type: array
+          items:
+            type: object
+            properties:
+              day_index: { type: integer }
+              items:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    order: { type: integer }
+                    place:
+                      anyOf:
+                        - $ref: "#/components/schemas/Place"
+                        - type: "null"
+                    place_missing: { type: boolean, default: false }
+                    stay_minutes: { type: integer }
+                    transport: { type: [string, "null"] }
+                    price_min: { type: [integer, "null"] }
+                    price_max: { type: [integer, "null"] }
+                    confidence: { type: string, enum: [verified, likely, unverified] }
+                    reason: { type: string }
+        created_at: { type: string, format: date-time }
 
     MediaIntent:
       type: object

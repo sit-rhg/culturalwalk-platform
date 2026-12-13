@@ -12,7 +12,13 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from app.modules.routes.models import RouteDraft, RouteIdempotencyRecord, RouteNode, RouteVersion
+from app.modules.routes.models import (
+    DraftState,
+    RouteDraft,
+    RouteIdempotencyRecord,
+    RouteNode,
+    RouteVersion,
+)
 
 
 class RoutesRepository:
@@ -91,6 +97,7 @@ class RoutesRepository:
             update(RouteDraft)
             .where(
                 RouteDraft.id == draft_id,
+                RouteDraft.state == DraftState.EDITING,
                 RouteDraft.lock_version == expected_version,
             )
             .values(**values, lock_version=RouteDraft.lock_version + 1)

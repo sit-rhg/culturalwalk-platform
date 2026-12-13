@@ -115,25 +115,29 @@ class IdentityRepository:
         session.revoked_at = when
         self.db.flush()
 
-    def revoke_if_active(self, session_id: uuid.UUID, when: datetime) -> bool:
+    def revoke_if_active(
+        self,
+        session_id: uuid.UUID,
+        when: datetime,
+        *,
+        user_id: uuid.UUID | None = None,
+    ) -> bool:
         """条件更新式撤销：撤销与"判断还没撤销"在同一条 SQL 里完成。
 
-        轮换 refresh 时若沿用"读出来 → 判 revoked_at 为空 → 写回"，
-        两个并发请求可能都读到空、都写回、各自签发，最后留下两条有效会话。
+        轮换 refresh 或并发登出时若沿用"读出来 → 判 revoked_at 为空 → 写回"，
+        两个并发请求可能都读到空、都写回（导致换出双会话或写双条登出审计）。
         这里把判断下沉到 WHERE revoked_at IS NULL：只有真正改到行的那次返回 True，
-        另一个请求 rowcount=0 直接 401，于是"同一枚 refresh 只能换一次"从
-        "通常成立"变成"一定成立"（PG 的行锁 + 语句级原子性保证）。
-        synchronize_session=False 是故意的：调用方拿到 False 就该结束，不该再用旧对象。
+        另一个请求 rowcount=0，并发安全由数据库行锁与语句级原子性保证。
         """
+        conditions = [LoginSession.id == session_id, LoginSession.revoked_at.is_(None)]
+        if user_id is not None:
+            conditions.append(LoginSession.user_id == user_id)
         stmt = (
             update(LoginSession)
-            .where(LoginSession.id == session_id, LoginSession.revoked_at.is_(None))
+            .where(*conditions)
             .values(revoked_at=when)
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session="evaluate")
         )
-        # Session.execute 的静态类型是 Result，rowcount 只在 CursorResult 上有；
-        # 这条语句就是 DML，运行时拿到的必然是 CursorResult。
-        # 不必再 flush：execute 之前挂起的变更已经被刷出去了，rowcount 就是本条语句的结果。
         result = cast(CursorResult[Any], self.db.execute(stmt))
         return result.rowcount == 1
 
@@ -148,12 +152,12 @@ class IdentityRepository:
         self.db.execute(stmt)
 
     def revoke_all_for_user(self, user_id: uuid.UUID, when: datetime) -> int:
-        """只动未撤销的会话，重复调用是幂等的（已撤销的时间戳不被覆盖）。"""
-        stmt = select(LoginSession).where(
-            LoginSession.user_id == user_id, LoginSession.revoked_at.is_(None)
+        """原子条件批量撤销未撤销的会话，重复调用幂等且返回实际撤销数。"""
+        stmt = (
+            update(LoginSession)
+            .where(LoginSession.user_id == user_id, LoginSession.revoked_at.is_(None))
+            .values(revoked_at=when)
+            .execution_options(synchronize_session="evaluate")
         )
-        sessions = list(self.db.scalars(stmt))
-        for row in sessions:
-            row.revoked_at = when
-        self.db.flush()
-        return len(sessions)
+        result = cast(CursorResult[Any], self.db.execute(stmt))
+        return result.rowcount or 0
