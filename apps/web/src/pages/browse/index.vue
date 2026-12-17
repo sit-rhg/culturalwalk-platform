@@ -4,14 +4,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { errorMessage as readError } from '@/api/adapters'
 import { fetchRoutePage } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
-import Skeleton from '@/shared/ui/Skeleton.vue'
-import EmptyState from '@/shared/ui/EmptyState.vue'
 import RouteCard from '@/modules/route-card/index.vue'
+import EmptyState from '@/shared/ui/EmptyState.vue'
+import Icon from '@/shared/ui/Icon.vue'
+import Skeleton from '@/shared/ui/Skeleton.vue'
+import FeaturedShowcase from './FeaturedShowcase.vue'
 import {
   AUDIENCE_OPTIONS,
+  BUDGET_OPTIONS,
   CHANNEL_OPTIONS,
   DURATION_OPTIONS,
   EMPTY_FILTERS,
+  SORT_OPTIONS,
   buildRouteQuery,
   hasActiveFilter,
   queryWithTheme,
@@ -21,7 +25,7 @@ import {
 import type { BrowseFilters } from './filters'
 
 /** 列表响应在契约里是内联的 200，adapter 已归一成分页模型 */
-const PAGE_SIZE = 6
+const PAGE_SIZE = 9
 const SEARCH_DEBOUNCE_MS = 300
 
 const route = useRoute()
@@ -66,12 +70,17 @@ function commitSearch(): void {
   filters.value.q = searchInput.value.trim()
 }
 
+function applyMarqueeSearch(keyword: string): void {
+  searchInput.value = keyword
+  commitSearch()
+}
+
 watch(filters, () => { load(true) }, { deep: true })
 
 function rememberThemes(routes: Schemas['RouteSummary'][]): void {
   const tags: string[] = []
-  for (const route of routes) {
-    for (const tag of route.theme_tags ?? []) if (tag) tags.push(tag)
+  for (const r of routes) {
+    for (const tag of r.theme_tags ?? []) if (tag) tags.push(tag)
   }
   // 保留历史见过的标签：筛完主题后 chip 不会全部消失
   themePool.value = [...themePool.value, ...tags].slice(-500)
@@ -155,78 +164,108 @@ onBeforeUnmount(stopSearchTimer)
 </script>
 
 <template>
-  <div>
-    <h2>发现</h2>
-    <p class="muted">按主题、时长与来源，找一条长沙的文化路线</p>
+  <div class="browse-page">
+    <FeaturedShowcase
+      :fallback="items"
+      :themes="themes"
+      :active-theme="filters.theme"
+      @theme="toggleTheme"
+      @search="applyMarqueeSearch"
+    />
 
-    <section class="card filter-bar">
-      <div class="field">
-        <label class="label" for="browse-q">搜索</label>
-        <input
-          id="browse-q"
-          v-model="searchInput"
-          class="input"
-          type="search"
-          placeholder="路线名、摘要或主题，回车立即搜索"
-          @keydown.enter.prevent="commitSearch"
-        />
-      </div>
-
-      <div class="field">
-        <span class="label">主题</span>
-        <div v-if="themes.length" class="chips">
-          <button
-            v-for="tag in themes"
-            :key="tag"
-            type="button"
-            class="chip"
-            :class="{ active: filters.theme === tag }"
-            @click="toggleTheme(tag)"
-          >
-            {{ tag }}
-          </button>
+    <section class="filter-bar">
+      <div class="filter-top">
+        <div class="title-cluster">
+          <h1>发现</h1>
+          <span v-if="!loading" class="badge count-badge num">共 {{ items.length }} 条</span>
         </div>
-        <p v-else class="muted">还没有可用的主题标签</p>
-      </div>
 
-      <div class="row selects">
-        <label class="field">
-          <span class="label">时长</span>
-          <select v-model="filters.duration" class="select">
-            <option v-for="option in DURATION_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-        <label class="field">
-          <span class="label">来源</span>
-          <select v-model="filters.channel" class="select">
-            <option v-for="option in CHANNEL_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-        <label class="field">
-          <span class="label">适合人群</span>
-          <select v-model="filters.audience" class="select">
-            <option v-for="option in AUDIENCE_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-      </div>
+        <div class="search-wrap">
+          <Icon name="search" :size="15" class="search-ico" />
+          <label class="sr-only" for="browse-q">搜索</label>
+          <input
+            id="browse-q"
+            v-model="searchInput"
+            class="input search-input"
+            type="search"
+            placeholder="路线名、摘要或主题，回车立即搜索"
+            @keydown.enter.prevent="commitSearch"
+          />
+        </div>
 
-      <div class="row bar-foot">
-        <button type="button" class="btn ghost small" :disabled="!active" @click="clearFilters">
+        <button type="button" class="btn ghost small clear-btn" :disabled="!active" @click="clearFilters">
           清空筛选
         </button>
-        <span v-if="!loading" class="muted">共 {{ items.length }} 条</span>
+      </div>
+
+      <div class="filter-bottom">
+        <div class="theme-rail no-scrollbar" aria-label="按主题筛选">
+          <template v-if="themes.length">
+            <button
+              v-for="tag in themes"
+              :key="tag"
+              type="button"
+              class="chip"
+              :class="{ active: filters.theme === tag }"
+              @click="toggleTheme(tag)"
+            >
+              {{ tag }}
+            </button>
+          </template>
+          <span v-else class="muted">还没有可用的主题标签</span>
+        </div>
+
+        <div class="selects">
+          <label class="select-cell">
+            <span class="sr-only">时长</span>
+            <select v-model="filters.duration" class="select compact-select" aria-label="时长">
+              <option v-for="option in DURATION_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <label class="select-cell">
+            <span class="sr-only">来源</span>
+            <select v-model="filters.channel" class="select compact-select" aria-label="来源">
+              <option v-for="option in CHANNEL_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <label class="select-cell">
+            <span class="sr-only">适合人群</span>
+            <select v-model="filters.audience" class="select compact-select" aria-label="适合人群">
+              <option v-for="option in AUDIENCE_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <label class="select-cell">
+            <span class="sr-only">预算</span>
+            <select v-model="filters.budget" class="select compact-select" aria-label="预算">
+              <option v-for="option in BUDGET_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <label class="select-cell">
+            <span class="sr-only">排序</span>
+            <select v-model="filters.sort" class="select compact-select" aria-label="排序">
+              <option v-for="option in SORT_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+        </div>
       </div>
     </section>
 
-    <div v-if="loading" class="stack" aria-busy="true" data-testid="browse-loading">
-      <div v-for="index in PAGE_SIZE" :key="index" class="card">
-        <Skeleton :lines="3" />
+    <div v-if="loading" class="route-grid" aria-busy="true" data-testid="browse-loading">
+      <div v-for="index in PAGE_SIZE" :key="index" class="card skel-card">
+        <div class="skeleton skel-cover"></div>
+        <div class="skel-body">
+          <Skeleton :lines="3" />
+        </div>
       </div>
     </div>
 
@@ -244,7 +283,9 @@ onBeforeUnmount(stopSearchTimer)
     </EmptyState>
 
     <template v-else>
-      <RouteCard v-for="route in items" :key="route.id" :route="route" />
+      <div class="route-grid">
+        <RouteCard v-for="item in items" :key="item.id" :route="item" />
+      </div>
       <div class="more">
         <div v-if="loadMoreError" class="more-error">
           <p class="error-text">{{ loadMoreError }}</p>
@@ -268,16 +309,166 @@ onBeforeUnmount(stopSearchTimer)
 </template>
 
 <style scoped>
-.selects {
-  align-items: flex-end;
+.browse-page {
+  min-width: 0;
+}
+
+.filter-bar {
+  position: sticky;
+  top: 64px;
+  z-index: 25;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: saturate(160%) blur(12px);
+  -webkit-backdrop-filter: saturate(160%) blur(12px);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 11px 14px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+@media (max-width: 899px) {
+  .filter-bar {
+    position: sticky;
+    top: 8px;
+    background: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+.filter-top {
+  display: flex;
+  align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
 
-.selects .field {
-  flex: 1 1 110px;
+.title-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.title-cluster h1 {
+  font-size: 19px;
+}
+
+.count-badge {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.search-wrap {
+  position: relative;
+  flex: 1 1 220px;
   min-width: 0;
+}
+
+.search-ico {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.search-input {
+  padding-left: 34px;
+  height: 34px;
+  font-size: 13.5px;
+}
+
+.clear-btn {
+  flex-shrink: 0;
+}
+
+.filter-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.theme-rail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  flex: 1 1 280px;
+  min-width: 0;
+  padding-bottom: 1px;
+}
+
+.selects {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.select-cell {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.compact-select {
+  height: 30px;
+  padding: 0 24px 0 9px;
+  font-size: 12.5px;
+  border-radius: 8px;
+  width: auto;
+  min-width: 86px;
+}
+
+.route-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1100px) {
+  .route-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .route-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .selects {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .compact-select {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+.skel-card {
+  padding: 0;
+  overflow: hidden;
   margin-bottom: 0;
+}
+
+.skel-cover {
+  height: 136px;
+  border-radius: 0;
+}
+
+.skel-body {
+  padding: 12px 14px;
 }
 
 .more-error {
@@ -287,14 +478,21 @@ onBeforeUnmount(stopSearchTimer)
   gap: 8px;
 }
 
-.bar-foot {
-  margin-top: 12px;
-  justify-content: space-between;
-}
-
 .more {
   display: flex;
   justify-content: center;
-  padding: 8px 0 4px;
+  padding: 18px 0 6px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 </style>

@@ -200,15 +200,15 @@ async function pin(id: string): Promise<void> {
 <style scoped>
 .comment-list {
   list-style: none;
-  margin: 0 0 12px;
+  margin: 0 0 14px;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .comment {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
   padding-bottom: 10px;
 }
 
@@ -222,7 +222,8 @@ async function pin(id: string): Promise<void> {
 }
 
 .author {
-  font-size: 14px;
+  font-size: 13.5px;
+  color: var(--ink);
 }
 
 .time {
@@ -238,6 +239,7 @@ async function pin(id: string): Promise<void> {
   margin: 6px 0;
   line-height: 1.6;
   white-space: pre-wrap;
+  color: var(--ink-2);
 }
 
 .no-comment {
@@ -245,7 +247,7 @@ async function pin(id: string): Promise<void> {
 }
 
 .form {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--line-soft);
   padding-top: 12px;
 }
 
@@ -254,7 +256,8 @@ async function pin(id: string): Promise<void> {
 }
 
 .ok-text {
-  color: #2f7d4f;
+  color: var(--ok);
+  font-size: 13px;
 }
 
 .link {

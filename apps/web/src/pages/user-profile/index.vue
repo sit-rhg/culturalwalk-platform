@@ -73,7 +73,13 @@ watch(userId, load)
 
 <template>
   <div class="user-profile">
-    <h2 class="page-title">作者主页</h2>
+    <div class="studio-head">
+      <div class="studio-head-main">
+        <h2 class="page-title">作者主页</h2>
+        <p class="muted">公开展示的作者简介与已发布路线</p>
+      </div>
+      <RouterLink class="btn ghost small" to="/">返回发现页</RouterLink>
+    </div>
 
     <Skeleton v-if="loading" :lines="5" />
 
@@ -84,44 +90,46 @@ watch(userId, load)
     </div>
 
     <template v-else-if="profile">
-      <div class="card">
-        <div class="row">
-          <div class="avatar" aria-hidden="true">{{ avatarInitial(profile.user?.username) }}</div>
-          <div class="who">
-            <div class="row who-head">
-              <strong class="name">{{ profile.user?.username ?? '未知用户' }}</strong>
-              <span class="badge">{{ roleLabel(profile.user?.role) }}</span>
+      <div class="profile-grid">
+        <div class="card profile-card">
+          <div class="row">
+            <div class="avatar" aria-hidden="true">{{ avatarInitial(profile.user?.username) }}</div>
+            <div class="who">
+              <div class="row who-head">
+                <strong class="name">{{ profile.user?.username ?? '未知用户' }}</strong>
+                <span class="badge role-pill">{{ roleLabel(profile.user?.role) }}</span>
+              </div>
+              <p class="muted" :class="{ 'bio-empty': !profile.user?.bio }">
+                {{ bioText(profile.user?.bio) }}
+              </p>
             </div>
-            <p class="muted" :class="{ 'bio-empty': !profile.user?.bio }">
-              {{ bioText(profile.user?.bio) }}
-            </p>
           </div>
+          <p v-if="profile.user?.created_at" class="muted joined num">
+            加入于 {{ shortDate(profile.user.created_at) }}
+          </p>
         </div>
-        <p v-if="profile.user?.created_at" class="muted joined">
-          加入于 {{ shortDate(profile.user.created_at) }}
-        </p>
-      </div>
 
-      <div class="card stats">
-        <div class="stat">
-          <strong>{{ stats.published }}</strong>
-          <span class="muted">已发布路线</span>
-        </div>
-        <div class="stat">
-          <strong>{{ stats.comments }}</strong>
-          <span class="muted">收到的评论</span>
+        <div class="card stats num">
+          <div class="stat">
+            <strong>{{ stats.published }}</strong>
+            <span class="muted">已发布路线</span>
+          </div>
+          <div class="stat">
+            <strong>{{ stats.comments }}</strong>
+            <span class="muted">收到的评论</span>
+          </div>
         </div>
       </div>
 
       <h3 class="section-title">已发布路线</h3>
       <EmptyState v-if="!routeCards.length" :title="EMPTY_ROUTES" hint="这位作者还没有公开路线" />
-      <ul v-else class="list">
+      <ul v-else class="list route-list-grid">
         <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
           <RouterLink class="route-link" :to="`/routes/${card.route.id}`">
             <strong>{{ card.route.title }}</strong>
             <p v-if="card.route.summary" class="summary">{{ card.route.summary }}</p>
-            <p class="muted">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
-            <p class="muted">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
+            <p class="muted num">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
+            <p class="muted num">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
           </RouterLink>
         </li>
       </ul>
@@ -131,8 +139,25 @@ watch(userId, load)
 
 <style scoped>
 .page-title {
-  font-size: 18px;
-  margin: 0 0 12px;
+  margin: 0;
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+@media (max-width: 760px) {
+  .profile-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.profile-card,
+.stats {
+  margin-bottom: 0;
 }
 
 .avatar {
@@ -140,7 +165,7 @@ watch(userId, load)
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  background: var(--brand);
+  background: linear-gradient(135deg, var(--brand), var(--night));
   color: #fff;
   font-size: 20px;
   font-weight: 600;
@@ -158,6 +183,11 @@ watch(userId, load)
 
 .who-head {
   flex-wrap: wrap;
+}
+
+.role-pill {
+  background: var(--brand-soft);
+  color: var(--brand);
 }
 
 .name {
@@ -180,6 +210,7 @@ watch(userId, load)
 .stats {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  align-items: center;
   text-align: center;
 }
 
@@ -190,7 +221,7 @@ watch(userId, load)
 }
 
 .stat strong {
-  font-size: 20px;
+  font-size: 22px;
   color: var(--brand);
 }
 
@@ -198,6 +229,28 @@ watch(userId, load)
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.route-list-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 760px) {
+  .route-list-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.route-card {
+  margin-bottom: 0;
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.route-card:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+  transform: translateY(-2px);
 }
 
 .route-link {
@@ -210,6 +263,6 @@ watch(userId, load)
 
 .summary {
   font-size: 13px;
-  color: var(--ink);
+  color: var(--ink-2);
 }
 </style>

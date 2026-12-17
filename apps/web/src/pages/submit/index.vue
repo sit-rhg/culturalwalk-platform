@@ -157,9 +157,12 @@ onMounted(() => {
 
 <template>
   <div>
-    <div class="page-head">
-      <h2>我的路线</h2>
-      <p class="muted">草稿状态与提交审核</p>
+    <div class="studio-head">
+      <div class="studio-head-main">
+        <h2>我的路线</h2>
+        <p class="muted">草稿状态与提交审核</p>
+      </div>
+      <RouterLink v-if="isLoggedIn" class="btn ghost small" to="/authoring">去创作新草稿</RouterLink>
     </div>
 
     <div v-if="!isLoggedIn" class="card">
@@ -182,7 +185,7 @@ onMounted(() => {
         <p class="reason-text">{{ reviewReason }}</p>
       </div>
 
-      <div v-if="loading" class="stack">
+      <div v-if="loading" class="draft-grid">
         <div class="card"><Skeleton :lines="3" /></div>
         <div class="card"><Skeleton :lines="3" /></div>
       </div>
@@ -198,63 +201,65 @@ onMounted(() => {
         hint="去「创作」新建一条路线，攒够 2 个节点再回来提交。"
       />
 
-      <div v-else class="stack">
+      <div v-else>
         <p v-if="listError" class="error-text">{{ listError }}</p>
-        <article v-for="draft in drafts" :key="draft.id" class="card draft-card">
-          <div class="draft-head">
-            <h3 class="draft-title">{{ draft.title }}</h3>
-            <span class="badge" :class="stateTone(stateOf(draft))">
-              {{ draftStateLabel(draft.state) }}
-            </span>
-          </div>
-
-          <p v-if="draft.summary" class="muted draft-summary">{{ draft.summary }}</p>
-          <p class="muted">更新于 {{ shortDate(draft.updated_at) }}</p>
-
-          <div class="row actions">
-            <button
-              v-if="canSubmit(stateOf(draft))"
-              class="btn small"
-              type="button"
-              @click="openConfirm(draft)"
-            >
-              提交审核
-            </button>
-            <button v-else class="btn small" type="button" disabled>
-              {{ submitButtonLabel(stateOf(draft)) }}
-            </button>
-            <button
-              v-if="canWithdraw(stateOf(draft))"
-              class="btn ghost small"
-              type="button"
-              @click="openWithdraw(draft)"
-            >
-              撤回投稿
-            </button>
-            <RouterLink
-              v-if="canSubmit(stateOf(draft))"
-              class="btn ghost small"
-              :to="`/authoring/${draft.id}`"
-            >
-              继续编辑
-            </RouterLink>
-            <button class="btn ghost small" type="button" @click="toggle(draft)">
-              {{ expandedId === draft.id ? '收起' : '展开' }}
-            </button>
-          </div>
-
-          <div v-if="expandedId === draft.id" class="detail">
-            <Skeleton v-if="detailLoading[draft.id]" :lines="2" />
-            <p v-else-if="detailError[draft.id]" class="error-text">
-              {{ detailError[draft.id] }}
-            </p>
-            <div v-else-if="details[draft.id]" class="detail-row">
-              <span>{{ nodeCountLabel(details[draft.id].nodes) }}</span>
-              <span class="muted">费用区间</span>
-              <strong>{{ draftCostLabel(details[draft.id].cost) }}</strong>
+        <div class="draft-grid">
+          <article v-for="draft in drafts" :key="draft.id" class="card draft-card">
+            <div class="draft-head">
+              <h3 class="draft-title">{{ draft.title }}</h3>
+              <span class="badge" :class="stateTone(stateOf(draft))">
+                {{ draftStateLabel(draft.state) }}
+              </span>
             </div>
-          </div>
-        </article>
+
+            <p v-if="draft.summary" class="muted draft-summary">{{ draft.summary }}</p>
+            <p class="muted draft-time num">更新于 {{ shortDate(draft.updated_at) }}</p>
+
+            <div class="row actions">
+              <button
+                v-if="canSubmit(stateOf(draft))"
+                class="btn small"
+                type="button"
+                @click="openConfirm(draft)"
+              >
+                提交审核
+              </button>
+              <button v-else class="btn small" type="button" disabled>
+                {{ submitButtonLabel(stateOf(draft)) }}
+              </button>
+              <button
+                v-if="canWithdraw(stateOf(draft))"
+                class="btn ghost small"
+                type="button"
+                @click="openWithdraw(draft)"
+              >
+                撤回投稿
+              </button>
+              <RouterLink
+                v-if="canSubmit(stateOf(draft))"
+                class="btn ghost small"
+                :to="`/authoring/${draft.id}`"
+              >
+                继续编辑
+              </RouterLink>
+              <button class="btn ghost small" type="button" @click="toggle(draft)">
+                {{ expandedId === draft.id ? '收起' : '展开' }}
+              </button>
+            </div>
+
+            <div v-if="expandedId === draft.id" class="detail">
+              <Skeleton v-if="detailLoading[draft.id]" :lines="2" />
+              <p v-else-if="detailError[draft.id]" class="error-text">
+                {{ detailError[draft.id] }}
+              </p>
+              <div v-else-if="details[draft.id]" class="detail-row num">
+                <span>{{ nodeCountLabel(details[draft.id].nodes) }}</span>
+                <span class="muted">费用区间</span>
+                <strong>{{ draftCostLabel(details[draft.id].cost) }}</strong>
+              </div>
+            </div>
+          </article>
+        </div>
       </div>
     </template>
 
@@ -276,68 +281,74 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.page-head {
-  margin-bottom: 12px;
-}
-
-.page-head h2 {
-  margin: 0 0 4px;
-}
-
 .banner-success {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 12px;
-  padding: 10px 12px;
-  font-size: 14px;
-  color: #1f5d33;
-  background: #e8f4ea;
-  border: 1px solid #bfe0c8;
-  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  color: var(--ok);
+  background: var(--ok-soft);
+  border: 1px solid rgba(5, 150, 105, 0.28);
+  border-radius: 12px;
 }
 
 .badge.state-editing {
-  color: #8a4a12;
-  background: #fbeee0;
+  color: var(--amber);
+  background: var(--amber-soft);
 }
 
 .badge.state-reviewing {
-  color: #2f4f9e;
-  background: #e8eefb;
+  color: var(--brand);
+  background: var(--brand-soft);
 }
 
 .badge.state-approved {
-  color: #256b3f;
-  background: #e5f4ea;
+  color: var(--ok);
+  background: var(--ok-soft);
 }
 
 .badge.state-archived {
   color: var(--muted);
-  background: #f1ece5;
+  background: #f1f5f9;
 }
 
 .badge.state-changes {
-  color: #8a3b12;
-  background: #fdeee0;
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .reason-card {
-  border-color: #f0d6bd;
-  background: #fffaf4;
+  border-color: rgba(217, 119, 6, 0.35);
+  background: var(--amber-soft);
 }
 
 .reason-text {
   margin: 8px 0 0;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.6;
+  color: var(--ink);
+}
+
+.draft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 760px) {
+  .draft-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .draft-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin-bottom: 0;
 }
 
 .draft-head {
@@ -353,14 +364,16 @@ onMounted(() => {
   line-height: 1.45;
 }
 
-.draft-summary {
+.draft-summary,
+.draft-time {
   margin: 0;
   line-height: 1.5;
 }
 
 .actions {
   flex-wrap: wrap;
-  margin-top: 2px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 .detail {
@@ -372,6 +385,6 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 </style>

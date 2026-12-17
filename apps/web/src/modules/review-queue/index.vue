@@ -104,20 +104,22 @@ function onPublish(task: Schemas['ReviewTask']): void {
 }
 
 .task {
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #fff;
+  padding: 11px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .task:hover {
-  border-color: var(--brand);
+  border-color: rgba(37, 99, 235, 0.4);
 }
 
 .task.active {
   border-color: var(--brand);
-  box-shadow: 0 0 0 2px rgba(140, 59, 46, 0.12);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
 }
 
 .task-head {
@@ -130,6 +132,7 @@ function onPublish(task: Schemas['ReviewTask']): void {
 
 .task-title {
   font-weight: 600;
+  color: var(--ink);
 }
 
 .submission {
@@ -137,22 +140,22 @@ function onPublish(task: Schemas['ReviewTask']): void {
 }
 
 .state-open {
-  color: #8a5a00;
-  background: #fdf1d8;
+  color: var(--amber);
+  background: var(--amber-soft);
 }
 
 .state-claimed {
-  color: #1c4c8a;
-  background: #e4eefb;
+  color: var(--brand);
+  background: var(--brand-soft);
 }
 
 .state-completed {
-  color: #14622a;
-  background: #e6f5ea;
+  color: var(--ok);
+  background: var(--ok-soft);
 }
 
 .state-cancelled {
   color: var(--muted);
-  background: #f1ece5;
+  background: #f1f5f9;
 }
 </style>

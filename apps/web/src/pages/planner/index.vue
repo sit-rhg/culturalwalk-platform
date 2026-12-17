@@ -21,12 +21,16 @@ import {
 } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
+import Icon, { type IconName } from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
 import PlannerForm from '@/modules/planner-form/index.vue'
 import {
   CITY_OPTIONS,
+  PLAN_PRESETS,
+  applyPreset,
   defaultForm,
+  type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
 import { createPlanSubmitter, draftIdFromResponse } from './submit'
@@ -40,6 +44,24 @@ const PLAN_STEPS: { agent: NonNullable<PlanStep['agent']>; label: string }[] = [
   { agent: 'planner', label: '排行程' },
   { agent: 'critic', label: '挑问题' },
   { agent: 'verifier', label: '核价格' },
+]
+
+const ENGINE_OVERVIEW: {
+  agent: string
+  stage: string
+  desc: string
+  icon: IconName
+}[] = [
+  { agent: 'researcher', stage: '意图解析 & 文化检索', desc: '按主题、人群与城市检索已核验文化点位与典故', icon: 'search' },
+  { agent: 'planner', stage: '空间路线编排', desc: '平衡开放时段、动线顺路度与出行节奏排出日程', icon: 'route' },
+  { agent: 'critic', stage: '动线与节奏审校', desc: '排查走太远、排太满或重复点位并提出优化建议', icon: 'layers' },
+  { agent: 'verifier', stage: '票价与预算核算', desc: '按同行人数汇总费用区间，未核价点位如实标注', icon: 'wallet' },
+]
+
+const CAPABILITY_CARDS: { title: string; desc: string; icon: IconName }[] = [
+  { title: '可追溯来源', desc: '每站附带文化说法与核验状态，告别凭空编造', icon: 'check' },
+  { title: '预算审校', desc: '全队预算红线实时把关，未核价单独标明不藏坑', icon: 'wallet' },
+  { title: '一键分享与转稿', desc: '生成脱敏公开分享链接，或直接转为创作草稿微调', icon: 'sparkles' },
 ]
 
 const POLL_INTERVAL_MS = 1000
@@ -420,188 +442,369 @@ onBeforeUnmount(() => {
   pageClosed = true
   clearPollTimer()
 })
+
+function choosePreset(preset: PlanPreset): void {
+  form.value = applyPreset(form.value, preset)
+}
 </script>
 
 <template>
-  <div>
-    <h2>规划行程</h2>
-    <p class="muted">填好条件，四位助手排一版行程，可随时回访、分享或转成自己的草稿。</p>
+  <div class="planner-workbench">
+    <aside class="cockpit">
+      <div class="cockpit-head">
+        <h2>规划行程</h2>
+        <p class="muted">填好条件，四位助手排一版行程，可随时回访、分享或转成自己的草稿。</p>
+      </div>
 
-    <div v-if="!isLoggedIn" class="card notice">
-      <p><strong>登录后才能生成行程</strong></p>
-      <p class="muted">规划接口需要登录态，登录后回来即可开始。</p>
-      <RouterLink class="btn small" to="/login">去登录</RouterLink>
-    </div>
+      <div v-if="!isLoggedIn" class="card notice">
+        <p class="notice-title"><strong>登录后才能生成行程</strong></p>
+        <p class="muted notice-desc">规划接口需要登录态，登录后回来即可开始。</p>
+        <RouterLink class="btn small" to="/login">去登录</RouterLink>
+      </div>
 
-    <div v-if="phase === 'form'">
-      <!-- 已保存的行程列表（REQ-03） -->
-      <section v-if="isLoggedIn" class="card saved-box">
-        <div class="row spread">
-          <p class="section-title flush">已保存的行程（{{ savedPlans.length }}）</p>
-          <button
-            class="btn ghost small"
-            type="button"
-            :disabled="loadingSaved"
-            @click="loadSavedPlans"
-          >
-            刷新
-          </button>
+      <template v-if="phase === 'form'">
+        <div class="card presets-card">
+          <div class="preset-head">
+            <span class="label">灵感预设</span>
+            <span class="muted">一键填入条件</span>
+          </div>
+          <div class="preset-grid">
+            <button
+              v-for="preset in PLAN_PRESETS"
+              :key="preset.label"
+              type="button"
+              class="preset-btn"
+              :disabled="submitting"
+              @click="choosePreset(preset)"
+            >
+              <Icon name="sparkles" :size="12" />
+              <span>{{ preset.label }}</span>
+            </button>
+          </div>
         </div>
-        <Skeleton v-if="loadingSaved || loadingPlanDetail" :lines="2" />
-        <p v-else-if="savedError" class="error-text">{{ savedError }}</p>
-        <p v-else-if="!savedPlans.length" class="muted saved-empty">
-          还没有已保存的行程，在下方填写条件开始第一次规划吧。
-        </p>
-        <ul v-else class="saved-list">
-          <li v-for="item in savedPlans" :key="item.id" class="saved-item">
-            <div class="saved-info">
-              <div class="row">
-                <strong>{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
-                <span class="badge">{{ planStateLabel(item.state) }}</span>
-              </div>
-              <p class="muted saved-meta">
-                预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
-              </p>
-            </div>
-            <div class="row">
-              <button
-                class="btn ghost small"
-                type="button"
-                @click="openSavedPlan(item.id)"
-              >
-                查看
-              </button>
-              <button
-                class="btn ghost small danger-btn"
-                type="button"
-                :disabled="deletingPlanId === item.id"
-                @click="removeSavedPlan(item.id)"
-              >
-                {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
-              </button>
-            </div>
-          </li>
-        </ul>
-      </section>
 
-      <div v-if="errorMessage" class="card error-card">
-        <p class="error-text" role="alert">{{ errorMessage }}</p>
-        <div class="row">
-          <button v-if="lastPayload" class="btn small" type="button" @click="retry">重试</button>
-          <RouterLink v-if="errorStatus === 401" class="btn small ghost" to="/login">去登录</RouterLink>
+        <div v-if="errorMessage" class="card error-card">
+          <p class="error-text" role="alert">{{ errorMessage }}</p>
+          <div class="row">
+            <button v-if="lastPayload" class="btn small" type="button" @click="retry">重试</button>
+            <RouterLink v-if="errorStatus === 401" class="btn small ghost" to="/login">去登录</RouterLink>
+          </div>
+        </div>
+
+        <PlannerForm v-model="form" :disabled="submitting" @submit="startPlan" />
+
+        <!-- 已保存的行程列表（REQ-03） -->
+        <section v-if="isLoggedIn" class="card saved-box">
+          <div class="row spread">
+            <p class="section-title flush">已保存的行程（{{ savedPlans.length }}）</p>
+            <button
+              class="btn ghost small"
+              type="button"
+              :disabled="loadingSaved"
+              @click="loadSavedPlans"
+            >
+              刷新
+            </button>
+          </div>
+          <Skeleton v-if="loadingSaved || loadingPlanDetail" :lines="2" />
+          <p v-else-if="savedError" class="error-text">{{ savedError }}</p>
+          <p v-else-if="!savedPlans.length" class="muted saved-empty">
+            还没有已保存的行程，在上方填写条件开始第一次规划吧。
+          </p>
+          <ul v-else class="saved-list">
+            <li v-for="item in savedPlans" :key="item.id" class="saved-item">
+              <div class="saved-info">
+                <div class="row saved-top">
+                  <strong class="num">{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
+                  <span class="badge">{{ planStateLabel(item.state) }}</span>
+                </div>
+                <p class="muted saved-meta num">
+                  预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
+                </p>
+              </div>
+              <div class="row saved-ops">
+                <button
+                  class="btn ghost small"
+                  type="button"
+                  @click="openSavedPlan(item.id)"
+                >
+                  查看
+                </button>
+                <button
+                  class="btn ghost small danger-btn"
+                  type="button"
+                  :disabled="deletingPlanId === item.id"
+                  @click="removeSavedPlan(item.id)"
+                >
+                  {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
+                </button>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </template>
+
+      <div v-else class="card cockpit-status">
+        <p class="section-title flush">{{ phase === 'loading' ? '正在生成专属行程' : '行程已就绪' }}</p>
+        <p class="muted cockpit-status-desc">
+          {{ phase === 'loading' ? '四步多智能体正在右侧舞台实时运行，请稍候。' : '可在右侧浏览每日安排、生成分享链接或转入创作草稿。' }}
+        </p>
+        <button v-if="phase === 'result'" class="btn ghost small" type="button" @click="backToForm">
+          修改条件再规划
+        </button>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <div v-if="phase === 'form'" class="stage-idle">
+        <div class="engine-hero">
+          <div class="engine-head">
+            <span class="engine-pill">
+              <Icon name="sparkles" :size="13" />
+              四步多智能体规划引擎
+            </span>
+            <span class="engine-live num">
+              {{ form.days }} 天 · {{ form.people }} 人 · 预算 ¥{{ form.budgetYuan }}
+            </span>
+          </div>
+          <h3 class="engine-title">输入偏好，实时追踪四位助手如何排出你的长沙漫步</h3>
+          <p class="engine-sub">
+            每完成一步都会写入数据库步骤留痕，拒绝黑盒生成；行程可随时回访、生成公开只读链接或一键转成你的创作草稿。
+          </p>
+
+          <ol class="pipeline">
+            <li v-for="(item, idx) in ENGINE_OVERVIEW" :key="item.agent" class="pipe-node">
+              <div class="pipe-top">
+                <span class="pipe-badge num">0{{ idx + 1 }}</span>
+                <span class="pipe-ico"><Icon :name="item.icon" :size="15" /></span>
+                <span class="pipe-agent mono">{{ item.agent }}</span>
+              </div>
+              <strong class="pipe-stage">{{ item.stage }}</strong>
+              <p class="pipe-desc">{{ item.desc }}</p>
+            </li>
+          </ol>
+        </div>
+
+        <div class="cap-grid">
+          <div v-for="cap in CAPABILITY_CARDS" :key="cap.title" class="card cap-card">
+            <span class="cap-ico"><Icon :name="cap.icon" :size="16" /></span>
+            <strong class="cap-title">{{ cap.title }}</strong>
+            <p class="muted cap-desc">{{ cap.desc }}</p>
+          </div>
         </div>
       </div>
 
-      <PlannerForm v-model="form" :disabled="submitting" @submit="startPlan" />
-    </div>
-
-    <div v-else-if="phase === 'loading'" class="card">
-      <p class="section-title">助手们正在工作（实时进度）</p>
-      <p class="muted">每完成一位助手都会实时写入步骤留痕，请稍候。</p>
-
-      <ol class="steps">
-        <li v-for="step in displaySteps" :key="step.agent" class="step">
-          <span class="dot" :class="step.state" aria-hidden="true"></span>
-          <span class="step-agent mono">{{ step.agent }}</span>
-          <span class="step-label">{{ step.label }}</span>
-          <span class="muted">
-            {{ stepStateLabel(step.state) }}
-            <template v-if="seconds(step.durationMs)"> · {{ seconds(step.durationMs) }}</template>
-          </span>
-        </li>
-      </ol>
-
-      <button class="btn" type="button" disabled>生成中…</button>
-    </div>
-
-    <div v-else-if="phase === 'result' && plan" class="stack">
-      <div class="card">
+      <div v-else-if="phase === 'loading'" class="card loading-stage">
         <div class="row spread">
-          <p class="section-title flush">行程结果</p>
-          <span class="badge">{{ cityText }} · {{ plan.days }} 天 · {{ plan.people }} 人</span>
-        </div>
-        <p>费用区间：<strong>{{ costText }}</strong></p>
-        <p v-if="unknownCount" class="muted">其中 {{ unknownCount }} 个点价格待核实</p>
-
-        <div v-if="plan.steps?.length" class="chips steps-summary">
-          <span v-for="step in plan.steps" :key="step.agent" class="badge">
-            {{ agentLabel(step.agent) }} · {{ step.status === 'done' ? '完成' : step.status }}
-            <template v-if="seconds(step.duration_ms)"> · {{ seconds(step.duration_ms) }}</template>
-          </span>
+          <div>
+            <p class="section-title flush">助手们正在工作（实时进度）</p>
+            <p class="muted stage-hint">每完成一位助手都会实时写入步骤留痕，请稍候。</p>
+          </div>
+          <button class="btn small" type="button" disabled>生成中…</button>
         </div>
 
-        <div class="row actions">
-          <button
-            class="btn"
-            type="button"
-            :disabled="converting || draftId !== ''"
-            @click="convertToDraft"
-          >
-            {{ converting ? '正在转换…' : '转成我的草稿' }}
-          </button>
-          <button
-            class="btn ghost small"
-            type="button"
-            :disabled="sharing"
-            @click="copyShareLink"
-          >
-            {{ sharing ? '生成中…' : '复制分享链接' }}
-          </button>
-          <button class="btn ghost small" type="button" @click="backToForm">返回行程列表 / 再规划</button>
+        <div class="progress-bars" aria-hidden="true">
+          <div
+            v-for="step in displaySteps"
+            :key="'bar-' + step.agent"
+            class="seg-bar"
+            :class="step.state"
+          ></div>
         </div>
 
-        <p v-if="shareError" class="error-text" role="alert">{{ shareError }}</p>
-        <div v-if="sharePath" class="share-box">
-          <p v-if="shareNotice" class="ok-text flush">{{ shareNotice }}</p>
-          <p class="share-url mono">
-            <RouterLink class="link" :to="sharePath">{{ fullShareUrl }}</RouterLink>
+        <ol class="steps">
+          <li v-for="step in displaySteps" :key="step.agent" class="step" :class="step.state">
+            <span class="dot" :class="step.state" aria-hidden="true"></span>
+            <span class="step-agent mono">{{ step.agent }}</span>
+            <span class="step-label">{{ step.label }}</span>
+            <span class="muted step-state num">
+              {{ stepStateLabel(step.state) }}
+              <template v-if="seconds(step.durationMs)"> · {{ seconds(step.durationMs) }}</template>
+            </span>
+          </li>
+        </ol>
+      </div>
+
+      <div v-else-if="phase === 'result' && plan" class="stack result-stage">
+        <div class="card result-head-card">
+          <div class="row spread">
+            <p class="section-title flush">行程结果</p>
+            <span class="badge num">{{ cityText }} · {{ plan.days }} 天 · {{ plan.people }} 人</span>
+          </div>
+
+          <div class="result-cost num">
+            <span>费用区间：</span>
+            <strong>{{ costText }}</strong>
+            <span v-if="unknownCount" class="muted">（其中 {{ unknownCount }} 个点价格待核实）</span>
+          </div>
+
+          <div v-if="plan.steps?.length" class="chips steps-summary num">
+            <span v-for="step in plan.steps" :key="step.agent" class="badge step-chip">
+              <Icon name="check" :size="12" />
+              {{ agentLabel(step.agent) }} · {{ step.status === 'done' ? '完成' : step.status }}
+              <template v-if="seconds(step.duration_ms)"> · {{ seconds(step.duration_ms) }}</template>
+            </span>
+          </div>
+
+          <div class="row actions">
+            <button
+              class="btn small"
+              type="button"
+              :disabled="converting || draftId !== ''"
+              @click="convertToDraft"
+            >
+              {{ converting ? '正在转换…' : '转成我的草稿' }}
+            </button>
+            <button
+              class="btn ghost small"
+              type="button"
+              :disabled="sharing"
+              @click="copyShareLink"
+            >
+              {{ sharing ? '生成中…' : '复制分享链接' }}
+            </button>
+            <button class="btn ghost small" type="button" @click="backToForm">返回行程列表 / 再规划</button>
+          </div>
+
+          <p v-if="shareError" class="error-text" role="alert">{{ shareError }}</p>
+          <div v-if="sharePath" class="share-box">
+            <p v-if="shareNotice" class="ok-text flush">{{ shareNotice }}</p>
+            <p class="share-url mono">
+              <RouterLink class="link" :to="sharePath">{{ fullShareUrl }}</RouterLink>
+            </p>
+          </div>
+
+          <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
+          <p v-if="draftId" class="ok-text">
+            已转成草稿，
+            <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
           </p>
         </div>
 
-        <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
-        <p v-if="draftId" class="ok-text">
-          已转成草稿，
-          <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
-        </p>
+        <EmptyState
+          v-if="!days.length"
+          title="这次没有排出日程"
+          hint="换个天数或放宽主题，再规划一次试试"
+        />
+
+        <section v-for="day in days" :key="day.day_index" class="card day-card">
+          <div class="row spread day-head-bar">
+            <p class="section-title flush">第 {{ day.day_index }} 天</p>
+            <span class="badge num">{{ day.items?.length ?? 0 }} 站</span>
+          </div>
+          <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
+          <ol v-else class="items">
+            <li
+              v-for="(item, index) in day.items"
+              :key="`${day.day_index}-${item.order ?? index}`"
+              class="item"
+            >
+              <div class="row item-head">
+                <span class="order num">{{ item.order ?? index + 1 }}</span>
+                <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                  {{ confidenceLabel(item.confidence) }}
+                </span>
+              </div>
+              <p class="muted meta num">
+                {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                {{ moneyRange(item.price_min, item.price_max) }}
+              </p>
+              <p v-if="item.reason" class="reason">{{ item.reason }}</p>
+            </li>
+          </ol>
+        </section>
       </div>
-
-      <EmptyState
-        v-if="!days.length"
-        title="这次没有排出日程"
-        hint="换个天数或放宽主题，再规划一次试试"
-      />
-
-      <section v-for="day in days" :key="day.day_index" class="card">
-        <p class="section-title flush">第 {{ day.day_index }} 天</p>
-        <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
-        <ol v-else class="items">
-          <li v-for="(item, index) in day.items" :key="`${day.day_index}-${item.order ?? index}`" class="item">
-            <div class="row">
-              <span class="order mono">{{ item.order ?? index + 1 }}</span>
-              <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-              <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                {{ confidenceLabel(item.confidence) }}
-              </span>
-            </div>
-            <p class="muted meta">
-              {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-              {{ moneyRange(item.price_min, item.price_max) }}
-            </p>
-            <p v-if="item.reason" class="reason">{{ item.reason }}</p>
-          </li>
-        </ol>
-      </section>
-    </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
+.planner-workbench {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.cockpit,
+.stage {
+  min-width: 0;
+}
+
+.cockpit-head {
+  margin-bottom: 12px;
+}
+
+.cockpit-head p {
+  margin: 4px 0 0;
+}
+
 .notice {
-  border-color: var(--brand);
+  border-color: rgba(37, 99, 235, 0.35);
+  background: var(--brand-soft);
+}
+
+.notice-title {
+  margin: 0 0 4px;
+}
+
+.notice-desc {
+  margin: 0 0 10px;
+}
+
+.presets-card {
+  padding: 12px 14px;
+}
+
+.preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #f8fafc;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.preset-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-btn:hover:not(:disabled) {
+  background: var(--brand-soft);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--brand);
+}
+
+.cockpit-status-desc {
+  margin: 6px 0 10px;
 }
 
 .saved-box {
-  margin-bottom: 14px;
+  margin-bottom: 0;
 }
 
 .saved-empty {
@@ -622,7 +825,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   padding-top: 8px;
   border-top: 1px dashed var(--line);
@@ -638,62 +841,215 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
+.saved-top {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .saved-meta {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   font-size: 12px;
+}
+
+.saved-ops {
+  gap: 6px;
 }
 
 .error-card {
-  border-color: #b3261e;
+  border-color: rgba(220, 38, 38, 0.45);
+  background: var(--danger-soft);
 }
 
-.section-title.flush,
-.ok-text.flush {
-  margin: 0;
+/* 右侧空闲主舞台：深色 4 步引擎导览 */
+.stage-idle {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
-.row.spread {
+.engine-hero {
+  background: linear-gradient(145deg, var(--night) 0%, var(--night-2) 65%, #1e3a8a 100%);
+  color: #fff;
+  border-radius: 16px;
+  padding: 22px 24px;
+  box-shadow: var(--shadow-md);
+}
+
+.engine-head {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: baseline;
   flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.32);
+  border: 1px solid rgba(147, 197, 253, 0.45);
+  color: #dbeafe;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.engine-live {
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.82);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.engine-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.35;
+}
+
+.engine-sub {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  color: rgba(226, 232, 240, 0.8);
+  line-height: 1.55;
+}
+
+.pipeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pipe-node {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pipe-top {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-.row.actions {
-  margin: 14px 0 6px;
-  flex-wrap: wrap;
+.pipe-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #93c5fd;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.28);
 }
 
-.steps-summary {
-  margin: 10px 0;
+.pipe-ico {
+  color: #93c5fd;
+  display: inline-flex;
 }
 
-.share-box {
-  margin-top: 8px;
-  padding: 8px 10px;
+.pipe-agent {
+  margin-left: auto;
+  color: rgba(203, 213, 225, 0.72);
+  font-size: 11px;
+}
+
+.pipe-stage {
+  font-size: 14px;
+  color: #fff;
+}
+
+.pipe-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(226, 232, 240, 0.76);
+}
+
+.cap-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cap-card {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cap-ico {
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-}
-
-.share-url {
-  margin: 4px 0 0;
-  font-size: 12px;
-  word-break: break-all;
-}
-
-.ok-text {
+  background: var(--brand-soft);
   color: var(--brand);
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.link {
-  text-decoration: underline;
+.cap-title {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.cap-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* 加载中 4 段脉冲进度条 */
+.loading-stage {
+  padding: 20px;
+}
+
+.stage-hint {
+  margin: 4px 0 0;
+}
+
+.progress-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.seg-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.seg-bar.done {
+  background: var(--ok);
+}
+
+.seg-bar.running {
+  background: var(--brand);
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+.seg-bar.failed {
+  background: var(--danger);
 }
 
 .steps {
   list-style: none;
-  margin: 0 0 14px;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -704,8 +1060,22 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--line-soft);
+  font-size: 13.5px;
   flex-wrap: wrap;
+}
+
+.step.running {
+  border-color: rgba(37, 99, 235, 0.4);
+  background: var(--brand-soft);
+}
+
+.step.done {
+  border-color: rgba(5, 150, 105, 0.25);
+  background: var(--ok-soft);
 }
 
 .step-agent {
@@ -713,11 +1083,15 @@ onBeforeUnmount(() => {
   min-width: 78px;
 }
 
+.step-state {
+  margin-left: auto;
+}
+
 .dot {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--line);
+  background: #cbd5e1;
   flex: none;
 }
 
@@ -727,47 +1101,119 @@ onBeforeUnmount(() => {
 }
 
 .dot.done {
-  background: #2f6b40;
+  background: var(--ok);
 }
 
 .dot.failed {
-  background: #b3261e;
+  background: var(--danger);
 }
 
 @keyframes pulse {
   0%,
   100% {
-    transform: scale(1);
     opacity: 1;
   }
   50% {
-    transform: scale(1.4);
-    opacity: 0.5;
+    opacity: 0.45;
   }
+}
+
+/* 结果看板 */
+.section-title.flush,
+.ok-text.flush {
+  margin: 0;
+}
+
+.row.spread {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.result-cost {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+
+.steps-summary {
+  margin: 10px 0 0;
+}
+
+.step-chip {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.row.actions {
+  margin: 14px 0 4px;
+  flex-wrap: wrap;
+}
+
+.share-box {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+}
+
+.share-url {
+  margin: 4px 0 0;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.ok-text {
+  color: var(--ok);
+  font-size: 13px;
+}
+
+.link {
+  color: var(--brand);
+  text-decoration: underline;
+}
+
+.day-head-bar {
+  margin-bottom: 10px;
 }
 
 .items {
   list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
 .item {
-  border-top: 1px dashed var(--line);
-  padding-top: 10px;
+  position: relative;
+  padding: 10px 12px;
+  margin-left: 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--line-soft);
 }
 
-.item:first-child {
-  border-top: none;
-  padding-top: 0;
+.item-head {
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .order {
-  color: var(--muted);
-  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--night);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 650;
 }
 
 .meta {
@@ -775,28 +1221,45 @@ onBeforeUnmount(() => {
 }
 
 .reason {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   font-size: 13px;
-  color: var(--ink);
+  color: var(--ink-2);
+  line-height: 1.5;
 }
 
 .conf-verified {
-  background: #e6f2e9;
-  color: #2f6b40;
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .conf-likely {
-  background: #f6efe0;
-  color: #7a5c1e;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .conf-unverified {
-  background: #f7e7e5;
-  color: #8c3b2e;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .danger-btn {
-  border-color: #c2410c;
-  color: #c2410c;
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+@media (max-width: 1023px) {
+  .planner-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .pipeline,
+  .cap-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

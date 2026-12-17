@@ -860,42 +860,52 @@ onMounted(async () => {
 
 <style scoped>
 .tabs {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px;
   margin: 12px 0 16px;
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 8px;
+  padding: 4px;
+  background: #e2e8f0;
+  border-radius: 12px;
 }
 
 .tab {
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--ink);
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.tab:hover {
+  color: var(--ink);
 }
 
 .tab.active {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
+  background: var(--surface);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 .ok-banner {
   margin: 0 0 12px;
-  padding: 8px 12px;
+  padding: 9px 14px;
   border-radius: 10px;
-  background: #e6f5ea;
-  color: #14622a;
+  background: var(--ok-soft);
+  border: 1px solid rgba(5, 150, 105, 0.25);
+  color: var(--ok);
   font-size: 13px;
+  font-weight: 500;
 }
 
 .actions {
-  margin: 4px 0 12px;
+  margin: 6px 0 14px;
 }
 
 .notice-list,
@@ -909,6 +919,12 @@ onMounted(async () => {
   gap: 10px;
 }
 
+.notice-list .card,
+.pub-list .card,
+.audit-list .card {
+  margin-bottom: 0;
+}
+
 .notice-head {
   gap: 8px;
   justify-content: space-between;
@@ -920,12 +936,12 @@ onMounted(async () => {
 .audit-meta,
 .audit-hash {
   margin: 6px 0 0;
-  font-size: 14px;
+  font-size: 13.5px;
   overflow-wrap: anywhere;
 }
 
 .notice-reason {
-  color: var(--brand);
+  color: var(--amber);
   font-size: 13px;
 }
 
@@ -965,28 +981,40 @@ a.pub-title:hover {
   align-items: center;
   gap: 6px;
   margin-top: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .danger-btn {
-  border-color: #c2410c;
-  color: #c2410c;
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
 }
 
 button.btn.danger-btn {
-  background: #c2410c;
+  background: var(--danger);
+  border-color: var(--danger);
   color: #fff;
 }
 
 button.btn.ghost.danger-btn {
-  background: transparent;
-  color: #c2410c;
+  background: var(--surface);
+  color: var(--danger);
+}
+
+button.btn.ghost.danger-btn:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
 }
 
 .audit-filter {
   display: grid;
-  gap: 10px;
-  margin-bottom: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  align-items: end;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.audit-filter .field {
+  margin-bottom: 0;
 }
 
 .audit-hash {
