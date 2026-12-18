@@ -185,8 +185,8 @@ time {
   gap: 6px;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--brand);
-  background: var(--brand);
+  border: 1px solid #111827;
+  background: #111827;
   color: #fff;
   font-size: 14px;
   font-weight: 500;
@@ -201,8 +201,8 @@ time {
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--brand-hover);
-  border-color: var(--brand-hover);
+  background: #1f2937;
+  border-color: #1f2937;
 }
 
 .btn:focus-visible {
@@ -332,7 +332,8 @@ time {
 .chip.active:hover {
   color: var(--brand);
   background: var(--brand-soft);
-  border-color: rgba(var(--brand-rgb), 0.3);
+  border-color: rgba(var(--brand-rgb), 0.34);
+  font-weight: 600;
 }
 
 /* ---------- 骨架屏 ---------- */

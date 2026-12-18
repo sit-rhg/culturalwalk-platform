@@ -578,7 +578,7 @@ onBeforeUnmount(() => {
 }
 
 .nav-circle {
-  opacity: 0.55;
+  opacity: 0.72;
   transition: opacity 150ms ease, background-color 150ms ease;
 }
 
@@ -736,18 +736,17 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   padding: 6px 11px;
   border-radius: 9px;
-  background: #f3f5f8;
-  color: var(--ink);
-  border: 1px solid var(--line);
+  background: var(--night);
+  color: #fff;
+  border: 1px solid var(--night);
   font-size: 12.5px;
   font-weight: 600;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .ai-cta:hover {
-  background: var(--brand-soft);
-  color: var(--brand);
-  border-color: rgba(var(--brand-rgb), 0.3);
+  background: #1f2937;
+  border-color: #1f2937;
 }
 
 .theme-matrix {
