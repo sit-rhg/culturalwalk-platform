@@ -537,11 +537,17 @@ onBeforeUnmount(() => {
   gap: 5px;
   padding: 5px 12px;
   border-radius: 999px;
-  background: #fff;
-  color: var(--night);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
+  transition: background-color 150ms ease;
+}
+
+.slide-card:hover .explore-cta {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .cta-arrow {
@@ -571,8 +577,18 @@ onBeforeUnmount(() => {
   transition: background-color 140ms ease;
 }
 
+.nav-circle {
+  opacity: 0.55;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.nav-circle:hover,
+.spotlight-deck:hover .nav-circle {
+  opacity: 1;
+}
+
 .nav-circle:hover {
-  background: rgba(37, 99, 235, 0.85);
+  background: rgba(var(--brand-rgb), 0.85);
 }
 
 .nav-circle.prev {
@@ -720,15 +736,18 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   padding: 6px 11px;
   border-radius: 9px;
-  background: var(--night);
-  color: #fff;
+  background: #f3f5f8;
+  color: var(--ink);
+  border: 1px solid var(--line);
   font-size: 12.5px;
   font-weight: 600;
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .ai-cta:hover {
-  background: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-color: rgba(var(--brand-rgb), 0.3);
 }
 
 .theme-matrix {

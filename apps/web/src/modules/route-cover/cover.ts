@@ -48,7 +48,7 @@ export function themePalette(tags: readonly string[] = []): ThemePalette {
     return { from: '#1e3a8a', to: '#312e81', glow: '#6366f1', icon: 'layers' }
   }
   if (/市井|美食|街巷|民俗|老街|小吃/.test(joined)) {
-    return { from: '#b45309', to: '#9a3412', glow: '#f59e0b', icon: 'pin' }
+    return { from: '#a6521b', to: '#86391d', glow: '#f0a347', icon: 'pin' }
   }
   if (/江景|自然|夜景|山水|洲|日落/.test(joined)) {
     return { from: '#0f766e', to: '#0c4a6e', glow: '#06b6d4', icon: 'map' }

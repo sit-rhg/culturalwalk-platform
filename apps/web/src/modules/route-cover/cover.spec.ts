@@ -39,7 +39,7 @@ describe('route-cover 生成逻辑', () => {
 
   it('按主题标签映射不同色板，未知主题回退默认钴蓝', () => {
     expect(themePalette(['历史', '书院']).from).toBe('#1e3a8a')
-    expect(themePalette(['市井', '美食']).from).toBe('#b45309')
+    expect(themePalette(['市井', '美食']).from).toBe('#a6521b')
     expect(themePalette(['江景', '自然']).from).toBe('#0f766e')
     expect(themePalette(['近代史', '建筑']).from).toBe('#475569')
     expect(themePalette(['漫步']).from).toBe('#1d4ed8')

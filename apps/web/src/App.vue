@@ -241,6 +241,15 @@ const TAB_ICONS: Record<NavKey, IconName> = {
   height: 32px;
   padding: 0 14px;
   border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.login-pill:hover {
+  background: #f5f7fa;
+  border-color: #cfd6df;
+  color: var(--ink);
 }
 
 .page {
