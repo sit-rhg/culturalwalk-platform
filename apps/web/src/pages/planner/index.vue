@@ -11,6 +11,7 @@ import {
   sharePlan,
 } from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
+import { LANDMARK_FILMSTRIP, resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import {
   confidenceLabel,
   costText as costTextOf,
@@ -585,6 +586,22 @@ function choosePreset(preset: PlanPreset): void {
           </ol>
         </div>
 
+        <div class="card filmstrip-card">
+          <div class="row spread film-head">
+            <strong class="cap-title">长沙文化地标 · 高德实景库</strong>
+            <span class="muted">规划结果自动关联点位实景与核验出处</span>
+          </div>
+          <div class="film-grid">
+            <div v-for="spot in LANDMARK_FILMSTRIP" :key="spot.name" class="film-tile">
+              <img :src="spot.photo" :alt="spot.name" loading="lazy" />
+              <div class="film-scrim">
+                <strong>{{ spot.name }}</strong>
+                <span>{{ spot.tag }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="cap-grid">
           <div v-for="cap in CAPABILITY_CARDS" :key="cap.title" class="card cap-card">
             <span class="cap-ico"><Icon :name="cap.icon" :size="16" /></span>
@@ -697,20 +714,29 @@ function choosePreset(preset: PlanPreset): void {
             <li
               v-for="(item, index) in day.items"
               :key="`${day.day_index}-${item.order ?? index}`"
-              class="item"
+              class="item item-with-shot"
             >
-              <div class="row item-head">
-                <span class="order num">{{ item.order ?? index + 1 }}</span>
-                <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-                <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                  {{ confidenceLabel(item.confidence) }}
-                </span>
+              <div class="item-body">
+                <div class="row item-head">
+                  <span class="order num">{{ item.order ?? index + 1 }}</span>
+                  <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                  <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                    {{ confidenceLabel(item.confidence) }}
+                  </span>
+                </div>
+                <p class="muted meta num">
+                  {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                  {{ moneyRange(item.price_min, item.price_max) }}
+                </p>
+                <p v-if="item.reason" class="reason">{{ item.reason }}</p>
               </div>
-              <p class="muted meta num">
-                {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-                {{ moneyRange(item.price_min, item.price_max) }}
-              </p>
-              <p v-if="item.reason" class="reason">{{ item.reason }}</p>
+              <img
+                v-if="resolvePlacePrimaryPhoto(item.place?.name)"
+                :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+                alt=""
+                class="plan-stop-shot"
+                loading="lazy"
+              />
             </li>
           </ol>
         </section>
@@ -981,6 +1007,82 @@ function choosePreset(preset: PlanPreset): void {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+.filmstrip-card {
+  margin-bottom: 0;
+}
+
+.film-head {
+  margin-bottom: 10px;
+}
+
+.film-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.film-tile {
+  position: relative;
+  height: 98px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--night);
+}
+
+.film-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 220ms ease;
+}
+
+.film-tile:hover img {
+  transform: scale(1.05);
+}
+
+.film-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 16px 9px 7px;
+  background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.85) 100%);
+  color: #fff;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.film-scrim strong {
+  font-size: 12.5px;
+}
+
+.film-scrim span {
+  font-size: 11px;
+  color: rgba(226, 232, 240, 0.82);
+}
+
+.item-with-shot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.plan-stop-shot {
+  width: 108px;
+  height: 74px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--line-soft);
 }
 
 .cap-card {
@@ -1260,6 +1362,15 @@ function choosePreset(preset: PlanPreset): void {
   .pipeline,
   .cap-grid {
     grid-template-columns: 1fr;
+  }
+
+  .film-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .plan-stop-shot {
+    width: 84px;
+    height: 62px;
   }
 }
 </style>

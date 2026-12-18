@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { fetchRoutePage } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
 import RouteCover from '@/modules/route-cover/index.vue'
+import { resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import { costText, durationLabel } from '@/shared/format'
 import Icon from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
@@ -169,6 +170,7 @@ onBeforeUnmount(() => {
             >
               <RouteCover
                 :id="item.id"
+                :title="item.title"
                 :tags="item.theme_tags ?? []"
                 :cover-url="item.cover_url"
                 variant="hero"
@@ -311,7 +313,14 @@ onBeforeUnmount(() => {
             class="marquee-chip"
             @click="emit('search', spot.keyword)"
           >
-            <Icon name="pin" :size="12" class="pin-ico" />
+            <img
+              v-if="resolvePlacePrimaryPhoto(spot.label)"
+              :src="resolvePlacePrimaryPhoto(spot.label)!"
+              alt=""
+              class="spot-thumb"
+              loading="lazy"
+            />
+            <Icon v-else name="pin" :size="12" class="pin-ico" />
             <strong>{{ spot.label }}</strong>
             <span class="sep">·</span>
             <span class="tag">{{ spot.tagline }}</span>
@@ -326,7 +335,14 @@ onBeforeUnmount(() => {
             class="marquee-chip"
             @click="emit('search', spot.keyword)"
           >
-            <Icon name="pin" :size="12" class="pin-ico" />
+            <img
+              v-if="resolvePlacePrimaryPhoto(spot.label)"
+              :src="resolvePlacePrimaryPhoto(spot.label)!"
+              alt=""
+              class="spot-thumb"
+              loading="lazy"
+            />
+            <Icon v-else name="pin" :size="12" class="pin-ico" />
             <strong>{{ spot.label }}</strong>
             <span class="sep">·</span>
             <span class="tag">{{ spot.tagline }}</span>
@@ -400,10 +416,10 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    95deg,
-    rgba(15, 23, 42, 0.9) 0%,
-    rgba(15, 23, 42, 0.72) 56%,
-    rgba(15, 23, 42, 0.32) 100%
+    92deg,
+    rgba(15, 23, 42, 0.88) 0%,
+    rgba(15, 23, 42, 0.62) 48%,
+    rgba(15, 23, 42, 0.14) 100%
   );
 }
 
@@ -853,6 +869,15 @@ onBeforeUnmount(() => {
 
 .pin-ico {
   color: var(--amber);
+}
+
+.spot-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(15, 23, 42, 0.12);
 }
 
 @keyframes cw-marquee {

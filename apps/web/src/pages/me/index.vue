@@ -15,6 +15,7 @@ import {
 } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError, api } from '@/shared/api'
+import { resolveRouteCover } from '@/shared/demo-photos'
 import { relativeTime, shortDate } from '@/shared/format'
 import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
@@ -378,10 +379,18 @@ watch(isLoggedIn, (logged) => {
           </EmptyState>
           <ul v-else class="list">
             <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
-              <RouterLink class="route-link" :to="`/routes/${card.route.id}`">
-                <strong>{{ card.route.title }}</strong>
-                <p class="muted num">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
-                <p class="muted num">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
+              <RouterLink class="route-link route-media-row" :to="`/routes/${card.route.id}`">
+                <img
+                  :src="resolveRouteCover({ id: card.route.id, title: card.route.title, coverUrl: card.route.cover_url, tags: card.route.theme_tags ?? [] })"
+                  alt=""
+                  class="mini-route-cover"
+                  loading="lazy"
+                />
+                <div class="route-copy">
+                  <strong>{{ card.route.title }}</strong>
+                  <p class="muted num">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
+                  <p class="muted num">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
+                </div>
               </RouterLink>
             </li>
           </ul>
@@ -602,6 +611,25 @@ watch(isLoggedIn, (logged) => {
 
 .route-link {
   display: block;
+}
+
+.route-media-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mini-route-cover {
+  width: 92px;
+  height: 64px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.route-copy {
+  min-width: 0;
+  flex: 1;
 }
 
 .route-link p {

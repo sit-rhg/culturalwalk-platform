@@ -25,6 +25,7 @@ const authorInitial = computed(() => authorName.value.slice(0, 1).toUpperCase())
     <div class="cover-box">
       <RouteCover
         :id="route.id"
+        :title="route.title"
         :tags="route.theme_tags ?? []"
         :cover-url="route.cover_url"
         variant="card"
@@ -37,6 +38,7 @@ const authorInitial = computed(() => authorName.value.slice(0, 1).toUpperCase())
         <Icon name="clock" :size="12" />
         {{ durationLabel(route.duration_minutes) }}
       </span>
+      <span class="photo-credit" aria-hidden="true">实景</span>
     </div>
 
     <div class="card-body">
@@ -102,9 +104,23 @@ const authorInitial = computed(() => authorName.value.slice(0, 1).toUpperCase())
 
 .cover-box {
   position: relative;
-  height: 136px;
+  height: 152px;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+.photo-credit {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(15, 23, 42, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(6px);
 }
 
 .glass-badge {

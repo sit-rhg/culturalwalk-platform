@@ -107,7 +107,13 @@ async function onLogout(): Promise<void> {
   <section class="auth-shell">
     <div class="auth-grid">
       <aside class="auth-brand" aria-label="平台简介">
-        <RouteCover id="auth-urban-guide" :tags="['历史', '江景']" variant="hero" class="brand-bg" />
+        <RouteCover
+          id="auth-urban-guide"
+          cover-url="/demo-photos/routes/route-06.webp"
+          :tags="['历史', '江景']"
+          variant="hero"
+          class="brand-bg"
+        />
         <div class="brand-scrim" aria-hidden="true"></div>
         <div class="brand-body">
           <span class="brand-pill">

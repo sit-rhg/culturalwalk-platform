@@ -9,6 +9,11 @@ import CommentThread from '@/modules/comment-thread/index.vue'
 import { ApiError } from '@/shared/api'
 import { audienceLabel } from '@/shared/audience'
 import {
+  resolvePlacePhotos,
+  resolvePlacePrimaryPhoto,
+  resolveRouteCover,
+} from '@/shared/demo-photos'
+import {
   channelLabel,
   confidenceLabel,
   costText,
@@ -51,6 +56,7 @@ const favoriteBusy = ref(false)
 const favoriteHint = ref('')
 const favoriteOk = ref(false)
 const activeOffset = ref<number | null>(null)
+const photoIndexByOffset = ref<Record<number, number>>({})
 let loadSeq = 0
 
 async function load(): Promise<void> {
@@ -61,6 +67,7 @@ async function load(): Promise<void> {
   notFound.value = false
   favoriteHint.value = ''
   activeOffset.value = null
+  photoIndexByOffset.value = {}
   try {
     const loaded = await fetchRouteDetail(id)
     if (seq !== loadSeq) return
@@ -124,8 +131,34 @@ const stopOverview = computed(() =>
     offset,
     seq: item.position ?? offset + 1,
     name: item.place?.name ?? '未命名点位',
+    thumb: resolvePlacePrimaryPhoto(item.place?.name),
   })),
 )
+
+const heroPhoto = computed(() => {
+  if (!detail.value) return ''
+  return resolveRouteCover({
+    id: detail.value.id ?? routeId.value,
+    title: detail.value.title,
+    coverUrl: detail.value.cover_url,
+    tags: detail.value.theme_tags ?? [],
+  })
+})
+
+function photosForPlace(name?: string | null): readonly string[] {
+  return resolvePlacePhotos(name)
+}
+
+function currentPlacePhoto(offset: number, name?: string | null): string | null {
+  const list = photosForPlace(name)
+  if (!list.length) return null
+  const idx = photoIndexByOffset.value[offset] ?? 0
+  return list[idx] ?? list[0] ?? null
+}
+
+function pickPlacePhoto(offset: number, idx: number): void {
+  photoIndexByOffset.value = { ...photoIndexByOffset.value, [offset]: idx }
+}
 
 const errorTitle = computed(() => (notFound.value ? '这条路线不存在或已下架' : '路线加载失败'))
 /** 后端只允许路线作者置顶评论，管理员也不行 */
@@ -229,21 +262,27 @@ async function toggleFavorite(): Promise<void> {
             </div>
           </div>
 
-          <div class="hero-actions">
-            <button
-              class="btn small fav-btn"
-              :class="{ ghost: detail.is_favorited }"
-              type="button"
-              :disabled="favoriteBusy"
-              @click="toggleFavorite"
-            >
-              <Icon name="heart" :size="14" />
-              {{ detail.is_favorited ? '已收藏' : '收藏' }}
-            </button>
-            <RouterLink v-if="!isLoggedIn" class="muted login-tip" to="/login">登录后收藏</RouterLink>
-            <span v-if="favoriteHint" :class="favoriteOk ? 'ok-text' : 'error-text'">
-              {{ favoriteHint }}
-            </span>
+          <div class="hero-visual">
+            <div v-if="heroPhoto" class="hero-photo-frame">
+              <img :src="heroPhoto" alt="" class="hero-photo" loading="eager" />
+              <span class="hero-photo-tag">高德实景导览</span>
+            </div>
+            <div class="hero-actions">
+              <button
+                class="btn small fav-btn"
+                :class="{ ghost: detail.is_favorited }"
+                type="button"
+                :disabled="favoriteBusy"
+                @click="toggleFavorite"
+              >
+                <Icon name="heart" :size="14" />
+                {{ detail.is_favorited ? '已收藏' : '收藏' }}
+              </button>
+              <RouterLink v-if="!isLoggedIn" class="muted login-tip" to="/login">登录后收藏</RouterLink>
+              <span v-if="favoriteHint" :class="favoriteOk ? 'ok-text' : 'error-text'">
+                {{ favoriteHint }}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -310,6 +349,36 @@ async function toggleFavorite(): Promise<void> {
                     <span class="fact-chip">
                       <Icon name="wallet" :size="12" /> {{ moneyRange(item.price_min, item.price_max) }}
                     </span>
+                  </div>
+
+                  <div
+                    v-if="currentPlacePhoto(dayOffsets[dIdx] + index, item.place?.name)"
+                    class="place-showcase"
+                  >
+                    <div class="place-main-shot">
+                      <img
+                        :src="currentPlacePhoto(dayOffsets[dIdx] + index, item.place?.name)!"
+                        :alt="item.place?.name ?? ''"
+                        loading="lazy"
+                      />
+                      <span class="shot-badge">实景参考 · 高德</span>
+                    </div>
+                    <div
+                      v-if="photosForPlace(item.place?.name).length > 1"
+                      class="place-thumbs"
+                      aria-label="切换景点实景角度"
+                    >
+                      <button
+                        v-for="(ph, pIdx) in photosForPlace(item.place?.name)"
+                        :key="ph"
+                        type="button"
+                        class="thumb-btn"
+                        :class="{ active: (photoIndexByOffset[dayOffsets[dIdx] + index] ?? 0) === pIdx }"
+                        @click.stop="pickPlacePhoto(dayOffsets[dIdx] + index, pIdx)"
+                      >
+                        <img :src="ph" alt="" loading="lazy" />
+                      </button>
+                    </div>
                   </div>
 
                   <p v-if="item.note" class="node-note">作者备注：{{ item.note }}</p>
@@ -394,6 +463,7 @@ async function toggleFavorite(): Promise<void> {
                     @click="focusStop(stop.offset)"
                   >
                     <span class="stop-dot num">{{ stop.seq }}</span>
+                    <img v-if="stop.thumb" :src="stop.thumb" alt="" class="stop-mini-img" loading="lazy" />
                     <span class="stop-name">{{ stop.name }}</span>
                   </button>
                 </li>
@@ -497,11 +567,124 @@ async function toggleFavorite(): Promise<void> {
   color: var(--ink-2);
 }
 
-.hero-actions {
+.hero-visual {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.hero-photo-frame {
+  position: relative;
+  width: 268px;
+  height: 152px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--shadow-sm);
+}
+
+.hero-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.hero-photo-tag {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(6px);
+}
+
+.hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.place-showcase {
+  margin: 10px 0 8px;
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.place-main-shot {
+  position: relative;
+  flex: 1;
+  height: 186px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #e2e8f0;
+}
+
+.place-main-shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.shot-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(6px);
+}
+
+.place-thumbs {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
+  width: 74px;
+  flex-shrink: 0;
+}
+
+.thumb-btn {
+  flex: 1;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  background: #e2e8f0;
+  opacity: 0.72;
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+
+.thumb-btn:hover,
+.thumb-btn.active {
+  opacity: 1;
+  border-color: var(--brand);
+}
+
+.thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.stop-mini-img {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: cover;
   flex-shrink: 0;
 }
 
@@ -879,8 +1062,26 @@ async function toggleFavorite(): Promise<void> {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .hero-actions {
+  .hero-visual {
+    width: 100%;
     align-items: flex-start;
+  }
+
+  .hero-photo-frame {
+    width: 100%;
+    height: 176px;
+  }
+
+  .place-main-shot {
+    height: 156px;
+  }
+
+  .place-thumbs {
+    width: 60px;
+  }
+
+  .hero-actions {
+    align-items: center;
   }
 }
 </style>

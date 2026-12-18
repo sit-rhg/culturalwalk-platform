@@ -1,21 +1,42 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { resolveRouteCover } from '@/shared/demo-photos'
 import Icon from '@/shared/ui/Icon.vue'
 import { coverPattern } from './cover'
 
 const props = withDefaults(
   defineProps<{
     id: string
+    title?: string | null
     tags?: readonly string[]
     coverUrl?: string | null
     variant?: 'card' | 'hero'
   }>(),
   {
+    title: null,
     tags: () => [],
     coverUrl: null,
     variant: 'card',
   },
 )
+
+const imgBroken = ref(false)
+watch(
+  () => [props.id, props.title, props.coverUrl],
+  () => {
+    imgBroken.value = false
+  },
+)
+
+const effectiveCoverUrl = computed(() => {
+  if (imgBroken.value) return null
+  return resolveRouteCover({
+    id: props.id,
+    title: props.title,
+    coverUrl: props.coverUrl,
+    tags: props.tags,
+  })
+})
 
 const pattern = computed(() => coverPattern(props.id, props.tags))
 const gradId = computed(() => {
@@ -27,7 +48,16 @@ const glowId = computed(() => `${gradId.value}-glow`)
 
 <template>
   <div class="route-cover" :class="`variant-${variant}`" aria-hidden="true">
-    <img v-if="coverUrl" :src="coverUrl" alt="" loading="lazy" class="cover-img" />
+    <template v-if="effectiveCoverUrl">
+      <img
+        :src="effectiveCoverUrl"
+        alt=""
+        loading="lazy"
+        class="cover-img"
+        @error="imgBroken = true"
+      />
+      <div v-if="variant === 'card'" class="photo-vignette"></div>
+    </template>
     <svg
       v-else
       class="cover-svg"
@@ -64,7 +94,7 @@ const glowId = computed(() => `${gradId.value}-glow`)
       </g>
     </svg>
 
-    <span v-if="!coverUrl && variant === 'card'" class="theme-emblem">
+    <span v-if="!effectiveCoverUrl && variant === 'card'" class="theme-emblem">
       <Icon :name="pattern.palette.icon" :size="15" />
     </span>
   </div>
@@ -85,7 +115,19 @@ const glowId = computed(() => `${gradId.value}-glow`)
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 240ms ease;
+  transition: transform 280ms ease;
+}
+
+.photo-vignette {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(15, 23, 42, 0.36) 0%,
+    rgba(15, 23, 42, 0.04) 45%,
+    rgba(15, 23, 42, 0.42) 100%
+  );
+  pointer-events: none;
 }
 
 .grid-lines line {

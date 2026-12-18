@@ -8,6 +8,7 @@ import { errorMessage as readError } from '@/api/adapters'
 import { fetchSharedPlan } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError } from '@/shared/api'
+import { resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import {
   confidenceLabel,
   costText as costTextOf,
@@ -131,21 +132,30 @@ watch(token, load)
           <li
             v-for="(item, index) in day.items"
             :key="`${day.day_index}-${item.order ?? index}`"
-            class="item"
+            class="item item-with-shot"
           >
-            <div class="row item-head">
-              <span class="order num">{{ item.order ?? index + 1 }}</span>
-              <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-              <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
-              <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                {{ confidenceLabel(item.confidence) }}
-              </span>
+            <div class="item-body">
+              <div class="row item-head">
+                <span class="order num">{{ item.order ?? index + 1 }}</span>
+                <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
+                <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                  {{ confidenceLabel(item.confidence) }}
+                </span>
+              </div>
+              <p class="muted meta num">
+                {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                {{ moneyRange(item.price_min, item.price_max) }}
+              </p>
+              <p v-if="item.reason" class="reason">{{ item.reason }}</p>
             </div>
-            <p class="muted meta num">
-              {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-              {{ moneyRange(item.price_min, item.price_max) }}
-            </p>
-            <p v-if="item.reason" class="reason">{{ item.reason }}</p>
+            <img
+              v-if="resolvePlacePrimaryPhoto(item.place?.name)"
+              :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+              alt=""
+              class="shared-stop-shot"
+              loading="lazy"
+            />
           </li>
         </ol>
       </section>
@@ -205,6 +215,26 @@ watch(token, load)
   border-radius: 10px;
   background: #f8fafc;
   border: 1px solid var(--line-soft);
+}
+
+.item-with-shot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.shared-stop-shot {
+  width: 104px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
 }
 
 .order {
