@@ -26,9 +26,11 @@ from app.modules.catalog.service import CatalogService
 from app.modules.media.service import MediaService
 from app.modules.routes.models import (
     DraftState,
+    Route,
     RouteDraft,
     RouteIdempotencyRecord,
     RouteNode,
+    RouteStatus,
     RouteVersion,
 )
 from app.modules.routes.repository import RoutesRepository
@@ -584,6 +586,92 @@ class RoutesService:
             (draft.id, draft.title) for draft in self.repo.list_drafts_referencing_media(asset_id)
         ]
 
+    # ===== 稳定路线（发布主表） =====
+    def sync_published_route(
+        self,
+        *,
+        route_id: uuid.UUID,
+        version: RouteVersion,
+        draft: RouteDraft | None = None,
+        published_by: uuid.UUID | None = None,
+    ) -> Route:
+        """发布/再发布时把 routes 主表对齐到当前版本。
+
+        route_id 由发布流程按草稿确定性生成；同一路线换版本只移动指针，
+        不新建行，旧版本快照仍留在 route_versions。调用方负责同一事务提交。
+        """
+        snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+        channel = _route_channel(snapshot.get("channel"), draft)
+        title = _route_title(snapshot.get("title"), draft)
+        summary = _route_summary(snapshot.get("summary"), draft)
+        tags = _route_tags(snapshot.get("theme_tags"), draft)
+        duration = snapshot.get("duration_minutes")
+        if not isinstance(duration, int) or isinstance(duration, bool):
+            duration = draft.duration_minutes if draft is not None else None
+        author_id = _route_author(draft, version, published_by)
+        now = _now()
+        route = self.repo.get_route(route_id)
+        if route is None:
+            route = Route(
+                id=route_id,
+                slug=f"route-{route_id.hex}",
+                author_id=author_id,
+                channel=channel,
+                title=title,
+                summary=summary,
+                theme_tags=tags,
+                duration_minutes=duration,
+                status=RouteStatus.PUBLISHED,
+                current_version_id=version.id,
+                created_at=now,
+                updated_at=now,
+            )
+            return self.repo.add_route(route)
+        route.channel = channel
+        route.title = title
+        route.summary = summary
+        route.theme_tags = tags
+        route.duration_minutes = duration
+        if route.author_id is None and author_id is not None:
+            route.author_id = author_id
+        route.status = RouteStatus.PUBLISHED
+        route.current_version_id = version.id
+        route.updated_at = now
+        self.db.flush()
+        return route
+
+    def mark_route_unpublished(self, *, route_id: uuid.UUID) -> Route | None:
+        """下线时把主表状态与指针同步掉；历史无主表行时返回 None。"""
+        route = self.repo.get_route(route_id)
+        if route is None:
+            return None
+        route.status = RouteStatus.UNPUBLISHED
+        route.current_version_id = None
+        route.updated_at = _now()
+        self.db.flush()
+        return route
+
+    def get_public_route(self, *, route_id: uuid.UUID) -> Route:
+        """公开查询的唯一入口：只认已发布且有当前版本的路线。"""
+        route = self.repo.get_route(route_id)
+        if (
+            route is None
+            or route.status is not RouteStatus.PUBLISHED
+            or route.current_version_id is None
+        ):
+            raise NotFound("路线不存在或尚未发布", code="ROUTE_NOT_FOUND")
+        return route
+
+    def get_public_route_by_slug(self, *, slug: str) -> Route:
+        route = self.repo.get_route_by_slug(slug)
+        if (
+            route is None
+            or route.status is not RouteStatus.PUBLISHED
+            or route.current_version_id is None
+        ):
+            raise NotFound("路线不存在或尚未发布", code="ROUTE_NOT_FOUND")
+        return route
+
     # ===== 删除草稿 =====
     def delete(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> None:
         draft = self._load_owned(draft_id=draft_id, owner_id=owner_id)
@@ -650,6 +738,46 @@ class RoutesService:
             # 不是 404：草稿 ID 可能是别人分享出来的，明确告诉他无权访问更安全。
             raise Forbidden("只能操作自己的草稿", code="DRAFT_FORBIDDEN")
         return draft
+
+
+def _route_channel(raw: Any, draft: RouteDraft | None) -> str:
+    if isinstance(raw, str) and raw in {"official", "user"}:
+        return raw
+    if draft is not None and draft.channel in {"official", "user"}:
+        return draft.channel
+    return "user"
+
+
+def _route_title(raw: Any, draft: RouteDraft | None) -> str:
+    title = raw.strip() if isinstance(raw, str) else ""
+    if not title and draft is not None:
+        title = (draft.title or "").strip()
+    return (title or "未命名路线")[:60]
+
+
+def _route_summary(raw: Any, draft: RouteDraft | None) -> str | None:
+    if isinstance(raw, str):
+        return raw[:300]
+    if draft is not None and isinstance(draft.summary, str):
+        return draft.summary[:300]
+    return None
+
+
+def _route_tags(raw: Any, draft: RouteDraft | None) -> list[str]:
+    values = raw if isinstance(raw, list) else (draft.theme_tags if draft is not None else None)
+    if not isinstance(values, list):
+        return []
+    return _clean_tags([value for value in values if isinstance(value, str)])
+
+
+def _route_author(
+    draft: RouteDraft | None, version: RouteVersion, published_by: uuid.UUID | None
+) -> uuid.UUID | None:
+    if draft is not None:
+        return draft.owner_id
+    if version.created_by is not None:
+        return version.created_by
+    return published_by
 
 
 def _cost_of(nodes: list[RouteNodeOut]) -> CostSummaryOut:

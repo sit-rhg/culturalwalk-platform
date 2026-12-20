@@ -860,6 +860,13 @@ class ModerationService:
             ) from None
         # 发布后草稿才有稳定的 route：回填到投稿与版本，前端详情页才能串起来。
         submission.route_id = route_id
+        # 稳定主表的指针切换必须走 routes 的 service，不能由 moderation 直接写表。
+        self.routes.sync_published_route(
+            route_id=route_id,
+            version=version,
+            draft=draft,
+            published_by=actor_id,
+        )
         self.audit.write(
             action="publication.publish",
             object_type="publication",
@@ -951,6 +958,8 @@ class ModerationService:
                 code="PUBLICATION_NOT_PUBLISHED",
             )
         self.db.refresh(publication)
+        # 下线后公开读取以 routes 表状态为准：清掉当前版本指针，公开入口随即 404。
+        self.routes.mark_route_unpublished(route_id=publication.route_id)
         self.audit.write(
             action="publication.unpublish",
             object_type="publication",
