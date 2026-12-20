@@ -171,6 +171,19 @@ class CommunityRepository:
         self.db.flush()
         return record
 
+    def delete_idempotency_response(self, record: CommunityIdempotencyResponse) -> None:
+        self.db.delete(record)
+        self.db.flush()
+
+    def purge_expired_idempotency_responses(self, *, cutoff: datetime) -> int:
+        """按 created_at 索引批量清理超过 TTL 的社区幂等快照。"""
+        result = self.db.execute(
+            delete(CommunityIdempotencyResponse).where(
+                CommunityIdempotencyResponse.created_at < cutoff
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
+
     # ---------- 已发布路线（跨模块读 publications + routes 的表，原因见文件头） ----------
 
     def latest_published_positions(

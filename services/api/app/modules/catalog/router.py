@@ -9,10 +9,10 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Query, Request
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUserDep, EditorDep
+from app.core.deps import CurrentUserDep, EditorDep, IdempotencyKey
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.catalog.schemas import (
     PlaceContributionCreateIn,
@@ -27,11 +27,6 @@ from app.modules.catalog.schemas import (
 from app.modules.catalog.service import CatalogService
 
 router = APIRouter(prefix="/places", tags=["places"])
-
-IdempotencyKey = Annotated[
-    str,
-    Header(alias="Idempotency-Key", min_length=8, max_length=64, description="幂等键"),
-]
 
 
 def _request_id(request: Request) -> str | None:

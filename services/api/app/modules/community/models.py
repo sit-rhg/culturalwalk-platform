@@ -129,6 +129,7 @@ class CommunityIdempotencyResponse(Base):
             "actor_id", "scope", "key", name="uq_community_idempotency_actor_scope_key"
         ),
         Index("ix_community_idempotency_actor_id", "actor_id"),
+        Index("ix_community_idempotency_created_at", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)

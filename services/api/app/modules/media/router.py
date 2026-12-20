@@ -7,23 +7,15 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUserDep
+from app.core.deps import CurrentUserDep, IdempotencyKey
 from app.modules.media.schemas import MediaAssetOut, MediaIntentIn, MediaIntentOut
 from app.modules.media.service import MediaService
 
 router = APIRouter(prefix="/media", tags=["media"])
-
-# 契约参数定义是 format: uuid；既有模块（routes/planner）实际用字符串长度校验，
-# 这里跟随既有实现，避免同一套接口出现两种校验口味。
-IdempotencyKey = Annotated[
-    str,
-    Header(alias="Idempotency-Key", min_length=8, max_length=64, description="幂等键"),
-]
 
 
 def _request_id(request: Request) -> str | None:

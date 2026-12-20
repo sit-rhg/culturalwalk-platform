@@ -13,7 +13,7 @@ from jose import JWTError, jwt
 
 from app.core.config import settings
 from app.core.db import DbDep
-from app.core.errors import Forbidden, Unauthorized
+from app.core.errors import Forbidden, Unauthorized, ValidationFailed
 
 # 「这个 sid 还能不能用」的检查由 identity 模块注册进来。
 # 放在这里而不是直接 import identity.models，是为了守住依赖方向：业务模块 -> core，
@@ -212,8 +212,38 @@ require_admin = require_role("admin")
 require_editor = require_role("admin", "editor")
 
 
+def normalize_idempotency_key(raw: str) -> str:
+    """按唯一事实源 docs/api/openapi.yaml 规整幂等键：去首尾空白并校验 8–64 字符。
+
+    全站所有 POST 写端点共用同一口径（推荐 UUID，非强制 UUID），防止各模块
+    分别声明 Header 导致纯空白字符绕过 min_length 或校验口味漂移。
+    """
+    key = raw.strip()
+    if not 8 <= len(key) <= 64:
+        raise ValidationFailed(
+            "Idempotency-Key 长度必须是 8-64 个字符",
+            details=[{"field": "Idempotency-Key", "reason": "长度必须是 8-64"}],
+        )
+    return key
+
+
+def require_idempotency_key(
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=8,
+            max_length=64,
+            description="同一请求重试时带上同一个 key，服务端返回首次结果；8–64 字符（推荐 UUID）",
+        ),
+    ],
+) -> str:
+    return normalize_idempotency_key(idempotency_key)
+
+
 CurrentUserDep = Annotated[CurrentUser, Depends(require_user)]
 LogoutUserDep = Annotated[CurrentUser, Depends(require_user_stale_ok)]
 OptionalUserDep = Annotated[CurrentUser | None, Depends(optional_user)]
 AdminDep = Annotated[CurrentUser, Depends(require_admin)]
 EditorDep = Annotated[CurrentUser, Depends(require_editor)]
+IdempotencyKey = Annotated[str, Depends(require_idempotency_key)]
