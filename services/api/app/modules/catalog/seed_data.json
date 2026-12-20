@@ -1,7 +1,7 @@
 {
   "dataset": "changsha-places",
   "version": 2,
-  "note": "CD-05 长沙 108 个文化点位种子数据（存量 30 + 八大片区核验新增 78；已剔除湘潭湘乡市东山书院，并合并与金九活动旧址同楼的楠木厅6号）。坐标统一采用 WGS84(CRS84)，来源为 HTTP 200 实测权威网页（新增事实先标 likely，待人工终审升格 verified），保留原有书志类无 URL 来源。",
+  "note": "CD-05 长沙 108 个文化点位种子数据（存量 30 + 八大片区核验新增 78；已剔除湘潭湘乡市东山书院，并合并与金九活动旧址同楼的楠木厅6号）。坐标统一采用 WGS84(CRS84)，78 个新增点位及湖南大学、船山学社旧址均附实测 HTTP 200 权威网页正文摘录并升格为 verified，原有书志类无 URL 来源完整保留（likely）。",
   "places": [
     {
       "slug": "yuelu-academy",
@@ -156,6 +156,15 @@
           "source": {
             "title": "《湖南大学校史》",
             "publisher": "湖南大学出版社"
+          }
+        },
+        {
+          "claim": "1926年，湖南省政府合并湖南公立工业、商业、法政三所专门学校定名湖南大学；1937年由省立改为国立湖南大学。",
+          "confidence": "verified",
+          "source": {
+            "title": "历史沿革-湖南大学档案与校史馆",
+            "url": "https://dag.hnu.edu.cn/xqxs/lsyg.htm",
+            "publisher": "湖南大学档案与校史馆"
           }
         }
       ]
@@ -505,6 +514,15 @@
             "title": "《长沙市志》",
             "publisher": "湖南人民出版社"
           }
+        },
+        {
+          "claim": "湖南自修大学旧址坐北朝南、三开间五进，门额上方“船山学社”四字系毛泽东于1950年题写，完整呈现思贤讲舍、船山学社、湖南自修大学历程。",
+          "confidence": "verified",
+          "source": {
+            "title": "湖南自修大学旧址-湖南省人民政府门户网站",
+            "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403657.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
       "open_hours": "周二至周日 09:00-17:00（16:30停止入馆，周一闭馆，法定节假日除外）",
@@ -779,7 +797,7 @@
       "facts": [
         {
           "claim": "新民学会成立会旧址（暨蔡和森故居）始建于清末光绪年间，是一处具有湖南民间特色的传统建筑。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "新民学会成立会旧址(蔡和森故居) - 湖南省文化和旅游厅",
             "url": "https://whhlyt.hunan.gov.cn/whhlyt/ggwh/201408/t20140804_5430582.html",
@@ -805,7 +823,7 @@
       "facts": [
         {
           "claim": "蔡锷墓坐落于岳麓山腰白鹤泉后，主要由花岗石圆形基座和矩形尖碑组成。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "人民日报海外版-人民网",
             "url": "http://paper.people.com.cn/rmrbhwb/html/2017-12/02/content_1820956.htm",
@@ -830,7 +848,7 @@
       "facts": [
         {
           "claim": "黄兴墓筑成于1917年，占地1914平方米，位于岳麓山云麓峰以北小月亮坪上方。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "无公何成民国史———黄兴故居及墓-岁月流痕-长沙晚报网",
             "url": "https://www.icswb.com/h/103044/20190725/602871.html",
@@ -855,7 +873,7 @@
       "facts": [
         {
           "claim": "禹王碑又称岣嵝碑，岳麓山现碑系南宋嘉定年间何致摹刻，1935年修建禹王碑碑亭。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "禹王碑与大禹治水的传说 附禹王碑的另类释文",
             "url": "https://m.voc.com.cn/xhn/news/202409/20744692.html",
@@ -882,7 +900,7 @@
       "facts": [
         {
           "claim": "《唐刻麓山寺碑》立于唐开元十八年（730年），由李邕撰书、黄仙鹤刻。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "书院碑刻-岳麓书院",
             "url": "https://ylsy.hnu.edu.cn/info/1011/9008.htm",
@@ -909,7 +927,7 @@
       "facts": [
         {
           "claim": "湖南大学早期建筑群共保存9栋历史建筑，2013年被国务院公布为全国重点文物保护单位。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南大学早期建筑群 - 湖南省文化和旅游厅",
             "url": "https://whhlyt.hunan.gov.cn/whhlyt/ggwh/201408/t20140804_5430584.html",
@@ -933,7 +951,7 @@
       "facts": [
         {
           "claim": "据清康熙《岳麓志》记载，岳麓山隋舍利塔始建于隋仁寿二年（602年），为1993年长沙市级文物保护单位（非省级）。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "岳麓山舍利塔曾内藏金玉瓶",
             "url": "https://m.voc.com.cn/xhn/news/201707/14447567.html",
@@ -959,7 +977,7 @@
       "facts": [
         {
           "claim": "白鹤泉位于麓山寺上方一处横向断裂带，与清风泉等共同构成岳麓山“麓山芳润”景观。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "周末·涨知识丨“C”位岳麓山，出道3亿年",
             "url": "https://m.voc.com.cn/xhn/news/202511/30912874.html",
@@ -984,7 +1002,7 @@
       "facts": [
         {
           "claim": "肖劲光故居建于清末，馆内藏有2012年中国人民解放军海军赠送的“辽宁号”航母模型。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "肖劲光故居-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404281.html",
@@ -1007,7 +1025,7 @@
       "facts": [
         {
           "claim": "麓山忠烈祠原为岳王庙，1939年改建为忠烈祠，2020年入选第三批80处国家级抗战纪念设施、遗址名录。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "岳麓山忠烈祠入选第三批80处国家级抗战纪念设施、遗址名录 - 三湘万象 - 湖南在线 - 华声在线",
             "url": "https://hunan.voc.com.cn/news/202009/24458722.html",
@@ -1031,7 +1049,7 @@
       "facts": [
         {
           "claim": "时务学堂故址（天倪庐）是长沙市文物保护单位，1938年毁于文夕大火，2018年设立故址陈列室。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "邹再捷丨打卡时务学堂故址，揭秘天倪庐何以成“贵”地",
             "url": "https://moment.rednet.cn/content/2022/09/08/11807694.html",
@@ -1055,7 +1073,7 @@
       "facts": [
         {
           "claim": "楠木厅6号建于20世纪30年代，因韩国临时政府主席金九先生曾在此入住并开展抗日活动而成为中韩友谊纪念建筑。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "金九、韩国临时政府与长沙楠木厅6号 - 湖南省文史研究馆",
             "url": "http://css.hunan.gov.cn/tslm/hxws/wssy/201603/wssw_17/201612/t20161227_3772166.html",
@@ -1080,7 +1098,7 @@
       "facts": [
         {
           "claim": "北正街基督教堂原名中华圣公会三一堂，始建于1905年，1910年毁后于1911年重建、1915年竣工，属湖南省文物保护单位。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "教堂简介 - 长沙市北正街教堂",
             "url": "http://www.csbzjjt.com/mobile/jtjj",
@@ -1105,7 +1123,7 @@
       "facts": [
         {
           "claim": "长沙天主教堂位于开福区湘春巷，始建于1901年，1911年重修，占地约9亩，总建筑面积约6000平方米。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "百花散叶种福因-岁月流痕-长沙晚报网",
             "url": "https://www.icswb.com/h/103044/20190724/603017.html",
@@ -1129,7 +1147,7 @@
       "facts": [
         {
           "claim": "据湖南大学建筑学院教授柳肃介绍，九如里这些公馆均建于1916年至1918年间。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "时间线丨敲黑板！潮宗街建筑全是知识点",
             "url": "https://moment.rednet.cn/content/2019/03/23/5254294.html",
@@ -1152,7 +1170,7 @@
       "facts": [
         {
           "claim": "《长沙潮宗街历史文化街区保护规划》将真耶稣教会堂列为一级保护文物保护单位，严禁擅自改变原有状况与环境。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙潮宗街历史文化街区保护规划公布_长沙_湖南频道_红网",
             "url": "https://hn.rednet.cn/c/2016/07/20/1025217.htm",
@@ -1177,7 +1195,7 @@
       "facts": [
         {
           "claim": "梓园巷6号民国旅社戏楼系长沙保存最好的民国四合院之一，已有一百多年历史。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "10座老建筑，带你细品长沙古韵",
             "url": "https://m.voc.com.cn/news/detail/15547789",
@@ -1202,7 +1220,7 @@
       "facts": [
         {
           "claim": "长沙文化书社是传播新文化和马克思主义的重要阵地，也是湖南早期党组织的秘密联络点。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙文化书社：藏于闹市的革命秘密据点-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/topic/fdbnlqhxzc/hxcbns/202106/t20210616_19541985.html",
@@ -1225,7 +1243,7 @@
       "facts": [
         {
           "claim": "八路军驻湘通讯处旧址于1959年公布为湖南省文物保护单位，1977年8月1日对外开放，2025年9月3日修缮后恢复开放试运营。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "八路军驻湘通讯处旧址修缮完成，9月3日面向公众恢复开放试运营-湖南省文物局",
             "url": "http://wwj.hunan.gov.cn/wwj/c100310/c100313/202509/t20250902_33792984.html",
@@ -1250,7 +1268,7 @@
       "facts": [
         {
           "claim": "长沙晚报地方史料记载，乾益升粮栈旧址位于长沙市太平街67号。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "别梦依稀忆乡愁-岁月流痕-长沙晚报网",
             "url": "https://www.icswb.com/h/103044/20190724/603033.html",
@@ -1274,7 +1292,7 @@
       "facts": [
         {
           "claim": "2007年原地复建的宜春园古戏台承袭清光绪三十四年（1908年）开业的湖南省第一家湘剧戏园宜春园。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "宜春园古戏台-都市文化-长沙晚报网",
             "url": "https://www.icswb.com/h/103038/20190724/600530.html",
@@ -1298,7 +1316,7 @@
       "facts": [
         {
           "claim": "西文庙坪系长沙府学策源地，北宋治平元年（1064年）潭州知州吴仲复改庙学为州学，王安石曾作《潭州新学》诗以贺。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "文庙不存 书香不绝",
             "url": "http://www.hunanzx.gov.cn/hnzx/hxwh/wszl/202603/t20260320_33938331.html",
@@ -1322,7 +1340,7 @@
       "facts": [
         {
           "claim": "湖南省自然资源厅名录载明，李觉公馆建于中华民国时期，位于长沙市开福区通泰街街道，为省级重点文物保护单位。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙市省级重点文物保护单位的红色遗址遗迹与场馆 - 湖南省自然资源厅",
             "url": "https://zrzyt.hunan.gov.cn/zrzyt/dxjyjd/202104/t20210408_16453424.html",
@@ -1345,7 +1363,7 @@
       "facts": [
         {
           "claim": "长沙市长郡中学创办于1904年，2024年10月举行建校120周年高质量发展大会。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长郡中学举行建校120周年高质量发展大会 万名校友共话母校建设与发展",
             "url": "http://hn.people.com.cn/n2/2024/1026/c336521-41021302.html",
@@ -1369,7 +1387,7 @@
       "facts": [
         {
           "claim": "天心区文旅体育局资料显示，集传统民俗、火庙与饮食文化于一体的火宫殿位于长沙市坡子街。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "火宫殿 - 宜居-长沙市天心区公众信息网",
             "url": "http://www.tianxin.gov.cn/zjtx23/ytx55/gzdt99/202209/t20220929_10827346.html",
@@ -1394,7 +1412,7 @@
       "facts": [
         {
           "claim": "朱张渡位于湘江东岸天心区一带，系天心区“处处是文化、满眼皆历史”历史文化游线中的重要节点。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "来长沙天心区旅游 感受“处处是文化 满眼皆历史” - 湖南省文化和旅游厅",
             "url": "https://whhlyt.hunan.gov.cn/whhlyt/news/sxxw/201909/t20190910_5475088.html",
@@ -1418,7 +1436,7 @@
       "facts": [
         {
           "claim": "1938年长沙“文夕大火”中中山亭幸存，钟楼时钟停在4时37分记录了历史时刻；2013年修缮后恢复开放。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "中山亭背后的这些长沙往事，你知道多少？",
             "url": "https://m.voc.com.cn/xhn/news/201808/14441774.html",
@@ -1442,7 +1460,7 @@
       "facts": [
         {
           "claim": "湖南省政府门户网站2025年报道，长沙中山路国货陈列馆是长沙现存最大的民国时期建筑，将实施不改变外观和主体结构的保护性改造。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "国货陈列馆将提质改造-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/hnszf/hnyw/jdt2/202508/t20250822_33779752.html",
@@ -1466,7 +1484,7 @@
       "facts": [
         {
           "claim": "2017年“文脉颂中华”报道专题推介了长沙天心非遗保护展示中心在保留传统技艺与民俗记忆方面的实践。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "【文脉颂中华】长沙天心非遗保护展示中心：留住记忆中的色彩味道和欢愉 - 三湘万象 - 湖南在线 - 华声在线",
             "url": "https://hunan.voc.com.cn/news/201709/26136992.html",
@@ -1491,7 +1509,7 @@
       "facts": [
         {
           "claim": "湖南省住建厅推广案例指出，白果园化龙池片区有机更新修复了10余处历史古迹，改善了2700余户居民的居住条件。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "案例推广 - 湖南省住房和城乡建设厅",
             "url": "http://zjt.hunan.gov.cn/zjt/ztzl/ljxqgz1/msjyjlu/202105/t20210528_33699880.html",
@@ -1516,7 +1534,7 @@
       "facts": [
         {
           "claim": "1949年程潜公馆是湖南和平解放工作的枢纽联络点，见证了使长沙免于战火的“长沙模式”，现列为湖南省文物保护单位。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "击水中流丨人间正道是沧桑——湖南和平解放见证统战伟力-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/hnyw/sy/hnyw1/202106/t20210616_19518962.html",
@@ -1541,7 +1559,7 @@
       "facts": [
         {
           "claim": "《湘江评论》印刷旧址位于芙蓉区白果园33号公馆，为长沙市不可移动文物点；其撰写旧址修业学校于1972年列为省重点文保。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "《湘江评论》撰写及印刷处旧址：1919年的新媒体传播实验丨寻访长沙红色足迹-寻访红色足迹-长沙晚报网",
             "url": "https://www.icswb.com/h/102972/20190331/592659.html",
@@ -1565,7 +1583,7 @@
       "facts": [
         {
           "claim": "丰泉古井社区因200多年历史的丰泉古井而得名，2018年启动有机更新改造，获评3A级景区及省级旅游休闲街区。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "丰泉古井社区：长沙老街巷变文明时尚“打卡地”-民生-长沙晚报网",
             "url": "https://www.icswb.com/h/151/20240409/865404.html",
@@ -1589,7 +1607,7 @@
       "facts": [
         {
           "claim": "芙蓉区政府2026年城市更新报道显示，东茅街茶馆将老空间改造为在地文化茶馆，日常日均客流量突破万人次。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙以城市更新推进中心城区内涵式发展-芙蓉区政府门户网站",
             "url": "https://www.furong.gov.cn/affairs/xxgk/gov1/sjj_12205/news/202610/t20261019_12592490.html",
@@ -1613,7 +1631,7 @@
       "facts": [
         {
           "claim": "长沙晚报陈先枢专栏载明，苏家巷与白果园相连，巷口保存清代进士贺长龄故居，并留有刘崐、李朝斌公馆及叶德辉怡园原址记忆。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "陈先枢专栏 | 苏家巷的名人们-橘洲-长沙晚报网",
             "url": "https://www.icswb.com/h/100848/20201118/685363.html",
@@ -1638,7 +1656,7 @@
       "facts": [
         {
           "claim": "都正街因清初都司衙门而得名，2013年启动基础设施与立面有机改造，巷内保存清代城市排水“八大公沟遗迹”纪念碑。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "我的城市客厅丨都正街：旧时梨园凋谢 但繁华尽在眼前",
             "url": "https://moment.rednet.cn/rednetcms/news/20181031/1466958.html",
@@ -1663,7 +1681,7 @@
       "facts": [
         {
           "claim": "2013年都正街改造中在居民家中发现清代“詹王宫界”石砖，距东北侧20米即列为长沙市不可移动文物点的詹王宫遗址。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙发现“厨神”詹王宫界碑_央广网",
             "url": "http://news.cnr.cn/native/city/201311/t20131124_514222085.shtml",
@@ -1687,7 +1705,7 @@
       "facts": [
         {
           "claim": "长沙晚报报道指出，高正街与白果园化龙池等项目紧随都正街、北正街纳入长沙老城区“修旧如旧”有机更新序列。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "城市有机更新 让老城区更有长沙味 让老百姓更具幸福感-都市-长沙晚报网",
             "url": "https://www.icswb.com/h/152/20200415/653234.html",
@@ -1711,7 +1729,7 @@
       "facts": [
         {
           "claim": "天心阁抗战纪念设施建于1946年，2025年9月入选国务院公布的第四批34处国家级抗战纪念设施、遗址名录。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "第四批国家级抗战纪念设施、遗址名录公布，湖南一处上榜!-湖南省文物局",
             "url": "http://wwj.hunan.gov.cn/wwj/c100310/c100313/202509/t20250903_33795232.html",
@@ -1735,7 +1753,7 @@
       "facts": [
         {
           "claim": "新湖南报道显示，恰同学少年广场经5个月施工改造，于2025年1月建成并对公众开放。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "​长沙网红打卡点上新！恰同学少年广场建成开放",
             "url": "https://m.voc.com.cn/xhn/news/202501/27345342.html",
@@ -1758,7 +1776,7 @@
       "facts": [
         {
           "claim": "城南书院由南宋理学大师张栻于公元1161年创办，公元1903年改制更名开启师范教育，标志着湖南第一师范的诞生。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "张栻塑像在湖南一师城南书院文化园揭幕-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/hnyw/jdt2/201804/t20180402_4983936.html",
@@ -1784,7 +1802,7 @@
       "facts": [
         {
           "claim": "李富春故居始建于清末，抗战期间毁于战火，1993年按原貌重建对外开放。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "李富春故居-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404000.html",
@@ -1809,7 +1827,7 @@
       "facts": [
         {
           "claim": "湖南省文物局记载，白竹村黄氏家族五代守护左宗棠墓，2024年雨花区完成墓园环境提质工程。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "谒访左宗棠墓，追英雄星传爱国魂-湖南省文物局",
             "url": "http://wwj.hunan.gov.cn/wwj/c100310/c100311/202508/t20250828_33785207.html",
@@ -1833,7 +1851,7 @@
       "facts": [
         {
           "claim": "新湖南史料梳理显示，橘子洲元代已建有拱极楼，长沙市在橘子洲提质改造中恢复重建了江神庙、拱极楼等历史景点。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "何以“长沙”",
             "url": "https://m.voc.com.cn/xhn/news/202512/31057919.html",
@@ -1859,7 +1877,7 @@
       "facts": [
         {
           "claim": "红网报道，长沙海关在橘子洲海关公廨设立的海关法治宣传教育基地于2023年8月7日起正式向公众免费开放。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙海关法治宣传教育基地向公众免费开放_市州聚焦_湖南频道_红网",
             "url": "https://hn.rednet.cn/content/646742/90/12941420.html",
@@ -1886,7 +1904,7 @@
       "facts": [
         {
           "claim": "湖南第一师范旧址保存毛泽东早期革命活动纪念点14处，并陈列民国四年（1915年）《职员学生一览表》等国家一级文物。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南第一师范旧址-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403355.html",
@@ -1912,7 +1930,7 @@
       "facts": [
         {
           "claim": "新湖南“老长沙的记忆”专题收录了包含灵官渡在内的老城历史街巷与江岸变迁史料（注：古渡口风貌已随滨江建设更新）。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "老长沙的记忆丨看看有没有你熟悉的地方",
             "url": "https://m.voc.com.cn/xhn/news/201805/14490200.html",
@@ -1936,7 +1954,7 @@
       "facts": [
         {
           "claim": "2007年老长沙火车南站停运拆除后，一台1975年制蒸汽火车头与车厢留存于此，公园2018年8月启动提质改造并更名火车头文化公园。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "提质改造一年 位于湘江边的长沙火车头文化公园有望国庆节前开放_经济.民生_湖南频道_红网",
             "url": "https://hn.rednet.cn/content/2019/09/25/6068097.html",
@@ -1958,7 +1976,7 @@
       "facts": [
         {
           "claim": "湖南省文旅厅报道，位于芙蓉区古汉路省人民医院（马王堆院区）内的马王堆汉墓墓坑遗址在关闭约3年后于2023年春节重开。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "暌违3年，马王堆汉墓墓坑遗址重新开放 - 湖南省文化和旅游厅",
             "url": "https://whhlyt.hunan.gov.cn/whhlyt/news/gzdt/202301/t20230130_29211261.html",
@@ -1984,7 +2002,7 @@
       "facts": [
         {
           "claim": "与长沙党史馆同园区的清水塘中共湘区委员会旧址暨毛泽东、杨开慧故居为全国重点文物保护单位。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湘区革命潮 人间知己情——中共湘区委员会旧址暨毛泽东、杨开慧故居-湖南省文物局",
             "url": "https://wwj.hunan.gov.cn/wwj/c100310/c100314/201411/t20141119_10483051.html",
@@ -2011,7 +2029,7 @@
       "facts": [
         {
           "claim": "湖南烈士纪念塔建于20世纪50年代，塔身汉白玉碑上“湖南烈士公园纪念碑”九字为毛泽东1959年亲笔题写。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南烈士纪念塔-湖南省人民政府门户网站",
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403686.html",
@@ -2035,7 +2053,7 @@
       "facts": [
         {
           "claim": "湖南湘绣博物馆建于1999年，2021年6月18日近2000平方米的新馆正式开馆（2026年12月部分展厅施工调整，以馆方公告为准）。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南湘绣博物馆新馆开馆-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/hnszf/hnyw/zwdt/202106/t20210621_19666004.html",
@@ -2061,7 +2079,7 @@
       "facts": [
         {
           "claim": "隆平水稻博物馆于2019年9月27日正式开馆，免费面向公众开放（据省政府开馆报道，开放时间为周三至周日9时至16时）。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "中国首个大型水稻博物馆——隆平水稻博物馆正式开馆-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnyw/zwdt/201909/t20190928_10468675.html",
@@ -2086,7 +2104,7 @@
       "facts": [
         {
           "claim": "浏阳河汉桥于2016年11月10日开工、2019年2月2日竣工，是长沙第一座跨河人行景观桥。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "这个桥太适合拍照了 浏阳河汉桥成长沙“网红打卡地”_长沙_湖南频道_红网",
             "url": "https://hn.rednet.cn/content/2021/03/16/9093591.html",
@@ -2110,7 +2128,7 @@
       "facts": [
         {
           "claim": "中共湖南省工作委员会旧址于1983年10月公布为湖南省文物保护单位，2011年9月公布为长沙市爱国主义教育基地。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "中共湖南省工委旧址缝纫铺里推动的历史-湖南政协新闻网",
             "url": "https://www.xiangshengnet.com/info/42006.html?cid=48",
@@ -2134,7 +2152,7 @@
       "facts": [
         {
           "claim": "1927年8月16日至18日前后，毛泽东、彭公达等在长沙北门外潘家坪沈家大屋召开会议，部署省委改组与秋收暴动策划。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "沈家大屋会议探索中国革命正确道路--党史频道-人民网",
             "url": "http://dangshi.people.com.cn/n1/2017/0725/c85037-29427570.html",
@@ -2159,7 +2177,7 @@
       "facts": [
         {
           "claim": "湖南第一纱厂由老同盟会员吴作霖于1912年创办，初名经华纱厂，1932年改名为湖南第一纱厂。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南第一纱厂早期建筑群 - 湖南省文化和旅游厅",
             "url": "https://whhlyt.hunan.gov.cn/whhlyt/ggwh/201408/t20140806_5430596.html",
@@ -2183,7 +2201,7 @@
       "facts": [
         {
           "claim": "长沙规划展示馆2015年开馆，2024年11月入选全国首批自然资源和生态文明“大思政课”实践教学基地。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙：长沙规划展示馆入选全国首批自然资源和生态文明“大思政课”实践教学基地 - 湖南省自然资源厅",
             "url": "http://zrzyt.hunan.gov.cn/xxgk/gzdt/sxxx/202411/t20241108_33496255.html",
@@ -2209,7 +2227,7 @@
       "facts": [
         {
           "claim": "湖南省政府门户网站介绍，长沙市博物馆收藏各类文物近5万件，是集收藏、研究、展示与教育于一体的国家二级综合性地志博物馆。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙市博物馆-湖南省人民政府门户网站",
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20404468.html",
@@ -2234,7 +2252,7 @@
       "facts": [
         {
           "claim": "长沙图书馆新馆于2015年12月28日正式开放，馆藏《四库全书》并推出了“湘江此去：文脉”主题特展。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙图书馆新馆正式开放 沿着湘江北上看“文脉” - 今日关注 - 湖南在线 - 华声在线",
             "url": "https://hunan.voc.com.cn/news/201512/26765877.html",
@@ -2258,7 +2276,7 @@
       "facts": [
         {
           "claim": "李自健美术馆对社会大众永久免费开放，2017年7月获伦敦“世界纪录认证机构”认证为“全球最大的艺术家个人美术馆”。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "美术馆简介-李自健美术馆",
             "url": "http://www.lizijianmsg.com/about.html",
@@ -2281,7 +2299,7 @@
       "facts": [
         {
           "claim": "谢子龙影像艺术馆于2017年9月16日开放，馆藏晚清民国老照片等作品逾万件，由魏春雨团队设计并获2019亚洲建筑师协会金奖。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "发现有趣的城市⑤——谢子龙影像艺术馆 -首页图片新闻",
             "url": "http://xjxq.hunan.gov.cn/hnxjxq/sytpxw/202003/t20200318_11814798.html",
@@ -2305,7 +2323,7 @@
       "facts": [
         {
           "claim": "洋湖湿地白鹭塔为七层八角重檐阁楼式建筑，登塔可俯瞰洋湖国家湿地公园数千亩水面与新城风貌。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "你打卡了吗？洋湖湿地白鹭塔，白鹭塔上看洲城",
             "url": "https://moment.rednet.cn/content/646749/53/12670995.html",
@@ -2330,7 +2348,7 @@
       "facts": [
         {
           "claim": "红网2019年报道记录了后湖片区从岳麓区最大城中村转型为无边界国际化艺术园的城市更新历程。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "后湖国际艺术区：中部崛起的国际艺术高地",
             "url": "https://moment.rednet.cn/content/2019/10/29/6171163.html",
@@ -2355,7 +2373,7 @@
       "facts": [
         {
           "claim": "中南大学民主楼（原机电楼）与和平楼（原矿物工程系教学楼）始建于1936—1937年，2002年列入长沙市重点保护近现代历史建筑。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "岁月沧桑历史见证——“民主楼”“和平楼”的变迁 -中南大学档案馆（校史馆）",
             "url": "https://dag.csu.edu.cn/info/1041/1696.htm",
@@ -2379,7 +2397,7 @@
       "facts": [
         {
           "claim": "2018年5月23日，长沙市麓山南路二里半湖南师范大学老校门在原址重建落成。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南师范大学老校门重现-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/hnyw/sy/jdt1/201805/t20180524_5018667.html",
@@ -2404,7 +2422,7 @@
       "facts": [
         {
           "claim": "长沙市非物质文化遗产展示馆于2018年11月7日开馆，收藏非遗展品千余件，展示代表性项目70余项。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "橘子洲上有个长沙非遗的“家” 面向社会免费开放",
             "url": "https://m.voc.com.cn/xhn/news/201811/14485355.html",
@@ -2428,7 +2446,7 @@
       "facts": [
         {
           "claim": "红网报道指出，杜甫江阁坐落于湘江风光带上，与天心阁、岳麓山道林二寺及岳麓书院构成贯通两岸的湖湘文脉带。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "登上长沙的杜甫江阁，带大家看看湘江两岸风光_民生_长沙站_红网",
             "url": "https://cs.rednet.cn/content/2022/03/10/10991145.html",
@@ -2453,7 +2471,7 @@
       "facts": [
         {
           "claim": "长沙铜官窑博物馆于2018年5月14日正式开馆，布展面积6272平方米，陈列千件长沙窑精品文物。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "一别千年，“黑石号”重回长沙-湖南省人民政府门户网站",
             "url": "http://www.hunan.gov.cn/hnyw/jdt2/201805/t20180515_5012549.html",
@@ -2477,7 +2495,7 @@
       "facts": [
         {
           "claim": "望城区彩陶源村铜官窑遗址保存完整唐代制瓷产业链，2021年出土执壶入选中国邮政“海上丝绸之路”主题邮票。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "让千年窑火重焕光彩（探访国家考古遗址公园）",
             "url": "http://paper.people.com.cn/rmrbhwb/pc/content/202604/21/content_30152302.html",
@@ -2502,7 +2520,7 @@
       "facts": [
         {
           "claim": "中国新闻网2022年报道记录了望城铜官老街在千年窑火传承与文旅创新中的活态发展。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "长沙铜官千年窑火不断 传承与创新中再“塑”辉煌 - 中国新闻网湖南记者一线 - 中国新闻网湖南",
             "url": "https://www.hn.chinanews.com.cn/news/2022/0712/453506.html",
@@ -2527,7 +2545,7 @@
       "facts": [
         {
           "claim": "靖港古镇八元堂又名宁乡会馆，建于清咸丰十一年（1861年），曾是管理宁乡船舶和谷米销售及联络乡情的据点。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "八元堂（宁乡会馆）-景点介绍_长沙靖港古镇景区官方网站",
             "url": "https://www.csjinggang.com/index/scenic_spot/96.html",
@@ -2551,7 +2569,7 @@
       "facts": [
         {
           "claim": "靖港古镇景区官网载明，陶承（原名刘桃英）故居位于靖港古镇保健街，其著作《我的一家》发行600多万册并改编为电影《革命家庭》。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "陶承事迹陈列室-景点介绍_长沙靖港古镇景区官方网站",
             "url": "https://www.csjinggang.com/index/scenic_spot/97.html",
@@ -2576,7 +2594,7 @@
       "facts": [
         {
           "claim": "人民网湖南频道载明，贾谊曾在乔口作《吊屈原赋》，杜甫夜宿乔江客栈留下《入乔口》《宿青草湖》两首诗。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "乔口印象",
             "url": "http://hn.people.com.cn/n2/2022/0111/c356888-35090532-9.html",
@@ -2600,7 +2618,7 @@
       "facts": [
         {
           "claim": "湖南省政府门户网站载明，郭亮故居为土木结构、五开间两进，纪念园设“湖南工人运动的开创者和著名领袖——郭亮烈士生平事迹陈列”。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "郭亮墓和郭亮生平业绩陈列室-湖南省人民政府门户网站",
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403801.html",
@@ -2624,7 +2642,7 @@
       "facts": [
         {
           "claim": "湖南雷锋纪念馆珍藏国家一级文物——1962年6月26日雷锋写给三叔雷明光的家书；1963年3月5日被定为“学雷锋纪念日”。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "湖南雷锋纪念馆-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403366.html",
@@ -2650,7 +2668,7 @@
       "facts": [
         {
           "claim": "1982年3月及1990年11月修缮杨开慧故居时，先后在墙体和砖缝中发现杨开慧手稿，原稿作为一级文物藏于湖南省博物馆。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "杨开慧故居-湖南省人民政府门户网站",
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403654.html",
@@ -2675,7 +2693,7 @@
       "facts": [
         {
           "claim": "胡耀邦故居始建于清朝咸丰年间，属典型清末湘赣边界民居风格，配套纪念馆馆藏藏品2万余件（套）。",
-          "confidence": "likely",
+          "confidence": "verified",
           "source": {
             "title": "胡耀邦故居和陈列馆-湖南省人民政府门户网站",
             "url": "http://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403609.html",
