@@ -18,6 +18,7 @@ from app.modules.routes.models import (
     RouteDraft,
     RouteIdempotencyRecord,
     RouteNode,
+    RouteStatus,
     RouteVersion,
 )
 
@@ -190,3 +191,27 @@ class RoutesRepository:
         self.db.add(route)
         self.db.flush()
         return route
+
+    def list_published_routes_by_author(
+        self, *, author_id: uuid.UUID
+    ) -> list[tuple[Route, RouteVersion]]:
+        """按作者查当前处于已发布态的稳定路线及其线上版本，按最近发布/更新时间倒序。
+
+        以稳定主表 routes 的 status=published 且 current_version_id 非空为准：
+        未发布草稿与已下线（mark_route_unpublished 清空状态与指针）的路线均被严格排除。
+        """
+        stmt = (
+            select(Route, RouteVersion)
+            .join(RouteVersion, RouteVersion.id == Route.current_version_id)
+            .where(
+                Route.author_id == author_id,
+                Route.status == RouteStatus.PUBLISHED,
+                Route.current_version_id.is_not(None),
+            )
+            .order_by(
+                Route.updated_at.desc(),
+                Route.created_at.desc(),
+                Route.id.desc(),
+            )
+        )
+        return [(route, version) for route, version in self.db.execute(stmt)]

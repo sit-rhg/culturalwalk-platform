@@ -73,6 +73,15 @@ class CatalogRepository:
     def get_place(self, place_id: uuid.UUID) -> Place | None:
         return self.db.get(Place, place_id)
 
+    def list_verified_places(self) -> list[Place]:
+        """按录入顺序返回全部已核验点位（随默认 relationship 加载 facts 与 source）。"""
+        stmt = (
+            select(Place)
+            .where(Place.status == PlaceStatus.VERIFIED)
+            .order_by(Place.created_at, Place.id)
+        )
+        return list(self.db.scalars(stmt))
+
     def place_names(self, place_ids: list[uuid.UUID]) -> dict[str, str]:
         """批量取地名。不过滤 status：审核要对比的草稿点位可能还没 VERIFIED。"""
         if not place_ids:

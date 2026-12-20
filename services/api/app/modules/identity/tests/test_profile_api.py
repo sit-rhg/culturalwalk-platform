@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.modules.identity.models import STATUS_DISABLED
 from app.modules.moderation.models import Publication, PublicationState
 from app.modules.routes.models import DraftState, RouteDraft, RouteVersion
+from app.modules.routes.service import RoutesService
 
 # 与 conftest 种的两个账号一致（conftest 里是字符串常量，这里用 UUID 方便落库）
 ADMIN_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -70,6 +71,7 @@ def _published_route(
     db.add(version)
     db.flush()
     if route_id is not None and publication_state is not None:
+        published_at = created_at or datetime(2026, 1, 1, tzinfo=UTC)
         db.add(
             Publication(
                 submission_id=uuid.uuid4(),
@@ -78,9 +80,20 @@ def _published_route(
                 content_hash=version.content_hash,
                 state=publication_state,
                 published_by=owner_id,
-                published_at=created_at or datetime(2026, 1, 1, tzinfo=UTC),
+                published_at=published_at,
             )
         )
+        db.flush()
+        routes_service = RoutesService(db)
+        route = routes_service.sync_published_route(
+            route_id=route_id,
+            version=version,
+            draft=draft,
+            published_by=owner_id,
+        )
+        route.updated_at = published_at
+        if publication_state is PublicationState.UNPUBLISHED:
+            routes_service.mark_route_unpublished(route_id=route_id)
         db.flush()
     return version
 
@@ -201,3 +214,74 @@ def test_非法用户id返回404而不是422(client: TestClient) -> None:
     resp = client.get(f"{API}/not-a-uuid/profile")
     assert resp.status_code == 404, resp.text
     assert resp.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_真实发布与下线接口实时同步到作者公开主页(
+    client: TestClient,
+    user_headers: dict[str, str],
+    admin_headers: dict[str, str],
+) -> None:
+    """走真实草稿→提交→审核→发布→下线 HTTP 链路，验证公开主页通过 RoutesService 精确联动。"""
+    created = client.post(
+        "/api/v1/route-drafts",
+        headers={**user_headers, "Idempotency-Key": f"draft-{uuid.uuid4().hex[:12]}"},
+        json={"title": "湘江岸线漫步", "summary": "从杜甫江阁到橘子洲头", "theme_tags": ["江景"]},
+    )
+    assert created.status_code == 201, created.text
+    draft_id = created.json()["id"]
+
+    submitted = client.post(
+        f"/api/v1/route-drafts/{draft_id}/submit",
+        headers={**user_headers, "Idempotency-Key": f"sub-{uuid.uuid4().hex[:12]}"},
+        json={"note": "请审核"},
+    )
+    assert submitted.status_code == 201, submitted.text
+    submission = submitted.json()
+
+    tasks_resp = client.get("/api/v1/review/tasks", headers=admin_headers, params={"limit": 50})
+    assert tasks_resp.status_code == 200, tasks_resp.text
+    task_id = next(
+        item["id"]
+        for item in tasks_resp.json()["items"]
+        if item["submission_id"] == submission["id"]
+    )
+    claimed = client.post(
+        f"/api/v1/review/tasks/{task_id}/claim",
+        headers={**admin_headers, "Idempotency-Key": f"claim-{uuid.uuid4().hex[:12]}"},
+    )
+    assert claimed.status_code == 200, claimed.text
+
+    decided = client.post(
+        f"/api/v1/review/tasks/{task_id}/decision",
+        headers={**admin_headers, "Idempotency-Key": f"dec-{uuid.uuid4().hex[:12]}"},
+        json={"action": "approve"},
+    )
+    assert decided.status_code == 200, decided.text
+
+    published = client.post(
+        f"/api/v1/submissions/{submission['id']}/publish",
+        headers={**admin_headers, "Idempotency-Key": f"pub-{uuid.uuid4().hex[:12]}"},
+        json={
+            "version_id": submission["version_id"],
+            "content_hash": submission["content_hash"],
+        },
+    )
+    assert published.status_code == 201, published.text
+    pub_body = published.json()
+    route_id = pub_body["route_id"]
+
+    profile_online = client.get(f"{API}/{USER_ID}/profile")
+    assert profile_online.status_code == 200
+    assert [item["id"] for item in profile_online.json()["published_routes"]] == [route_id]
+    assert profile_online.json()["published_routes"][0]["title"] == "湘江岸线漫步"
+
+    unpublished = client.post(
+        f"/api/v1/publications/{pub_body['id']}/unpublish",
+        headers={**admin_headers, "Idempotency-Key": f"unpub-{uuid.uuid4().hex[:12]}"},
+        json={"reason": "核对后暂时下线"},
+    )
+    assert unpublished.status_code == 200, unpublished.text
+
+    profile_offline = client.get(f"{API}/{USER_ID}/profile")
+    assert profile_offline.status_code == 200
+    assert profile_offline.json()["published_routes"] == []

@@ -11,6 +11,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -67,6 +68,31 @@ def _clean(value: str | None) -> str | None:
     return value.strip() or None
 
 
+@dataclass(frozen=True)
+class VerifiedPlaceFactView:
+    """跨模块只读事实视图：屏蔽 ORM 模型，保留价格估算与溯源所需字段。"""
+
+    claim: str
+    confidence: str
+    source_id: uuid.UUID | None
+    source_url: str | None
+
+
+@dataclass(frozen=True)
+class VerifiedPlaceView:
+    """跨模块只读点位视图：供 planner 候选加载等上层模块消费，不暴露 Place ORM。"""
+
+    id: uuid.UUID
+    name: str
+    district: str | None
+    lat: float | None
+    lon: float | None
+    summary: str | None
+    culture_tags: tuple[str, ...]
+    open_hours: str | None
+    facts: tuple[VerifiedPlaceFactView, ...]
+
+
 class CatalogService:
     """依赖注入的官方入口；外部模块只能通过它访问本模块能力。"""
 
@@ -117,6 +143,45 @@ class CatalogService:
             except ValueError:
                 continue
         return self.repo.place_names(parsed)
+
+    def list_verified_places_with_facts(self) -> list[VerifiedPlaceView]:
+        """返回全部已核验点位的只读快照（含全部非空事实与来源编号/链接）。
+
+        供 planner 等模块通过服务边界读取候选池，避免跨模块直接 import catalog.models。
+        """
+        views: list[VerifiedPlaceView] = []
+        for place in self.repo.list_verified_places():
+            facts: list[VerifiedPlaceFactView] = []
+            for fact in place.facts:
+                claim = str(getattr(fact, "claim", "") or "")
+                if not claim:
+                    continue
+                source = getattr(fact, "source", None)
+                source_url = str(source.url) if source is not None and source.url else None
+                facts.append(
+                    VerifiedPlaceFactView(
+                        claim=claim,
+                        confidence=str(
+                            getattr(getattr(fact, "confidence", None), "value", "unverified")
+                        ),
+                        source_id=getattr(fact, "source_id", None),
+                        source_url=source_url,
+                    )
+                )
+            views.append(
+                VerifiedPlaceView(
+                    id=place.id,
+                    name=place.name,
+                    district=place.district,
+                    lat=float(place.lat) if place.lat is not None else None,
+                    lon=float(place.lon) if place.lon is not None else None,
+                    summary=place.summary,
+                    culture_tags=tuple(str(tag) for tag in (place.culture_tags or [])),
+                    open_hours=place.open_hours,
+                    facts=tuple(facts),
+                )
+            )
+        return views
 
     # ---------- 幂等 ----------
 

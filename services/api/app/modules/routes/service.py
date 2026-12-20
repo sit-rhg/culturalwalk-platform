@@ -11,6 +11,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -110,6 +111,18 @@ def _now() -> datetime:
 def _as_utc(value: datetime) -> datetime:
     """SQLite 取回来是 naive，按 UTC 解释；否则和 aware 相减会抛 TypeError。"""
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class PublishedAuthorRoute:
+    """作者公开主页所需的已发布路线只读摘要（不向跨模块暴露 ORM 模型）。"""
+
+    route_id: uuid.UUID
+    title: str
+    summary: str | None
+    channel: str
+    theme_tags: tuple[str, ...]
+    duration_minutes: int | None
 
 
 class RoutesService:
@@ -764,6 +777,50 @@ class RoutesService:
         ):
             raise NotFound("路线不存在或尚未发布", code="ROUTE_NOT_FOUND")
         return route
+
+    def list_published_by_author(self, *, author_id: uuid.UUID) -> list[PublishedAuthorRoute]:
+        """返回某作者当前在线（已发布且未下线）的路线摘要列表，按发布/更新时间倒序。
+
+        供 identity 公开主页等外部模块通过服务边界只读消费，避免跨模块直查
+        routes / moderation 表。
+        """
+        items: list[PublishedAuthorRoute] = []
+        for route, version in self.repo.list_published_routes_by_author(author_id=author_id):
+            snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+            raw_title = snapshot.get("title")
+            title = (
+                raw_title.strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else route.title
+            )
+            raw_summary = snapshot.get("summary")
+            summary_candidate = raw_summary if isinstance(raw_summary, str) else route.summary
+            summary = (
+                summary_candidate
+                if isinstance(summary_candidate, str) and summary_candidate
+                else None
+            )
+            raw_tags = snapshot.get("theme_tags")
+            if isinstance(raw_tags, list):
+                tags = tuple(tag for tag in raw_tags if isinstance(tag, str))
+            else:
+                tags = tuple(tag for tag in (route.theme_tags or []) if isinstance(tag, str))
+            raw_duration = snapshot.get("duration_minutes")
+            if isinstance(raw_duration, int) and not isinstance(raw_duration, bool):
+                duration: int | None = raw_duration
+            else:
+                duration = route.duration_minutes
+            items.append(
+                PublishedAuthorRoute(
+                    route_id=route.id,
+                    title=title,
+                    summary=summary,
+                    channel=route.channel,
+                    theme_tags=tags,
+                    duration_minutes=duration,
+                )
+            )
+        return items
 
     # ===== 删除草稿 =====
     def delete(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> None:
