@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Final, Protocol
@@ -42,6 +43,10 @@ FIXED_PLAN_JSON: Final[str] = json.dumps(
 
 LLM_TIMEOUT_SECONDS: Final[float] = 20.0
 ERROR_PREVIEW_CHARS: Final[int] = 200
+_JSON_FENCE_RE: Final[re.Pattern[str]] = re.compile(
+    r"```(?:json)?\s*(.*?)\s*```",
+    flags=re.DOTALL | re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -119,14 +124,15 @@ class OpenAICompatibleLLM:
             content = self._request(prompt, system)
         except Exception as exc:  # noqa: BLE001 - 网络与协议异常统一收口成降级
             return self._degraded(prompt, exc, started)
+        cleaned = _strip_json_fence(content)
         try:
-            payload = json.loads(content)
+            payload = json.loads(cleaned)
         except json.JSONDecodeError:
             payload = None
         if not isinstance(payload, dict):
             return self._degraded(prompt, ValueError("模型输出不是 JSON 对象"), started)
         return LLMResult(
-            text=content,
+            text=cleaned,
             provider=self.provider,
             model=self.model,
             latency_ms=_elapsed_ms(started),
@@ -163,7 +169,12 @@ class OpenAICompatibleLLM:
         )
 
 
-def build_llm(settings: Settings | None = None, *, fallback: LLMClient | None = None) -> LLMClient:
+def build_llm(
+    settings: Settings | None = None,
+    *,
+    fallback: LLMClient | None = None,
+    timeout_seconds: float | None = None,
+) -> LLMClient:
     """按配置挑插头。provider 不认识、或配置只填了一半，一律退回 fake。
 
     半套配置比没有配置更危险：拿空 key 去请求，线上要么 401，要么被当成攻击。
@@ -181,8 +192,22 @@ def build_llm(settings: Settings | None = None, *, fallback: LLMClient | None = 
         base_url=config.llm_base_url,
         api_key=config.llm_api_key,
         model=config.llm_model,
+        timeout_seconds=LLM_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds,
         fallback=fallback or FakeLLM(),
     )
+
+
+def _strip_json_fence(raw: str) -> str:
+    """若整段响应被单个 Markdown ```json / ``` 代码围栏包裹，则剥离外层围栏。
+
+    保留对闲聊前后缀的拒绝语义：若围栏外还有非空白自然语言说明，不强行截断，
+    交由后续 JSON 校验统一触发降级。
+    """
+    trimmed = raw.strip()
+    matched = _JSON_FENCE_RE.fullmatch(trimmed)
+    if matched is not None:
+        return matched.group(1).strip()
+    return trimmed
 
 
 def _chat_completions_url(base_url: str) -> str:

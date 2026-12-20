@@ -125,6 +125,18 @@ def test_build_llm_honours_custom_fallback() -> None:
     assert built is fallback
 
 
+def test_build_llm_honours_custom_timeout_seconds() -> None:
+    full = _settings(
+        llm_provider="openai-compatible",
+        llm_base_url=BASE_URL,
+        llm_api_key=API_KEY,
+        llm_model="deepseek-chat",
+    )
+    built = build_llm(full, timeout_seconds=6.5)
+    assert isinstance(built, OpenAICompatibleLLM)
+    assert built._timeout_seconds == 6.5
+
+
 # ---------------------------------------------------------------- 真调用成功
 
 
@@ -152,6 +164,52 @@ def test_openai_compatible_success() -> None:
         {"role": "system", "content": "你是行程规划师"},
         {"role": "user", "content": "排一天"},
     ]
+
+
+@pytest.mark.parametrize(
+    "fenced_content",
+    [
+        '```json\n{"days": [{"day_index": 1, "items": ["岳麓书院"]}]}\n```',
+        '```JSON\r\n{"days": [{"day_index": 1, "items": ["岳麓书院"]}]}\r\n```',
+        '```\n{"days": [{"day_index": 1, "items": ["岳麓书院"]}]}\n```',
+        '  ```json {"days": [{"day_index": 1, "items": ["岳麓书院"]}]} ```  ',
+    ],
+)
+def test_openai_compatible_strips_markdown_json_fence(fenced_content: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return _chat_ok(fenced_content)
+
+    result = _client(handler).complete("排一天")
+
+    assert result.degraded is False
+    assert result.provider == "openai-compatible"
+    assert result.error is None
+    assert not result.text.startswith("```")
+    assert result.data()["days"][0]["items"] == ["岳麓书院"]
+
+
+@pytest.mark.parametrize(
+    "bad_fenced_content",
+    [
+        "```json\n[1, 2, 3]\n```",
+        "```json\n{not-valid-json}\n```",
+        '好的，这是结果：\n```json\n{"days": []}\n```',
+    ],
+)
+def test_openai_compatible_fenced_invalid_or_chatter_still_degrades(
+    bad_fenced_content: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return _chat_ok(bad_fenced_content)
+
+    result = _client(handler).complete("排一天")
+
+    assert result.degraded is True
+    assert result.provider == "fake"
+    assert result.error is not None
+    assert "JSON" in result.error
 
 
 def test_system_prompt_is_optional() -> None:
