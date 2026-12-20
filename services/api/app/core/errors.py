@@ -29,12 +29,14 @@ class AppError(Exception):
         *,
         details: list[dict[str, Any]] | None = None,
         code: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.details = details or []
         if code:
             self.code = code
+        self.headers = dict(headers) if headers else None
 
 
 class Unauthorized(AppError):
@@ -80,6 +82,26 @@ class ValidationFailed(AppError):
     code = "VALIDATION_FAILED"
 
 
+class RateLimited(AppError):
+    """触发限流保护：返回 HTTP 429 与 Retry-After 提示客户端稍后重试。"""
+
+    http_status = 429
+    code = "RATE_LIMITED"
+
+    def __init__(
+        self,
+        message: str = "请求过于频繁，请稍后再试",
+        *,
+        retry_after: int | None = None,
+        details: list[dict[str, Any]] | None = None,
+        code: str | None = None,
+    ) -> None:
+        headers = (
+            {"Retry-After": str(max(1, int(retry_after)))} if retry_after is not None else None
+        )
+        super().__init__(message, details=details, code=code, headers=headers)
+
+
 def _payload(code: str, message: str, details: list[dict[str, Any]], request_id: str) -> dict:
     return {
         "error": {
@@ -96,6 +118,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.http_status,
         content=_payload(exc.code, exc.message, exc.details, request_id),
+        headers=exc.headers,
     )
 
 
