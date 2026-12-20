@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.routes.models import (
     DraftState,
+    Route,
     RouteDraft,
     RouteIdempotencyRecord,
     RouteNode,
@@ -171,3 +172,17 @@ class RoutesRepository:
         self.db.add(version)
         self.db.flush()
         return version
+
+    # ===== 稳定路线 =====
+    def get_route(self, route_id: uuid.UUID) -> Route | None:
+        return self.db.get(Route, route_id)
+
+    def get_route_by_slug(self, slug: str) -> Route | None:
+        stmt = select(Route).where(Route.slug == slug).limit(1)
+        return self.db.scalars(stmt).first()
+
+    def add_route(self, route: Route) -> Route:
+        """落一行稳定路线。调用方负责 commit（通常与发布写入同一事务）。"""
+        self.db.add(route)
+        self.db.flush()
+        return route
