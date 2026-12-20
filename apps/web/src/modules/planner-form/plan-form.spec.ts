@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   PLAN_PRESETS,
+  THEME_OPTIONS,
   applyPreset,
   defaultForm,
   stepState,
@@ -88,12 +89,24 @@ describe('applyPreset', () => {
     const next = applyPreset(base, PLAN_PRESETS[1]) // 一日老街市井美食（未指定 pace）
     expect(next.days).toBe(1)
     expect(next.budgetYuan).toBe(300)
-    expect(next.themes).toEqual(['街巷', '市井'])
+    expect(next.themes).toEqual(['民俗', '美食'])
     expect(next.pace).toBe('packed')
     expect(next.startPoint).toBe('五一广场')
     expect(next.includeLodging).toBe(true)
-    next.themes.push('夜景')
-    expect(PLAN_PRESETS[1].patch.themes).toEqual(['街巷', '市井'])
+    next.themes.push('历史')
+    expect(PLAN_PRESETS[1].patch.themes).toEqual(['民俗', '美食'])
     expect(base.themes).toEqual([])
+  })
+
+  it('所有灵感预设的主题都必须落在 THEME_OPTIONS 内且表单校验合法', () => {
+    const optionSet = new Set(THEME_OPTIONS)
+    for (const preset of PLAN_PRESETS) {
+      const next = applyPreset(defaultForm(), preset)
+      expect(validatePlanForm(next)).toBe('')
+      expect(next.themes.length).toBeGreaterThan(0)
+      for (const theme of next.themes) {
+        expect(optionSet.has(theme)).toBe(true)
+      }
+    }
   })
 })

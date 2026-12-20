@@ -14,7 +14,19 @@ describe('PlannerForm', () => {
     const html = await render()
 
     for (const dayPart of ['上午', '下午', '晚上']) expect(html).toContain(dayPart)
-    for (const theme of ['历史', '书院', '街巷', '市井', '博物馆', '江景', '亲子', '夜景']) {
+    for (const theme of [
+      '历史',
+      '建筑',
+      '红色',
+      '教育',
+      '民俗',
+      '文学',
+      '自然',
+      '非遗',
+      '美食',
+      '宗教',
+      '工业',
+    ]) {
       expect(html).toContain(theme)
     }
     for (const transport of ['步行', '地铁', '公交', '打车', '骑行']) expect(html).toContain(transport)
