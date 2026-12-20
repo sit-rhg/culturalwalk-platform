@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, literal, or_, select, text
 from sqlalchemy.orm import Session, lazyload
 
 from app.modules.catalog.models import (
+    FactConfidence,
     IdempotencyRecord,
     Place,
     PlaceFact,
@@ -121,6 +123,58 @@ class CatalogRepository:
         self.db.add(fact)
         self.db.flush()
         return fact
+
+    def delete_fact(self, fact: PlaceFact) -> None:
+        """删除单条线索（不级联删可能被其他事实复用的 PlaceSource）。"""
+        self.db.delete(fact)
+        self.db.flush()
+
+    def list_facts_for_moderation(
+        self,
+        *,
+        confidences: Sequence[FactConfidence],
+        q: str | None,
+        after: tuple[datetime, uuid.UUID] | None,
+        limit: int,
+    ) -> list[tuple[PlaceFact, Place]]:
+        """后台线索分页查询：按 (created_at, id) 倒序返回 (fact, place)。"""
+        stmt = (
+            select(PlaceFact, Place)
+            .join(Place, PlaceFact.place_id == Place.id)
+            .outerjoin(PlaceSource, PlaceFact.source_id == PlaceSource.id)
+            .where(PlaceFact.confidence.in_(list(confidences)))
+        )
+        if q:
+            pattern = f"%{_escape_like(q)}%"
+            stmt = stmt.where(
+                or_(
+                    Place.name.ilike(pattern, escape="\\"),
+                    PlaceFact.claim.ilike(pattern, escape="\\"),
+                    PlaceSource.title.ilike(pattern, escape="\\"),
+                )
+            )
+        if after is not None:
+            created_at, fact_id = after
+            if self.db.get_bind().dialect.name == "sqlite":
+                # SQLite 里 server_default=func.now() 不带微秒而 SQLAlchemy 绑参默认补 .000000，
+                # 字符串比较会把整秒行判为严格小于游标导致第二页整页重复（见 RT-01）。
+                utc_dt = created_at.astimezone(UTC) if created_at.tzinfo else created_at
+                cursor_text = (
+                    utc_dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+                    if utc_dt.microsecond
+                    else utc_dt.strftime("%Y-%m-%d %H:%M:%S")
+                )
+                cursor_val = literal(cursor_text)
+            else:
+                cursor_val = created_at
+            stmt = stmt.where(
+                or_(
+                    PlaceFact.created_at < cursor_val,
+                    and_(PlaceFact.created_at == cursor_val, PlaceFact.id < fact_id),
+                )
+            )
+        stmt = stmt.order_by(PlaceFact.created_at.desc(), PlaceFact.id.desc()).limit(limit)
+        return [(row[0], row[1]) for row in self.db.execute(stmt).all()]
 
     def _tag_condition(self, tag: str):
         """`?tag=` 的方言分支：两边存的都是 JSON 数组，但过滤语法不通用。

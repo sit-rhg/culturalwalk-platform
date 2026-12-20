@@ -397,6 +397,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/places/facts/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 后台文化线索三态分页查询（编辑）
+         * @description 按核验状态分页返回全站文化线索：`pending`（unverified 待核实）、
+         *     `verified`（verified/likely 已核实或较可信）、`rejected`（从审计快照回查已驳回线索）。
+         *     仅编辑与管理员可访问。
+         */
+        get: {
+            parameters: {
+                query?: {
+                    status?: "pending" | "verified" | "rejected";
+                    /** @description 关键词，匹配地点名、线索内容、来源标题、提交人或驳回理由 */
+                    q?: string;
+                    cursor?: components["parameters"]["Cursor"];
+                    limit?: components["parameters"]["Limit"];
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 文化线索分页列表 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PendingPlaceFactPage"];
+                    };
+                };
+                400: components["responses"]["BadRequest"];
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/places/{place_id}": {
         parameters: {
             query?: never;
@@ -513,6 +564,60 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/places/{place_id}/facts/{fact_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * 编辑核验升格或驳回文化线索（编辑）
+         * @description `action=approve` 将线索置信度更新为 `verified` 或 `likely`（升为 `verified` 时必须已有来源），
+         *     并写入 `catalog.fact_verified` 审计记录；重复确认相同状态按幂等返回 200。
+         *     `action=reject` 要求填写不少于 5 字的 `reject_reason`，将完整快照写入
+         *     `catalog.fact_rejected` 审计记录后删除该待核实线索（已核实核心史实禁止直接驳回，返 409）。
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    place_id: components["parameters"]["PlaceId"];
+                    fact_id: components["parameters"]["FactId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PlaceFactModerationInput"];
+                };
+            };
+            responses: {
+                /** @description 核验或驳回后的文化线索记录 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PendingPlaceFact"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
+            };
+        };
         trace?: never;
     };
     "/places/{place_id}/contributions": {
@@ -2335,6 +2440,38 @@ export interface components {
             confidence: "verified" | "likely" | "unverified";
             source?: components["schemas"]["Source"];
         };
+        PendingPlaceFact: {
+            /** Format: uuid */
+            fact_id: string;
+            /** Format: uuid */
+            place_id: string;
+            place_name: string;
+            topic?: string | null;
+            claim: string;
+            /** @enum {string} */
+            confidence: "verified" | "likely" | "unverified";
+            source?: components["schemas"]["Source"] | null;
+            submitted_by?: string | null;
+            review_note?: string | null;
+            reject_reason?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        PendingPlaceFactPage: {
+            items: components["schemas"]["PendingPlaceFact"][];
+            next_cursor?: string | null;
+        };
+        PlaceFactModerationInput: {
+            /** @enum {string} */
+            action: "approve" | "reject";
+            /**
+             * @default verified
+             * @enum {string}
+             */
+            target_confidence: "verified" | "likely";
+            verify_note?: string | null;
+            reject_reason?: string | null;
+        };
         ContributionSourceInput: {
             title: string;
             url?: string | null;
@@ -2741,6 +2878,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description 请求参数或分页游标无效 */
+        BadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description 未登录或令牌过期 */
         Unauthorized: {
             headers: {
@@ -2806,6 +2952,7 @@ export interface components {
         RouteId: string;
         DraftId: string;
         PlaceId: string;
+        FactId: string;
         TaskId: string;
         SubmissionId: string;
         PlanId: string;

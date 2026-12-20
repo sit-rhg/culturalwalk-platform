@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.0
+  version: 2.1.1
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -230,6 +230,42 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /places/facts/pending:
+    get:
+      tags: [places]
+      summary: 后台文化线索三态分页查询（编辑）
+      description: |
+        按核验状态分页返回全站文化线索：`pending`（unverified 待核实）、
+        `verified`（verified/likely 已核实或较可信）、`rejected`（从审计快照回查已驳回线索）。
+        仅编辑与管理员可访问。
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, verified, rejected]
+            default: pending
+        - name: q
+          in: query
+          description: 关键词，匹配地点名、线索内容、来源标题、提交人或驳回理由
+          schema: { type: string, maxLength: 80 }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 文化线索分页列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PendingPlaceFactPage" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/Validation"
+
   /places/{place_id}:
     get:
       tags: [places]
@@ -290,6 +326,40 @@ paths:
               schema: { $ref: "#/components/schemas/PlaceFact" }
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /places/{place_id}/facts/{fact_id}:
+    patch:
+      tags: [places]
+      summary: 编辑核验升格或驳回文化线索（编辑）
+      description: |
+        `action=approve` 将线索置信度更新为 `verified` 或 `likely`（升为 `verified` 时必须已有来源），
+        并写入 `catalog.fact_verified` 审计记录；重复确认相同状态按幂等返回 200。
+        `action=reject` 要求填写不少于 5 字的 `reject_reason`，将完整快照写入
+        `catalog.fact_rejected` 审计记录后删除该待核实线索（已核实核心史实禁止直接驳回，返 409）。
+      parameters:
+        - $ref: "#/components/parameters/PlaceId"
+        - $ref: "#/components/parameters/FactId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaceFactModerationInput" }
+      responses:
+        "200":
+          description: 核验或驳回后的文化线索记录
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PendingPlaceFact" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /places/{place_id}/contributions:
     post:
@@ -1278,6 +1348,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    FactId:
+      name: fact_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     TaskId:
       name: task_id
       in: path
@@ -1295,6 +1370,11 @@ components:
       schema: { type: string, format: uuid }
 
   responses:
+    BadRequest:
+      description: 请求参数或分页游标无效
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
       description: 未登录或令牌过期
       content:
@@ -1457,6 +1537,47 @@ components:
         confidence: { type: string, enum: [verified, likely, unverified] }
         source:
           $ref: "#/components/schemas/Source"
+
+    PendingPlaceFact:
+      type: object
+      required: [fact_id, place_id, place_name, claim, confidence, updated_at]
+      properties:
+        fact_id: { type: string, format: uuid }
+        place_id: { type: string, format: uuid }
+        place_name: { type: string }
+        topic: { type: [string, "null"] }
+        claim: { type: string }
+        confidence: { type: string, enum: [verified, likely, unverified] }
+        source:
+          oneOf:
+            - $ref: "#/components/schemas/Source"
+            - type: "null"
+        submitted_by: { type: [string, "null"] }
+        review_note: { type: [string, "null"] }
+        reject_reason: { type: [string, "null"] }
+        updated_at: { type: string, format: date-time }
+
+    PendingPlaceFactPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/PendingPlaceFact" }
+        next_cursor: { type: [string, "null"] }
+
+    PlaceFactModerationInput:
+      type: object
+      required: [action]
+      additionalProperties: false
+      properties:
+        action: { type: string, enum: [approve, reject] }
+        target_confidence:
+          type: string
+          enum: [verified, likely]
+          default: verified
+        verify_note: { type: [string, "null"], maxLength: 200 }
+        reject_reason: { type: [string, "null"], maxLength: 200 }
 
     ContributionSourceInput:
       type: object

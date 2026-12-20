@@ -221,3 +221,47 @@ class PlaceStatusUpdateIn(BaseModel):
     """
 
     status: Literal["draft", "verified"]
+
+
+class PendingPlaceFactOut(BaseModel):
+    """后台文化线索三态项（契约 PendingPlaceFact）。"""
+
+    fact_id: uuid.UUID
+    place_id: uuid.UUID
+    place_name: str
+    topic: str | None = None
+    claim: str
+    confidence: Literal["verified", "likely", "unverified"]
+    source: SourceOut | None = None
+    submitted_by: str | None = None
+    review_note: str | None = None
+    reject_reason: str | None = None
+    updated_at: datetime
+
+    @field_validator("updated_at", mode="before")
+    @classmethod
+    def _utc_updated(cls, value: object) -> object:
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
+
+
+class PendingPlaceFactPageOut(BaseModel):
+    """GET /places/facts/pending 游标分页响应。"""
+
+    items: list[PendingPlaceFactOut]
+    next_cursor: str | None = None
+
+
+class PlaceFactModerationIn(BaseModel):
+    """PATCH /places/{place_id}/facts/{fact_id} 请求体。
+
+    reject_reason 必填与最短 5 字由 service 校验并返回字段级 422（与 verified 需来源同口径）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["approve", "reject"]
+    target_confidence: Literal["verified", "likely"] = "verified"
+    verify_note: str | None = Field(default=None, max_length=200)
+    reject_reason: str | None = Field(default=None, max_length=200)

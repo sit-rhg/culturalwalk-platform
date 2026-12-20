@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request
 
@@ -15,10 +15,13 @@ from app.core.db import DbDep
 from app.core.deps import CurrentUserDep, EditorDep, IdempotencyKey
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.catalog.schemas import (
+    PendingPlaceFactOut,
+    PendingPlaceFactPageOut,
     PlaceContributionCreateIn,
     PlaceCreateIn,
     PlaceDetailOut,
     PlaceFactCreateIn,
+    PlaceFactModerationIn,
     PlaceFactOut,
     PlaceListOut,
     PlaceOut,
@@ -69,6 +72,31 @@ def create_place(
         payload, actor=user, request_id=_request_id(request), idempotency_key=idempotency_key
     )
     return PlaceOut.model_validate(place)
+
+
+@router.get(
+    "/facts/pending",
+    response_model=PendingPlaceFactPageOut,
+    summary="后台文化线索三态分页查询（编辑）",
+    responses={403: {"description": "需要编辑/管理员权限"}},
+)
+def list_pending_facts(
+    user: EditorDep,
+    db: DbDep,
+    status: Annotated[
+        Literal["pending", "verified", "rejected"],
+        Query(description="线索状态：pending / verified / rejected"),
+    ] = "pending",
+    q: Annotated[str | None, Query(max_length=80, description="关键词")] = None,
+    cursor: Annotated[str | None, Query(description="上一页返回的 next_cursor")] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> PendingPlaceFactPageOut:
+    # 必须注册在 /{place_id} 之前，避免路径字面量 "facts" 被当成 UUID 参数拦截。
+    del user
+    items, next_cursor = CatalogService(db).list_facts_for_moderation(
+        status=status, q=q, cursor=cursor, limit=limit
+    )
+    return PendingPlaceFactPageOut(items=items, next_cursor=next_cursor)
 
 
 @router.get("/{place_id}", summary="地点详情（含事实与来源）", response_model=PlaceDetailOut)
@@ -126,6 +154,33 @@ def create_place_fact(
         actor=user,
         request_id=_request_id(request),
         idempotency_key=idempotency_key,
+    )
+
+
+@router.patch(
+    "/{place_id}/facts/{fact_id}",
+    response_model=PendingPlaceFactOut,
+    summary="编辑核验升格或驳回文化线索（编辑）",
+    responses={
+        403: {"description": "需要编辑/管理员权限"},
+        404: {"description": "地点或线索不存在"},
+        409: {"description": "已核实核心史实不可驳回"},
+    },
+)
+def moderate_place_fact(
+    place_id: uuid.UUID,
+    fact_id: uuid.UUID,
+    payload: PlaceFactModerationIn,
+    user: EditorDep,
+    db: DbDep,
+    request: Request,
+) -> PendingPlaceFactOut:
+    return CatalogService(db).moderate_fact(
+        place_id,
+        fact_id,
+        payload,
+        actor=user,
+        request_id=_request_id(request),
     )
 
 

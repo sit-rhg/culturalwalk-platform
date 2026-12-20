@@ -13,14 +13,20 @@ import uuid
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser
 from app.core.errors import Conflict, NotFound, ValidationFailed
-from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT, decode_cursor, encode_cursor
+from app.core.pagination import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    decode_cursor,
+    encode_cursor,
+    encode_payload,
+)
 from app.modules.audit import service as audit
 from app.modules.catalog.models import (
     FactConfidence,
@@ -32,10 +38,12 @@ from app.modules.catalog.models import (
 )
 from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.schemas import (
+    PendingPlaceFactOut,
     PlaceContributionCreateIn,
     PlaceCreateIn,
     PlaceDetailOut,
     PlaceFactCreateIn,
+    PlaceFactModerationIn,
     PlaceFactOut,
     SourceIn,
     SourceOut,
@@ -44,6 +52,13 @@ from app.modules.catalog.schemas import (
 IDEMPOTENCY_SCOPE_PLACE = "place.create"
 IDEMPOTENCY_SCOPE_FACT = "place.fact.create"
 IDEMPOTENCY_SCOPE_CONTRIBUTE = "place.fact.contribute"
+
+AUDIT_ACTION_CONTRIBUTE = "place.fact.contribute"
+AUDIT_ACTION_CONTRIBUTE_LEGACY = "place.contribution_submitted"
+AUDIT_CONTRIBUTE_ACTIONS = (AUDIT_ACTION_CONTRIBUTE, AUDIT_ACTION_CONTRIBUTE_LEGACY)
+AUDIT_ACTION_FACT_VERIFIED = "catalog.fact_verified"
+AUDIT_ACTION_FACT_REJECTED = "catalog.fact_rejected"
+MIN_REJECT_REASON_LEN = 5
 
 
 def _request_fingerprint(payload: object) -> str:
@@ -328,6 +343,7 @@ class CatalogService:
             claim=payload.claim,
             confidence=FactConfidence(payload.confidence),
             source=source,
+            created_at=datetime.now(UTC),
         )
         # 没有来源的 fact 照样入库：它是内部备忘/待补资料，读接口不会把它放出去。
         if created and source is not None:
@@ -386,13 +402,14 @@ class CatalogService:
             claim=payload.claim,
             confidence=FactConfidence.UNVERIFIED,
             source=source,
+            created_at=datetime.now(UTC),
         )
         if created and source is not None:
             self.repo.add_source(source)
         self.repo.add_fact(fact)
         audit.write(
             self.db,
-            action="place.fact.contribute",
+            action=AUDIT_ACTION_CONTRIBUTE,
             object_type="place_fact",
             object_id=str(fact.id),
             actor_id=actor.id,
@@ -410,6 +427,289 @@ class CatalogService:
         )
         self._finish_idempotent(record, fact.id)
         return _fact_out(fact)
+
+    # ---------- 后台文化线索三态核验（零迁移 + 审计回查） ----------
+
+    def list_facts_for_moderation(
+        self,
+        *,
+        status: Literal["pending", "verified", "rejected"] = "pending",
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[PendingPlaceFactOut], str | None]:
+        limit = max(1, min(limit, MAX_LIMIT))
+        cleaned_q = _clean(q)
+        if status == "rejected":
+            return self._list_rejected_facts(q=cleaned_q, cursor=cursor, limit=limit)
+
+        after = decode_cursor(cursor) if cursor else None
+        confidences = (
+            (FactConfidence.UNVERIFIED,)
+            if status == "pending"
+            else (FactConfidence.VERIFIED, FactConfidence.LIKELY)
+        )
+        rows = self.repo.list_facts_for_moderation(
+            confidences=confidences,
+            q=cleaned_q,
+            after=after,
+            limit=limit + 1,
+        )
+        page_rows = rows[:limit]
+        has_more = len(rows) > limit
+        next_cursor = (
+            encode_cursor(_as_utc(page_rows[-1][0].created_at), page_rows[-1][0].id)
+            if has_more and page_rows
+            else None
+        )
+        if not page_rows:
+            return [], None
+
+        submitted_map, verified_map = self._load_fact_audit_context(
+            [str(fact.id) for fact, _ in page_rows]
+        )
+        items = [
+            _moderation_out(
+                fact,
+                place,
+                submitted_by=submitted_map.get(str(fact.id)),
+                verified_meta=verified_map.get(str(fact.id)),
+            )
+            for fact, place in page_rows
+        ]
+        return items, next_cursor
+
+    def moderate_fact(
+        self,
+        place_id: uuid.UUID,
+        fact_id: uuid.UUID,
+        payload: PlaceFactModerationIn,
+        *,
+        actor: CurrentUser,
+        request_id: str | None = None,
+    ) -> PendingPlaceFactOut:
+        fact = self.repo.get_fact(fact_id)
+        if fact is None or fact.place_id != place_id:
+            raise NotFound("文化线索不存在", code="FACT_NOT_FOUND")
+        place = self.repo.get_place(place_id)
+        if place is None:
+            raise NotFound("地点不存在", code="PLACE_NOT_FOUND")
+
+        submitted_map, verified_map = self._load_fact_audit_context([str(fact.id)])
+        submitted_by = submitted_map.get(str(fact.id))
+        previous_verified = verified_map.get(str(fact.id))
+
+        if payload.action == "approve":
+            return self._approve_fact(
+                fact,
+                place,
+                target_confidence=payload.target_confidence,
+                verify_note=_clean(payload.verify_note),
+                submitted_by=submitted_by,
+                previous_verified=previous_verified,
+                actor=actor,
+                request_id=request_id,
+            )
+
+        return self._reject_fact(
+            fact,
+            place,
+            reject_reason=_clean(payload.reject_reason),
+            submitted_by=submitted_by,
+            actor=actor,
+            request_id=request_id,
+        )
+
+    def _approve_fact(
+        self,
+        fact: PlaceFact,
+        place: Place,
+        *,
+        target_confidence: Literal["verified", "likely"],
+        verify_note: str | None,
+        submitted_by: str | None,
+        previous_verified: tuple[str | None, datetime] | None,
+        actor: CurrentUser,
+        request_id: str | None,
+    ) -> PendingPlaceFactOut:
+        if target_confidence == "verified" and fact.source_id is None:
+            raise ValidationFailed(
+                "已核实的说法必须带来源",
+                details=[{"field": "source", "reason": "无权威出处不可升为 verified"}],
+            )
+        target = FactConfidence(target_confidence)
+        # 状态未变且没有新核验说明时按幂等直接回显，避免重复点确认刷审计噪音。
+        if fact.confidence == target and verify_note is None:
+            return _moderation_out(
+                fact,
+                place,
+                submitted_by=submitted_by,
+                verified_meta=previous_verified,
+            )
+
+        before_confidence = str(fact.confidence)
+        fact.confidence = target
+        self.db.flush()
+
+        now = datetime.now(UTC)
+        snapshot = {
+            "place_id": str(place.id),
+            "place_name": place.name,
+            "topic": _topic_of(place),
+            "claim": fact.claim,
+            "confidence": str(fact.confidence),
+            "verify_note": verify_note,
+            "submitted_by": submitted_by,
+            "source": _source_snapshot(fact.source),
+        }
+        audit.write(
+            self.db,
+            action=AUDIT_ACTION_FACT_VERIFIED,
+            object_type="place_fact",
+            object_id=str(fact.id),
+            actor_id=actor.id,
+            actor_username=actor.username,
+            before_hash=audit.AuditService.digest({"confidence": before_confidence}),
+            after_hash=audit.AuditService.digest({"confidence": str(target), "note": verify_note}),
+            reason=json.dumps(snapshot, ensure_ascii=False),
+            request_id=request_id,
+            created_at=now,
+        )
+        return _moderation_out(
+            fact,
+            place,
+            submitted_by=submitted_by,
+            verified_meta=(verify_note, now),
+        )
+
+    def _reject_fact(
+        self,
+        fact: PlaceFact,
+        place: Place,
+        *,
+        reject_reason: str | None,
+        submitted_by: str | None,
+        actor: CurrentUser,
+        request_id: str | None,
+    ) -> PendingPlaceFactOut:
+        if not reject_reason or len(reject_reason) < MIN_REJECT_REASON_LEN:
+            raise ValidationFailed(
+                "驳回理由至少需要 5 个字符",
+                details=[{"field": "reject_reason", "reason": "去除首尾空白后至少 5 个字符"}],
+            )
+        if fact.confidence == FactConfidence.VERIFIED:
+            raise Conflict(
+                "已核实的核心史实不可通过此接口直接驳回删除",
+                code="FACT_ALREADY_VERIFIED",
+            )
+
+        now = datetime.now(UTC)
+        out = PendingPlaceFactOut(
+            fact_id=fact.id,
+            place_id=place.id,
+            place_name=place.name,
+            topic=_topic_of(place),
+            claim=fact.claim,
+            confidence=str(fact.confidence),  # type: ignore[arg-type]
+            source=SourceOut.model_validate(fact.source) if fact.source is not None else None,
+            submitted_by=submitted_by,
+            review_note=None,
+            reject_reason=reject_reason,
+            updated_at=now,
+        )
+        snapshot = {
+            "fact_id": str(out.fact_id),
+            "place_id": str(out.place_id),
+            "place_name": out.place_name,
+            "topic": out.topic,
+            "claim": out.claim,
+            "confidence": out.confidence,
+            "source": _source_snapshot(fact.source),
+            "submitted_by": submitted_by,
+            "reject_reason": reject_reason,
+        }
+        audit.write(
+            self.db,
+            action=AUDIT_ACTION_FACT_REJECTED,
+            object_type="place_fact",
+            object_id=str(fact.id),
+            actor_id=actor.id,
+            actor_username=actor.username,
+            before_hash=audit.AuditService.digest(snapshot),
+            reason=json.dumps(snapshot, ensure_ascii=False),
+            request_id=request_id,
+            created_at=now,
+        )
+        self.repo.delete_fact(fact)
+        return out
+
+    def _list_rejected_facts(
+        self,
+        *,
+        q: str | None,
+        cursor: str | None,
+        limit: int,
+    ) -> tuple[list[PendingPlaceFactOut], str | None]:
+        audit_svc = audit.AuditService(self.db)
+        matched: list[tuple[PendingPlaceFactOut, Any]] = []
+        scan_cursor = cursor
+        needle = q.lower() if q else None
+        batch_size = limit if needle is None else MAX_LIMIT
+
+        while True:
+            page = audit_svc.page(
+                object_type="place_fact",
+                action=AUDIT_ACTION_FACT_REJECTED,
+                cursor=scan_cursor,
+                limit=batch_size,
+            )
+            for row in page.items:
+                item = _rejected_item_from_audit(row)
+                if item is None:
+                    continue
+                if needle is not None and not _matches_keyword(item, needle):
+                    continue
+                matched.append((item, row))
+                if len(matched) > limit:
+                    break
+            if len(matched) > limit or page.next_cursor is None:
+                break
+            scan_cursor = page.next_cursor
+
+        page_pairs = matched[:limit]
+        has_more = len(matched) > limit
+        next_cursor = (
+            encode_payload(
+                {"c": _as_utc(page_pairs[-1][1].created_at).isoformat(), "i": page_pairs[-1][1].id}
+            )
+            if has_more and page_pairs
+            else None
+        )
+        return [item for item, _ in page_pairs], next_cursor
+
+    def _load_fact_audit_context(
+        self, fact_ids: list[str]
+    ) -> tuple[dict[str, str], dict[str, tuple[str | None, datetime]]]:
+        """批量回填提交人与最新核验说明，避免列表页 N+1 查审计表。"""
+        rows = audit.AuditService(self.db).list_by_object_ids(
+            object_type="place_fact",
+            object_ids=fact_ids,
+            actions=(*AUDIT_CONTRIBUTE_ACTIONS, AUDIT_ACTION_FACT_VERIFIED),
+        )
+        submitted_map: dict[str, str] = {}
+        verified_map: dict[str, tuple[str | None, datetime]] = {}
+        for row in rows:
+            if row.action in AUDIT_CONTRIBUTE_ACTIONS and row.object_id not in submitted_map:
+                actor_label = row.actor.username or row.actor.id
+                if actor_label:
+                    submitted_map[row.object_id] = actor_label
+            elif row.action == AUDIT_ACTION_FACT_VERIFIED and row.object_id not in verified_map:
+                meta = _parse_audit_json(row.reason)
+                note = meta.get("verify_note") if isinstance(meta.get("verify_note"), str) else None
+                if note is None and row.reason and not meta:
+                    note = row.reason
+                verified_map[row.object_id] = (note, _as_utc(row.created_at))
+        return submitted_map, verified_map
 
 
 def _source_for(
@@ -447,6 +747,99 @@ def _source_for(
         ),
         True,
     )
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _topic_of(place: Place) -> str | None:
+    tags = list(place.culture_tags or [])
+    return tags[0] if tags else None
+
+
+def _source_snapshot(source: PlaceSource | None) -> dict[str, Any] | None:
+    if source is None:
+        return None
+    return SourceOut.model_validate(source).model_dump(mode="json")
+
+
+def _parse_audit_json(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _moderation_out(
+    fact: PlaceFact,
+    place: Place,
+    *,
+    submitted_by: str | None,
+    verified_meta: tuple[str | None, datetime] | None,
+) -> PendingPlaceFactOut:
+    review_note = verified_meta[0] if verified_meta is not None else None
+    updated_at = verified_meta[1] if verified_meta is not None else _as_utc(fact.created_at)
+    return PendingPlaceFactOut(
+        fact_id=fact.id,
+        place_id=place.id,
+        place_name=place.name,
+        topic=_topic_of(place),
+        claim=fact.claim,
+        confidence=str(fact.confidence),  # type: ignore[arg-type]
+        source=SourceOut.model_validate(fact.source) if fact.source is not None else None,
+        submitted_by=submitted_by,
+        review_note=review_note,
+        reject_reason=None,
+        updated_at=updated_at,
+    )
+
+
+def _rejected_item_from_audit(row: Any) -> PendingPlaceFactOut | None:
+    meta = _parse_audit_json(row.reason)
+    raw_place_id = meta.get("place_id")
+    raw_fact_id = meta.get("fact_id") or row.object_id
+    try:
+        fact_uuid = uuid.UUID(str(raw_fact_id))
+        place_uuid = uuid.UUID(str(raw_place_id))
+    except (TypeError, ValueError):
+        return None
+    raw_source = meta.get("source")
+    source_out = SourceOut.model_validate(raw_source) if isinstance(raw_source, dict) else None
+    raw_conf = str(meta.get("confidence") or FactConfidence.UNVERIFIED.value)
+    if raw_conf not in {"verified", "likely", "unverified"}:
+        raw_conf = FactConfidence.UNVERIFIED.value
+    return PendingPlaceFactOut(
+        fact_id=fact_uuid,
+        place_id=place_uuid,
+        place_name=str(meta.get("place_name") or ""),
+        topic=meta.get("topic") if isinstance(meta.get("topic"), str) else None,
+        claim=str(meta.get("claim") or ""),
+        confidence=raw_conf,  # type: ignore[arg-type]
+        source=source_out,
+        submitted_by=meta.get("submitted_by")
+        if isinstance(meta.get("submitted_by"), str)
+        else None,
+        review_note=None,
+        reject_reason=meta.get("reject_reason")
+        if isinstance(meta.get("reject_reason"), str)
+        else None,
+        updated_at=_as_utc(row.created_at),
+    )
+
+
+def _matches_keyword(item: PendingPlaceFactOut, needle: str) -> bool:
+    haystacks = [
+        item.place_name,
+        item.claim,
+        item.source.title if item.source is not None else "",
+        item.submitted_by or "",
+        item.reject_reason or "",
+    ]
+    return any(needle in text.lower() for text in haystacks)
 
 
 def _fact_out(fact: PlaceFact) -> PlaceFactOut:

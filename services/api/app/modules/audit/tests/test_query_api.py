@@ -127,3 +127,43 @@ def test_limit_is_capped(client: TestClient, admin_headers: dict[str, str]) -> N
     """limit 超过 50 直接被参数校验拦掉，不接受“多给点”。"""
     resp = client.get("/api/v1/audit-logs", params={"limit": 500}, headers=admin_headers)
     assert resp.status_code == 422
+
+
+def test_page_filter_by_action_and_batch_lookup(db_session: Session) -> None:
+    """CD-06 扩展：AuditService.page 支持可选 action 过滤且批量回查按最新在前。"""
+    service = AuditService(db_session)
+    id_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    id_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    service.write(
+        action="catalog.fact_rejected",
+        object_type="place_fact",
+        object_id=id_a,
+        actor_username="editor-1",
+        created_at=BASE_TIME,
+    )
+    service.write(
+        action="catalog.fact_verified",
+        object_type="place_fact",
+        object_id=id_a,
+        actor_username="editor-2",
+        created_at=BASE_TIME + timedelta(minutes=1),
+    )
+    service.write(
+        action="catalog.fact_rejected",
+        object_type="place_fact",
+        object_id=id_b,
+        actor_username="editor-3",
+        created_at=BASE_TIME + timedelta(minutes=2),
+    )
+    db_session.commit()
+
+    page = service.page(object_type="place_fact", action="catalog.fact_rejected")
+    assert [item.object_id for item in page.items] == [id_b, id_a]
+
+    batch = service.list_by_object_ids(
+        object_type="place_fact",
+        object_ids=[id_a, id_b],
+        actions=("catalog.fact_verified", "catalog.fact_rejected"),
+    )
+    assert [item.object_id for item in batch] == [id_b, id_a, id_a]
+    assert batch[1].action == "catalog.fact_verified"

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -114,6 +115,7 @@ class AuditService:
         object_type: str | None = None,
         object_id: str | None = None,
         actor_id: str | None = None,
+        action: str | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> AuditPageOut:
@@ -123,12 +125,28 @@ class AuditService:
             object_type=object_type,
             object_id=object_id,
             actor_id=actor_id,
+            action=action,
             after=after,
             limit=limit,
         )
         items = [_to_out(row) for row in rows]
         next_cursor = encode_cursor(rows[-1]) if has_more and rows else None
         return AuditPageOut(items=items, next_cursor=next_cursor)
+
+    def list_by_object_ids(
+        self,
+        *,
+        object_type: str,
+        object_ids: Iterable[str],
+        actions: Iterable[str],
+    ) -> list[AuditLogOut]:
+        """批量回查指定对象的审计记录（最新在前），供业务模块零迁移补齐审发上下文。"""
+        rows = self.repo.list_by_object_ids(
+            object_type=object_type,
+            object_ids=object_ids,
+            actions=actions,
+        )
+        return [_to_out(row) for row in rows]
 
 
 def _to_out(row: AuditLog) -> AuditLogOut:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 
 from sqlalchemy import Select, select, tuple_
@@ -30,6 +31,7 @@ class AuditRepository:
         object_type: str | None = None,
         object_id: str | None = None,
         actor_id: str | None = None,
+        action: str | None = None,
         after: tuple[datetime, str] | None = None,
         limit: int = 20,
     ) -> tuple[list[AuditLog], bool]:
@@ -42,9 +44,34 @@ class AuditRepository:
             stmt = stmt.where(AuditLog.object_id == object_id)
         if actor_id:
             stmt = stmt.where(AuditLog.actor_id == actor_id)
+        if action:
+            stmt = stmt.where(AuditLog.action == action)
         if after is not None:
             stmt = stmt.where(tuple_(AuditLog.created_at, AuditLog.id) < tuple_(*after))
 
         stmt = stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit + 1)
         rows = list(self.db.scalars(stmt).all())
         return rows[:limit], len(rows) > limit
+
+    def list_by_object_ids(
+        self,
+        *,
+        object_type: str,
+        object_ids: Iterable[str],
+        actions: Iterable[str],
+    ) -> list[AuditLog]:
+        """按对象集合与动作集合批量取审计（最新在前），避免上层列表回填产生 N+1。"""
+        id_list = list(dict.fromkeys(object_ids))
+        action_list = list(dict.fromkeys(actions))
+        if not id_list or not action_list:
+            return []
+        stmt = (
+            select(AuditLog)
+            .where(
+                AuditLog.object_type == object_type,
+                AuditLog.object_id.in_(id_list),
+                AuditLog.action.in_(action_list),
+            )
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        )
+        return list(self.db.scalars(stmt).all())
