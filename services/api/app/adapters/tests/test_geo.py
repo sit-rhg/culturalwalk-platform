@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -21,7 +22,12 @@ from app.adapters.geo import (
     MapProviderInvalidData,
     MapProviderUnavailable,
     PlaceCandidate,
+    RouteLeg,
+    gcj02_to_wgs84,
     get_map_provider,
+    get_resilient_map_provider,
+    haversine_meters,
+    wgs84_to_gcj02,
 )
 from app.core.config import Settings
 
@@ -204,3 +210,338 @@ class _CorruptProvider:
 
     def reverse_geocode(self, lat: float, lon: float, *, timeout: float = 3.0):
         raise MapProviderInvalidData("供应商返回的地址为空")
+
+
+# ---------------------------------------------------------------- CD-03 新增测试
+
+
+def test_wgs84_gcj02_roundtrip_precision_in_changsha() -> None:
+    """长沙真实坐标 WGS84 ↔ GCJ-02 产生合理偏移且往返精度 < 2 米，境外原样返回。"""
+    for wgs_lat, wgs_lon in ((28.1867, 112.9510), (28.1760, 112.9610)):
+        gcj_lat, gcj_lon = wgs84_to_gcj02(wgs_lat, wgs_lon)
+        shift_m = haversine_meters(wgs_lat, wgs_lon, gcj_lat, gcj_lon)
+        assert 100.0 < shift_m < 800.0
+
+        back_lat, back_lon = gcj02_to_wgs84(gcj_lat, gcj_lon)
+        error_m = haversine_meters(wgs_lat, wgs_lon, back_lat, back_lon)
+        assert error_m < 2.0
+
+    # 境外坐标不偏移
+    assert wgs84_to_gcj02(35.6812, 139.7671) == (35.6812, 139.7671)
+    assert gcj02_to_wgs84(35.6812, 139.7671) == (35.6812, 139.7671)
+
+
+def test_fake_route_leg_is_deterministic_and_modes_differ() -> None:
+    provider = FakeMapProvider()
+    taiping = GeoPoint(lat=28.1940, lon=112.9740)
+    tianxin = GeoPoint(lat=28.1850, lon=112.9820)
+
+    walk_leg = provider.route_leg(
+        taiping, tianxin, origin_name="太平老街", destination_name="天心阁", mode="walk"
+    )
+    metro_leg = provider.route_leg(
+        taiping, tianxin, origin_name="太平老街", destination_name="天心阁", mode="metro"
+    )
+
+    assert isinstance(walk_leg, RouteLeg)
+    assert walk_leg.from_name == "太平老街"
+    assert walk_leg.to_name == "天心阁"
+    assert walk_leg.distance_m == metro_leg.distance_m
+    assert walk_leg.duration_minutes > metro_leg.duration_minutes >= 1
+    assert walk_leg.polyline == [(taiping.lat, taiping.lon), (tianxin.lat, tianxin.lon)]
+    assert walk_leg.degraded is False
+    assert "太平老街" in walk_leg.instruction and "天心阁" in walk_leg.instruction
+
+
+def test_amap_geocode_reverse_geocode_and_lru_cache() -> None:
+    """高德地理编码与反地理编码完成 GCJ-02↔WGS84 转换并命中进程内 LRU 缓存。"""
+    yuelu_wgs = (28.1867, 112.9510)
+    yuelu_gcj = wgs84_to_gcj02(*yuelu_wgs)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/v3/geocode/geo":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "geocodes": [
+                        {
+                            "formatted_address": "湖南省长沙市岳麓区岳麓书院",
+                            "district": "岳麓区",
+                            "adcode": "430104",
+                            "location": f"{yuelu_gcj[1]:.6f},{yuelu_gcj[0]:.6f}",
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v3/geocode/regeo":
+            # 确认出网坐标已转为 GCJ-02（不等于原始 WGS84）
+            sent_lon, sent_lat = (float(x) for x in request.url.params["location"].split(","))
+            assert haversine_meters(sent_lat, sent_lon, yuelu_gcj[0], yuelu_gcj[1]) < 2.0
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "regeocode": {"formatted_address": "湖南省长沙市岳麓区麓山路273号"},
+                },
+            )
+        if request.url.path == "/v3/place/text":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "pois": [
+                        {
+                            "id": "B02DB001",
+                            "name": "贾谊故居",
+                            "address": [],  # 验证免疫高德空数组字段
+                            "adname": "天心区",
+                            "location": f"{yuelu_gcj[1]:.6f},{yuelu_gcj[0]:.6f}",
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected path: {request.url.path}")
+
+    provider = AmapProvider(
+        api_key="test-amap-key-mock",
+        datum_verified=True,
+        transport=httpx.MockTransport(handler),
+    )
+
+    first = provider.geocode("岳麓书院", region="长沙")
+    second = provider.geocode("岳麓书院", region="长沙")
+    assert first == second
+    assert len(first) == 1
+    assert first[0].district == "岳麓区"
+    assert first[0].point.datum == "WGS84"
+    assert haversine_meters(first[0].point.lat, first[0].point.lon, *yuelu_wgs) < 2.0
+    assert calls.count("/v3/geocode/geo") == 1  # 第二次命中缓存
+
+    addr = provider.reverse_geocode(*yuelu_wgs)
+    assert "麓山路" in addr.formatted
+    assert addr.provider == "amap"
+
+    pois = provider.search_places("贾谊故居", region="长沙")
+    assert len(pois) == 1
+    assert pois[0].address is None
+    assert pois[0].district == "天心区"
+
+
+def test_amap_walking_route_leg_downsamples_polyline_and_converts_to_wgs84() -> None:
+    """步行路径抽稀至 <=64 点，并将所有折线坐标从 GCJ-02 逆算回 WGS84。"""
+    origin = GeoPoint(lat=28.1940, lon=112.9740)
+    dest = GeoPoint(lat=28.1900, lon=112.9760)
+    orig_gcj = wgs84_to_gcj02(origin.lat, origin.lon)
+    dest_gcj = wgs84_to_gcj02(dest.lat, dest.lon)
+
+    # 构造 150 个 GCJ-02 折线点验证 <=64 抽稀
+    raw_pts = [
+        f"{orig_gcj[1] + (dest_gcj[1] - orig_gcj[1]) * i / 149:.6f},"
+        f"{orig_gcj[0] + (dest_gcj[0] - orig_gcj[0]) * i / 149:.6f}"
+        for i in range(150)
+    ]
+    polyline_str = ";".join(raw_pts)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v3/direction/walking"
+        return httpx.Response(
+            200,
+            json={
+                "status": "1",
+                "route": {
+                    "paths": [
+                        {
+                            "distance": "420",
+                            "duration": "340",
+                            "steps": [
+                                {"road": "太平街", "polyline": polyline_str},
+                                {"road": [], "polyline": ""},
+                            ],
+                        }
+                    ]
+                },
+            },
+        )
+
+    provider = AmapProvider(
+        api_key="test-amap-key-mock",
+        datum_verified=True,
+        transport=httpx.MockTransport(handler),
+    )
+    leg = provider.route_leg(
+        origin, dest, origin_name="太平老街", destination_name="贾谊故居", mode="walk"
+    )
+
+    assert leg.distance_m == 420
+    assert leg.duration_minutes == 6
+    assert leg.degraded is False
+    assert "沿太平街" in leg.instruction
+    assert len(leg.polyline) == 64
+    assert haversine_meters(*leg.polyline[0], origin.lat, origin.lon) < 2.0
+    assert haversine_meters(*leg.polyline[-1], dest.lat, dest.lon) < 2.0
+
+
+def test_amap_transit_bicycling_and_driving_route_leg() -> None:
+    """分别验证地铁换乘、骑行 (v4) 与打车 (driving) 高德路径解析。"""
+    juzizhou = GeoPoint(lat=28.1760, lon=112.9610)
+    wuyi = GeoPoint(lat=28.1950, lon=112.9760)
+    p1 = wgs84_to_gcj02(juzizhou.lat, juzizhou.lon)
+    p2 = wgs84_to_gcj02(wuyi.lat, wuyi.lon)
+    seg_poly = f"{p1[1]:.6f},{p1[0]:.6f};{p2[1]:.6f},{p2[0]:.6f}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v3/direction/transit/integrated":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "route": {
+                        "transits": [
+                            {
+                                "distance": "3200",
+                                "duration": "840",
+                                "segments": [
+                                    {
+                                        "walking": {"steps": [{"polyline": seg_poly}]},
+                                        "bus": {
+                                            "buslines": [
+                                                {
+                                                    "name": "地铁2号线",
+                                                    "departure_stop": {"name": "橘子洲站"},
+                                                    "arrival_stop": {"name": "五一广场站"},
+                                                    "polyline": seg_poly,
+                                                }
+                                            ]
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/v4/direction/bicycling":
+            return httpx.Response(
+                200,
+                json={
+                    "errcode": 0,
+                    "data": {
+                        "paths": [
+                            {
+                                "distance": "2800",
+                                "duration": "720",
+                                "steps": [{"road": "湘江中路", "polyline": seg_poly}],
+                            }
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/v3/direction/driving":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "route": {
+                        "paths": [
+                            {
+                                "distance": "3500",
+                                "duration": "600",
+                                "steps": [{"road": "橘子洲大桥", "polyline": seg_poly}],
+                            }
+                        ]
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected path: {request.url.path}")
+
+    provider = AmapProvider(
+        api_key="test-amap-key-mock",
+        datum_verified=True,
+        transport=httpx.MockTransport(handler),
+    )
+
+    metro_leg = provider.route_leg(
+        juzizhou, wuyi, origin_name="橘子洲", destination_name="五一广场", mode="metro"
+    )
+    assert metro_leg.mode == "metro"
+    assert metro_leg.distance_m == 3200
+    assert metro_leg.duration_minutes == 14
+    assert "地铁2号线（橘子洲站 → 五一广场站）" in metro_leg.instruction
+    assert len(metro_leg.polyline) >= 2
+
+    bike_leg = provider.route_leg(
+        juzizhou, wuyi, origin_name="橘子洲", destination_name="五一广场", mode="bike"
+    )
+    assert bike_leg.mode == "bike"
+    assert "沿湘江中路骑行" in bike_leg.instruction
+
+    taxi_leg = provider.route_leg(
+        juzizhou, wuyi, origin_name="橘子洲", destination_name="五一广场", mode="taxi"
+    )
+    assert taxi_leg.mode == "taxi"
+    assert "沿橘子洲大桥打车" in taxi_leg.instruction
+
+
+def test_fallback_route_leg_degrades_on_timeout_and_amap_error_status() -> None:
+    """网络超时、高德 status=0 或未配 Key 时平滑降级并标记 degraded=True。"""
+    origin = GeoPoint(lat=28.1867, lon=112.9510)
+    dest = GeoPoint(lat=28.1760, lon=112.9610)
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("simulated timeout", request=request)
+
+    timeout_fallback = FallbackMapProvider(
+        primary=AmapProvider(
+            api_key="test-amap-key-mock",
+            datum_verified=True,
+            transport=httpx.MockTransport(timeout_handler),
+        ),
+        fallback=FakeMapProvider(),
+    )
+    leg_timeout = timeout_fallback.route_leg(
+        origin, dest, origin_name="岳麓书院", destination_name="橘子洲", mode="walk"
+    )
+    assert leg_timeout.degraded is True
+    assert timeout_fallback.last_degraded is True
+    assert leg_timeout.distance_m > 0
+
+    def status_zero_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "0", "info": "DAILY_QUERY_OVER_LIMIT"})
+
+    error_fallback = FallbackMapProvider(
+        primary=AmapProvider(
+            api_key="test-amap-key-mock",
+            datum_verified=True,
+            transport=httpx.MockTransport(status_zero_handler),
+        ),
+        fallback=FakeMapProvider(),
+    )
+    leg_err = error_fallback.route_leg(
+        origin, dest, origin_name="岳麓书院", destination_name="橘子洲", mode="walk"
+    )
+    assert leg_err.degraded is True
+    assert error_fallback.last_degraded is True
+
+    # 未配置 Key 时 get_resilient_map_provider 不崩且诚实标 degraded=True
+    resilient = get_resilient_map_provider(Settings(map_provider="fake"))
+    leg_resilient = resilient.route_leg(
+        origin, dest, origin_name="岳麓书院", destination_name="橘子洲", mode="walk"
+    )
+    assert leg_resilient.degraded is True
+
+    # 非法 JSON 属于坏数据，必须继续抛出 MapProviderInvalidData 不静默吞掉
+    bad_json_fallback = FallbackMapProvider(
+        primary=AmapProvider(
+            api_key="test-amap-key-mock",
+            datum_verified=True,
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, text="not-json")),
+        ),
+        fallback=FakeMapProvider(),
+    )
+    with pytest.raises(MapProviderInvalidData):
+        bad_json_fallback.route_leg(
+            origin, dest, origin_name="岳麓书院", destination_name="橘子洲", mode="walk"
+        )
