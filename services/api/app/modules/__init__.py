@@ -1,6 +1,7 @@
 """业务模块集合。
 
 依赖方向（禁止反向）：
+    identity -> routes(只读)
     routes -> catalog
     planner -> catalog, routes(只读)
     moderation -> routes, audit

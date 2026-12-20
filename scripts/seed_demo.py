@@ -714,7 +714,17 @@ def _ensure_published(session, spec: DemoRoute, draft: RouteDraft, editor: User)
         session.flush()
 
     exists = session.scalar(select(Publication.id).where(Publication.version_id == version.id))
+    routes_service = RoutesService(session)
     if exists is not None:
+        # 兼容 0024 迁移前已落库的演示数据：仅当稳定主表尚无该路线行时幂等补齐，
+        # 不覆盖后台已显式下线或修改的路线状态。
+        if routes_service.repo.get_route(draft.route_id) is None:
+            routes_service.sync_published_route(
+                route_id=draft.route_id,
+                version=version,
+                draft=draft,
+                published_by=editor.id,
+            )
         return False
 
     session.add(
@@ -729,6 +739,13 @@ def _ensure_published(session, spec: DemoRoute, draft: RouteDraft, editor: User)
         )
     )
     session.flush()
+    # 与线上发布口径一致，同步写入 0024 稳定主表 routes，保证作者主页与 Fork 端点立即可读。
+    routes_service.sync_published_route(
+        route_id=draft.route_id,
+        version=version,
+        draft=draft,
+        published_by=editor.id,
+    )
     return True
 
 

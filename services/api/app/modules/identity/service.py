@@ -36,13 +36,14 @@ from app.modules.identity.models import (
     utcnow,
 )
 from app.modules.identity.models import Session as LoginSession
-from app.modules.identity.repository import IdentityRepository, PublishedRoute
+from app.modules.identity.repository import IdentityRepository
 from app.modules.identity.schemas import (
     ProfileAuthorOut,
     ProfileRouteOut,
     UserOut,
     UserProfileOut,
 )
+from app.modules.routes.service import PublishedAuthorRoute, RoutesService
 
 # 令牌类型：access 由 app.core.deps 校验，refresh 只在本模块校验
 TYP_ACCESS = "access"
@@ -298,7 +299,7 @@ class IdentityService:
             user=UserOut.model_validate(user),
             published_routes=[
                 _profile_route(row, user=user)
-                for row in self.repo.published_routes(owner_id=user.id)
+                for row in RoutesService(self.db).list_published_by_author(author_id=user.id)
             ],
         )
 
@@ -378,25 +379,14 @@ def _normalize_email(raw: str | None) -> str | None:
     return value or None
 
 
-def _profile_route(row: PublishedRoute, *, user: User) -> ProfileRouteOut:
-    """把一条已发布版本翻成主页卡片。
-
-    snapshot 是自由 JSON，历史版本可能缺字段或类型不对；逐字段判类型再取值，
-    缺了就退回草稿标题 / 空值，不让一份坏快照把整个主页打成 500。
-    """
-    snapshot = row.snapshot
-    title = snapshot.get("title")
-    summary = snapshot.get("summary")
-    tags = snapshot.get("theme_tags")
-    duration = snapshot.get("duration_minutes")
+def _profile_route(row: PublishedAuthorRoute, *, user: User) -> ProfileRouteOut:
+    """把 routes 服务返回的已发布路线摘要翻成主页卡片。"""
     return ProfileRouteOut(
         id=row.route_id,
-        title=title.strip() if isinstance(title, str) and title.strip() else row.draft_title,
-        summary=summary if isinstance(summary, str) and summary else None,
+        title=row.title,
+        summary=row.summary,
         channel=row.channel,
         author=ProfileAuthorOut(id=user.id, username=user.username),
-        theme_tags=[tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else [],
-        duration_minutes=duration
-        if isinstance(duration, int) and not isinstance(duration, bool)
-        else None,
+        theme_tags=list(row.theme_tags),
+        duration_minutes=row.duration_minutes,
     )

@@ -12,10 +12,9 @@ PL-03 交付时，调研员的 `place_source` 默认是「恒返回空清单」�
 
 from __future__ import annotations
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.catalog.models import Place, PlaceStatus
+from app.modules.catalog.service import CatalogService, VerifiedPlaceView
 from app.modules.planner.agents.base import Candidate, PlanContext
 from app.modules.planner.place_facts import ClaimView
 from app.modules.planner.pricing import quote_from_claims
@@ -44,13 +43,11 @@ def catalog_candidate_source(db: Session):
     """
 
     def load(ctx: PlanContext) -> list[Candidate]:
-        rows = db.execute(
-            select(Place).where(Place.status == PlaceStatus.VERIFIED).order_by(Place.created_at)
-        ).scalars()
+        rows = CatalogService(db).list_verified_places_with_facts()
         themes = _themes(ctx)
         picked: list[Candidate] = []
         for place in rows:
-            tags = [str(tag) for tag in (place.culture_tags or [])]
+            tags = list(place.culture_tags)
             if themes and not (set(themes) & set(tags)):
                 continue
             claims = _claims_of(place)
@@ -62,8 +59,8 @@ def catalog_candidate_source(db: Session):
                     place_id=str(place.id),
                     name=place.name,
                     category=tags[0] if tags else None,
-                    lat=float(place.lat) if place.lat is not None else None,
-                    lon=float(place.lon) if place.lon is not None else None,
+                    lat=place.lat,
+                    lon=place.lon,
                     price_min=quote.min_cents,
                     price_max=quote.max_cents,
                     stay_minutes=STAY_MINUTES.get(tags[0] if tags else "", DEFAULT_STAY_MINUTES),
@@ -79,28 +76,18 @@ def catalog_candidate_source(db: Session):
     return load
 
 
-def _claims_of(place: Place) -> list[ClaimView]:
-    """把 ORM 的 facts 转成价格判定认识的「说法」。
-
-    直接读 `place.facts`（同一 session 里已 selectin 加载），不再走 catalog 的
-    详情接口：候选加载发生在 worker 里，多一次服务调用就多一次跨模块耦合。
-    """
-    claims: list[ClaimView] = []
-    for fact in place.facts:
-        claim = str(getattr(fact, "claim", "") or "")
-        if not claim:
-            continue
-        source = getattr(fact, "source", None)
-        source_id = getattr(fact, "source_id", None)
-        claims.append(
-            ClaimView(
-                claim=claim,
-                confidence=str(getattr(getattr(fact, "confidence", None), "value", "unverified")),
-                source_urls=(str(source.url),) if source is not None and source.url else (),
-                source_ids=(str(source_id),) if source_id is not None else (),
-            )
+def _claims_of(place: VerifiedPlaceView) -> list[ClaimView]:
+    """把 catalog 服务返回的只读事实视图转成价格判定认识的「说法」。"""
+    return [
+        ClaimView(
+            claim=fact.claim,
+            confidence=fact.confidence,
+            source_urls=(fact.source_url,) if fact.source_url else (),
+            source_ids=(str(fact.source_id),) if fact.source_id is not None else (),
         )
-    return claims
+        for fact in place.facts
+        if fact.claim
+    ]
 
 
 def _source_ids(claims: list[ClaimView]) -> list[str]:

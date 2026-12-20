@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
@@ -14,27 +13,6 @@ from sqlalchemy.orm import Session
 
 from app.modules.identity.models import Session as LoginSession
 from app.modules.identity.models import User
-
-# ⚠️ 已知的跨模块 import models，AGENTS.md 原则上禁止；这里是唯一一处，理由与 community 相同：
-# routes 没有「按作者列已发布路线」的公开读服务，而 /users/{id}/profile 必须返回
-# published_routes。这里只读 moderation/publications 与 routes 的两张表（不写任何数据）；
-# 等 routes 提供公开读服务后换成 service 调用。
-from app.modules.moderation.models import Publication, PublicationState
-from app.modules.routes.models import RouteDraft, RouteVersion
-
-
-@dataclass(frozen=True)
-class PublishedRoute:
-    """主页要的一条已发布路线，只带渲染卡片需要的字段。
-
-    service 拿到的是这个，而不是 RouteVersion：跨模块的 ORM 实体止步于 repository，
-    业务层不用知道 routes 的表长什么样。
-    """
-
-    route_id: uuid.UUID
-    draft_title: str
-    channel: str
-    snapshot: dict[str, Any]
 
 
 class IdentityRepository:
@@ -53,50 +31,6 @@ class IdentityRepository:
 
     def get_user(self, user_id: uuid.UUID) -> User | None:
         return self.db.get(User, user_id)
-
-    def published_routes(self, *, owner_id: uuid.UUID) -> list[PublishedRoute]:
-        """某作者「当前处于发布态」的路线，每条只取最新版本，按发布时间倒序。
-
-        「已发布」以 publications.state = PUBLISHED 为准，**不能**用
-        route_versions.route_id 非空代替：发布时回填的 route_id 在下线（unpublish
-        只改 publications.state）之后不会清空，按 route_id 判断会让已下线的路线
-        继续挂在公开主页上。
-
-        同一 route 可能有多次发布记录（下线再发），先按发布时间倒序扫一遍，
-        每个 route 第一次出现的那版就是当前对外展示的版本。
-        """
-        stmt = (
-            select(
-                Publication.route_id,
-                RouteVersion,
-                RouteDraft.title,
-                RouteDraft.channel,
-            )
-            .join(RouteVersion, RouteVersion.id == Publication.version_id)
-            .join(RouteDraft, RouteDraft.id == RouteVersion.draft_id)
-            .where(
-                Publication.state == PublicationState.PUBLISHED,
-                RouteDraft.owner_id == owner_id,
-            )
-            .order_by(
-                Publication.published_at.desc().nulls_last(),
-                RouteVersion.created_at.desc(),
-                RouteVersion.id.desc(),
-            )
-        )
-        latest: dict[uuid.UUID, PublishedRoute] = {}
-        for route_id, version, draft_title, channel in self.db.execute(stmt):
-            snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
-            latest.setdefault(
-                route_id,
-                PublishedRoute(
-                    route_id=route_id,
-                    draft_title=draft_title,
-                    channel=channel,
-                    snapshot=snapshot,
-                ),
-            )
-        return list(latest.values())
 
     def add_user(self, user: User) -> User:
         self.db.add(user)
