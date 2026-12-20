@@ -148,9 +148,10 @@ def test_start_point_orders_first_day_by_distance() -> None:
 
 
 def test_without_start_point_keeps_candidate_order() -> None:
-    """没给起点时按 spatial.py 确定性 2-opt 最短开路径排序，两次调用结果 100% 一致。"""
-    first = [entry["name"] for entry in PlannerAgent().run(_context()).schedule]
-    second = [entry["name"] for entry in PlannerAgent().run(_context()).schedule]
+    """没给起点时按 spatial.py 确定性 2-opt 最短开路径排序，同输入两次调用结果 100% 一致。"""
+    ctx = _context()
+    first = [entry["name"] for entry in PlannerAgent().run(ctx).schedule]
+    second = [entry["name"] for entry in PlannerAgent().run(ctx).schedule]
     assert first == second
     assert first in (["近巷", "中站", "远山"], ["远山", "中站", "近巷"])
 

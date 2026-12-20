@@ -194,6 +194,11 @@ def _as_uuid(value: object) -> uuid.UUID | None:
         return None
 
 
+def _read_plan_meta(itinerary: Itinerary) -> dict[str, Any]:
+    raw = (itinerary.preferences or {}).get("_plan_meta")
+    return raw if isinstance(raw, dict) else {}
+
+
 def _as_time(value: object) -> time | None:
     """解析 "09:00" 这种时段；解析不了就留空（页面上显示"--:--"比编一个时间好）。"""
     if isinstance(value, time):
@@ -654,7 +659,14 @@ class PlannerService:
                     error_code=blocking,
                 )
         if result.ok:
-            self.persist_plan(itinerary, result.context, places=places)
+            self.persist_plan(
+                itinerary,
+                result.context,
+                places=places,
+                steps=result.steps,
+                degraded=result.degraded,
+                degraded_reason=result.degraded_reason,
+            )
             self.finish_ready(itinerary, run)
         else:
             failed = result.failed_step
@@ -673,6 +685,9 @@ class PlannerService:
         context: PlanContext,
         *,
         places: PlaceFactsSource | None = None,
+        steps: list[StepRecord] | None = None,
+        degraded: bool | None = None,
+        degraded_reason: str | None = None,
     ) -> None:
         """把流水线排好的日程落成逐日安排，并给每一项算价格与可信度（PL-06）。
 
@@ -735,6 +750,28 @@ class PlannerService:
             dict(base_prefs["_plan_meta"]) if isinstance(base_prefs.get("_plan_meta"), dict) else {}
         )
         existing_meta["legs"] = legs_meta
+        step_degraded: dict[str, bool] = {
+            str(key): bool(val) for key, val in (context.step_degraded or {}).items()
+        }
+        if steps:
+            for step in steps:
+                step_degraded[step.agent.value] = bool(step.degraded)
+        reasons = list(context.degraded_reasons or [])
+        if context.llm_degraded and "llm_fallback" not in reasons:
+            reasons.insert(0, "llm_fallback")
+        final_degraded = (
+            bool(degraded)
+            if degraded is not None
+            else (context.llm_degraded or bool(reasons) or any(step_degraded.values()))
+        )
+        final_reason = (
+            degraded_reason
+            if degraded_reason is not None
+            else ("、".join(reasons) if reasons else None)
+        )
+        existing_meta["degraded"] = final_degraded
+        existing_meta["degraded_reason"] = final_reason
+        existing_meta["step_degraded"] = step_degraded
         itinerary.preferences = {**base_prefs, "_plan_meta": existing_meta}
         self.db.flush()
 
@@ -820,9 +857,33 @@ class PlannerService:
         itinerary, run, steps = self.get_detail(user_id=user_id, plan_id=plan_id)
         days_plan, cost = self._build_days_and_cost(itinerary, places=places)
         base = PlanOut.from_itinerary(itinerary, run_id=run.id if run is not None else None)
+        plan_meta = _read_plan_meta(itinerary)
+        step_degraded = (
+            plan_meta.get("step_degraded")
+            if isinstance(plan_meta.get("step_degraded"), dict)
+            else {}
+        )
+        step_outs = [
+            PlanStepOut(
+                agent=step.agent.value if hasattr(step.agent, "value") else str(step.agent),
+                status=step.status.value if hasattr(step.status, "value") else str(step.status),
+                duration_ms=step.duration_ms,
+                degraded=bool(
+                    step_degraded.get(
+                        step.agent.value if hasattr(step.agent, "value") else str(step.agent),
+                        False,
+                    )
+                ),
+            )
+            for step in steps
+        ]
         return PlanDetailOut(
             **base.model_dump(),
-            steps=[PlanStepOut.model_validate(step) for step in steps],
+            degraded=bool(plan_meta.get("degraded", False)),
+            degraded_reason=plan_meta.get("degraded_reason")
+            if isinstance(plan_meta.get("degraded_reason"), str)
+            else None,
+            steps=step_outs,
             cost=cost,
             days_plan=days_plan,
         )
@@ -991,6 +1052,7 @@ class PlannerService:
         if itinerary is None:
             raise NotFound("分享链接无效或已失效")
         days_plan, cost = self._build_days_and_cost(itinerary, places=places)
+        plan_meta = _read_plan_meta(itinerary)
         return SharedPlanDetailOut(
             city=itinerary.city,
             days=itinerary.days,
@@ -999,6 +1061,10 @@ class PlannerService:
             cost=cost,
             days_plan=days_plan,
             created_at=itinerary.created_at,
+            degraded=bool(plan_meta.get("degraded", False)),
+            degraded_reason=plan_meta.get("degraded_reason")
+            if isinstance(plan_meta.get("degraded_reason"), str)
+            else None,
         )
 
     # ----- 转路线草稿（PL-07） -----------------------------------------------

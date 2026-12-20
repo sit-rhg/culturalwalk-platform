@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.3
+  version: 2.1.4
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -2014,6 +2014,12 @@ components:
         - $ref: "#/components/schemas/Plan"
         - type: object
           properties:
+            degraded:
+              type: boolean
+              description: 本次生成是否触发了 LLM 或地图估算降级兜底
+            degraded_reason:
+              type: [string, "null"]
+              description: 降级原因摘要（如 llm_fallback / map_estimated）
             steps:
               type: array
               items:
@@ -2022,6 +2028,7 @@ components:
                   agent: { type: string, enum: [researcher, planner, critic, verifier] }
                   status: { type: string, enum: [pending, running, done, failed] }
                   duration_ms: { type: [integer, "null"] }
+                  degraded: { type: boolean }
             cost:
               $ref: "#/components/schemas/CostSummary"
             days_plan:
@@ -2100,6 +2107,8 @@ components:
                         - $ref: "#/components/schemas/RouteLeg"
                         - type: "null"
         created_at: { type: string, format: date-time }
+        degraded: { type: boolean }
+        degraded_reason: { type: [string, "null"] }
 
     MediaIntent:
       type: object
