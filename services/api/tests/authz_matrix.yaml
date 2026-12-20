@@ -18,6 +18,16 @@
 #   note        一句话说明：这条在守什么
 cases:
   # ===== 匿名访问需要登录的写接口：先答"你是谁"，不能退化成 403 =====
+  - id: anon-patch-me
+    method: PATCH
+    path: /api/v1/users/me
+    actor: anonymous
+    scenario: none
+    expected: 401
+    expect_code: UNAUTHORIZED
+    json: {bio: 匿名改简介}
+    note: 未登录不能修改当前用户简介
+
   - id: anon-create-draft
     method: POST
     path: /api/v1/route-drafts
@@ -57,6 +67,15 @@ cases:
     expect_code: UNAUTHORIZED
     note: 未登录不能删除行程
 
+  - id: anon-share-plan
+    method: POST
+    path: /api/v1/plans/{plan_id}/share
+    actor: anonymous
+    scenario: plan_owned_by_user
+    expected: 401
+    expect_code: UNAUTHORIZED
+    note: 未登录不能生成行程分享链接
+
   - id: anon-create-place
     method: POST
     path: /api/v1/places
@@ -67,6 +86,18 @@ cases:
     json: {name: 匿名地点, lat: 28.19, lon: 112.95}
     note: 未登录不能写地点（连角色判断都轮不到）
 
+  - id: anon-contribute-place-fact
+    method: POST
+    path: /api/v1/places/{place_id}/contributions
+    actor: anonymous
+    scenario: verified_place_exists
+    expected: 401
+    expect_code: UNAUTHORIZED
+    json:
+      claim: 匿名补充资料
+      source: {title: 碑刻记录}
+    note: 未登录不能给地点补充待核实来源
+
   - id: anon-claim-review-task
     method: POST
     path: /api/v1/review/tasks/{task_id}/claim
@@ -75,6 +106,15 @@ cases:
     expected: 401
     expect_code: UNAUTHORIZED
     note: 未登录不能领取审核任务
+
+  - id: anon-list-publications
+    method: GET
+    path: /api/v1/publications
+    actor: anonymous
+    scenario: none
+    expected: 401
+    expect_code: UNAUTHORIZED
+    note: 未登录不能查看管理端发布列表
 
   - id: anon-publish-submission
     method: POST
@@ -122,6 +162,15 @@ cases:
     expected: 403
     expect_code: FORBIDDEN
     note: 即使投稿是自己的且已通过，普通用户也不能发布
+
+  - id: user-list-publications
+    method: GET
+    path: /api/v1/publications
+    actor: user
+    scenario: none
+    expected: 403
+    expect_code: FORBIDDEN
+    note: 普通用户不能查看管理端发布列表
 
   - id: user-unpublish-publication
     method: POST
@@ -244,6 +293,15 @@ cases:
     expect_code: FORBIDDEN
     note: 不能把别人的行程转成自己的草稿
 
+  - id: peer-share-user-plan
+    method: POST
+    path: /api/v1/plans/{plan_id}/share
+    actor: peer
+    scenario: plan_owned_by_user
+    expected: 403
+    expect_code: FORBIDDEN
+    note: 不能为别人的行程生成公开分享链接
+
   - id: peer-read-user-submission
     method: GET
     path: /api/v1/submissions/{submission_id}
@@ -308,6 +366,14 @@ cases:
     expected: 201
     note: 编辑发布已通过的投稿应 201
 
+  - id: editor-list-publications
+    method: GET
+    path: /api/v1/publications
+    actor: editor
+    scenario: none
+    expected: 200
+    note: 编辑查看管理端发布列表应 200
+
   - id: editor-unpublish-publication
     method: POST
     path: /api/v1/publications/{publication_id}/unpublish
@@ -343,6 +409,26 @@ cases:
     scenario: plan_owned_by_user
     expected: 200
     note: 普通用户读自己的行程应 200
+
+  - id: user-contribute-verified-place-fact
+    method: POST
+    path: /api/v1/places/{place_id}/contributions
+    actor: user
+    scenario: verified_place_exists
+    expected: 201
+    json:
+      claim: 普通作者补充实地见闻
+      source: {title: 实地走访记录}
+    note: 登录用户给已核验地点补充待核实来源应 201
+
+  - id: user-patch-me
+    method: PATCH
+    path: /api/v1/users/me
+    actor: user
+    scenario: none
+    expected: 200
+    json: {bio: 热爱湖湘古建筑与老街漫步}
+    note: 登录用户修改自己的简介应 200
 
   - id: user-delete-own-plan
     method: DELETE

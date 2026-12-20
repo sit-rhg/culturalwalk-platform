@@ -253,6 +253,28 @@ class ModerationRepository:
         )
         return self.db.scalars(stmt).first()
 
+    def page_publications(
+        self,
+        *,
+        state: PublicationState | None,
+        after: tuple[datetime, uuid.UUID] | None,
+        limit: int,
+    ) -> list[Publication]:
+        """管理端发布记录游标分页，按 (created_at, id) 倒序。"""
+        stmt = select(Publication)
+        if state is not None:
+            stmt = stmt.where(Publication.state == state)
+        if after is not None:
+            created_at, row_id = after
+            stmt = stmt.where(
+                or_(
+                    Publication.created_at < created_at,
+                    and_(Publication.created_at == created_at, Publication.id < row_id),
+                )
+            )
+        stmt = stmt.order_by(Publication.created_at.desc(), Publication.id.desc()).limit(limit)
+        return list(self.db.scalars(stmt))
+
     # ===== 幂等重放快照 =====
     def get_idempotency_response(
         self, *, actor_id: uuid.UUID, scope: str, key: str

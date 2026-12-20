@@ -669,5 +669,115 @@
     "accept": "D 组 11 条全部勾完；Postgres 与 e2e 的 CI job 绿",
     "depends_on": "无",
     "estimate_days": 10.0
+  },
+  {
+    "id": "V102-C01",
+    "module": "identity+qa",
+    "owner": "P1",
+    "milestone": "v1.0.2",
+    "title": "个人简介更新、登出 CAS 审计加固与 is_staff 规范化",
+    "deliverable": "openapi.yaml、packages/contracts、modules/identity、core/deps.py、authz_matrix.yaml",
+    "accept": "PATCH /users/me 与并发登出单审计通过；pytest 与 check_contract.py 全绿",
+    "depends_on": "WP-03",
+    "estimate_days": 0.5
+  },
+  {
+    "id": "V102-C02",
+    "module": "identity+qa",
+    "owner": "P1",
+    "milestone": "v1.0.2",
+    "title": "全链路 E2E、375 移动端适配与 v1.0.2 封版",
+    "deliverable": "scripts/e2e_demo.py、apps/web/e2e/*、版本号 1.0.2 与全仓文档/看板",
+    "accept": "preflight.sh 7/7 绿、e2e_demo.py 输出 DEMO OK、Playwright Desktop + mobile-375 全绿",
+    "depends_on": "V102-A01, V102-A02, V102-A03, V102-A04",
+    "estimate_days": 0.5
+  },
+  {
+    "id": "V102-B01",
+    "module": "routes+moderation+community",
+    "owner": "P3",
+    "milestone": "v1.0.2",
+    "title": "社区写接口全量幂等（迁移 0022）与详情真实可信度聚合",
+    "deliverable": "migrations/versions/0022_community_idempotency.py、modules/community、openapi.yaml",
+    "accept": "迁移往返通过；评论/置顶/收藏缺头 422/异参 409；详情真实 confidence 与 note/source_ids",
+    "depends_on": "V102-D01",
+    "estimate_days": 1.0
+  },
+  {
+    "id": "V102-B02",
+    "module": "routes+moderation+community",
+    "owner": "P3",
+    "milestone": "v1.0.2",
+    "title": "已发布路线列表 API 与草稿元数据回显",
+    "deliverable": "modules/moderation、modules/routes、openapi.yaml、authz_matrix.yaml",
+    "accept": "GET /publications 游标分页与权鉴全绿；RouteDraft 回显 theme_tags/duration_minutes",
+    "depends_on": "V102-C01",
+    "estimate_days": 1.0
+  },
+  {
+    "id": "V102-D01",
+    "module": "planner+catalog",
+    "owner": "P4",
+    "milestone": "v1.0.2",
+    "title": "普通用户地点补充来源端点与 SourceOut.id",
+    "deliverable": "modules/catalog、openapi.yaml、authz_matrix.yaml",
+    "accept": "POST /places/{id}/contributions 强制 unverified 且幂等留痕；SourceOut.id 透出",
+    "depends_on": "V102-C01",
+    "estimate_days": 0.5
+  },
+  {
+    "id": "V102-D02",
+    "module": "planner+catalog",
+    "owner": "P4",
+    "milestone": "v1.0.2",
+    "title": "行程公开分享脱敏只读与 Agent 实时步骤落库",
+    "deliverable": "modules/planner、openapi.yaml、authz_matrix.yaml",
+    "accept": "POST /plans/{id}/share 与匿名 GET /plans/shared/{token} 脱敏；4 步实时落库且异常不撞唯一索引",
+    "depends_on": "V102-C01",
+    "estimate_days": 1.0
+  },
+  {
+    "id": "V102-A01",
+    "module": "apps/web",
+    "owner": "P2",
+    "milestone": "v1.0.2",
+    "title": "管理端已发布下线、审计日志、角色守卫与 diff 来源数",
+    "deliverable": "apps/web/src/pages/admin、router.ts、modules/review-queue/diff.ts",
+    "accept": "/admin 三 Tab 与下线弹窗、普通用户角色守卫、typecheck/test/build 全绿",
+    "depends_on": "V102-B02",
+    "estimate_days": 1.0
+  },
+  {
+    "id": "V102-A02",
+    "module": "apps/web",
+    "owner": "P2",
+    "milestone": "v1.0.2",
+    "title": "创作页元数据编辑、删除草稿与节点来源勾选/补充",
+    "deliverable": "apps/web/src/pages/authoring、api/endpoints.ts",
+    "accept": "元数据 PATCH+If-Match、草稿删除、节点勾选/补来源、typecheck/test/build 全绿",
+    "depends_on": "V102-B02, V102-D01",
+    "estimate_days": 1.5
+  },
+  {
+    "id": "V102-A03",
+    "module": "apps/web",
+    "owner": "P2",
+    "milestone": "v1.0.2",
+    "title": "规划域历史行程管理、真实步骤进度与公开分享只读页",
+    "deliverable": "apps/web/src/pages/planner、pages/plan-shared、pages/me",
+    "accept": "无 setInterval 假动画、已存行程回访/删除、公开分享页与 /me 行程入口全绿",
+    "depends_on": "V102-D02",
+    "estimate_days": 1.0
+  },
+  {
+    "id": "V102-A04",
+    "module": "apps/web",
+    "owner": "P2",
+    "milestone": "v1.0.2",
+    "title": "公开作者主页、个人简介内联编辑、详情补充与 GCJ-02 纠偏",
+    "deliverable": "apps/web/src/shared/geo.ts、pages/user-profile、pages/route-detail、pages/me",
+    "accept": "长沙 GCJ-02 纠偏单测、作者主页 /users/:id、简介编辑、死代码 capabilities.ts 已删",
+    "depends_on": "V102-C01, V102-B01",
+    "estimate_days": 1.0
   }
 ]

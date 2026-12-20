@@ -36,9 +36,15 @@ export function writeItem(key: string, value: string): void {
   if (ls) {
     try {
       ls.setItem(key, value)
+      memory.delete(key)
       return
     } catch {
-      // 配额满或隐私模式：至少保证本次会话内可用
+      // 配额满或隐私模式：清掉可能残存的旧值再落内存，避免 readItem 读回过期的 localStorage 值
+      try {
+        ls.removeItem(key)
+      } catch {
+        /* 忽略 */
+      }
     }
   }
   memory.set(key, value)

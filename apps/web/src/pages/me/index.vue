@@ -1,17 +1,22 @@
 <script setup lang="ts">
 // 任务卡 FE-09：用户名、简介、已发布路线 + 我的通知 + 退出登录
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 
 import { errorMessage as readError } from '@/api/adapters'
-import { fetchUserProfile, markNotificationRead } from '@/api/endpoints'
+import {
+  deletePlan as apiDeletePlan,
+  fetchMyPlans,
+  fetchUserProfile,
+  markNotificationRead,
+  updateMyBio,
+} from '@/api/endpoints'
+import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError, api } from '@/shared/api'
-import { isDemo, pendingEndpoint } from '@/shared/capabilities'
 import { relativeTime, shortDate } from '@/shared/format'
-import { canModerate, isLoggedIn, logout } from '@/shared/session'
-import DemoNotice from '@/shared/ui/DemoNotice.vue'
+import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
@@ -30,6 +35,7 @@ import {
 type User = Schemas['User']
 type UserProfile = Schemas['UserProfile']
 type Notification = Schemas['Notification']
+type Plan = Schemas['Plan']
 
 const router = useRouter()
 
@@ -40,22 +46,48 @@ const actionError = ref('')
 const me = ref<User | null>(null)
 const profile = ref<UserProfile | null>(null)
 const notifications = ref<Notification[]>([])
+const plans = ref<Plan[]>([])
+const deletingPlanId = ref<string | null>(null)
 const markingId = ref<string | null>(null)
 const loggingOut = ref(false)
 
-/** 个人主页聚合后端还没实现（identity/router.py 的端点被注释掉），继续用演示数据并挂提示 */
-const profileDemo = isDemo('profile')
+/** 个人简介内联编辑（REQ-10） */
+const editingBio = ref(false)
+const bioDraft = ref('')
+const savingBio = ref(false)
+const bioError = ref('')
+const bioNotice = ref('')
 
 const routeCards = computed(() =>
   (profile.value?.published_routes ?? []).map((route) => ({ route, meta: routeMeta(route) })),
 )
 const stats = computed(() => profileStats(profile.value))
 const unreadCount = computed(() => notifications.value.filter(isUnread).length)
-// 会话里缓存的 role 可能过期，以 /users/me 返回的为准
-const showAdmin = computed(() => me.value?.role === 'admin' || canModerate.value)
+// 以服务端 /users/me 返回的最新 role 为准（缺省才回退本地缓存），避免角色升降级后显示错位
+const showAdmin = computed(() => {
+  const role = me.value?.role
+  if (role) return role === 'admin' || role === 'editor'
+  return canModerate.value
+})
 
 function describe(error: unknown, fallback: string): string {
   return readError(error, fallback)
+}
+
+function cityName(code: string | undefined): string {
+  return CITY_OPTIONS.find((city) => city.value === code)?.label ?? code ?? ''
+}
+
+function planStateLabel(state: Plan['state'] | undefined): string {
+  if (state === 'READY') return '已生成'
+  if (state === 'GENERATING') return '生成中'
+  if (state === 'FAILED') return '生成失败'
+  return '草稿'
+}
+
+function budgetYuan(fen: number | undefined): string {
+  if (fen == null) return '—'
+  return '¥' + Math.round(fen / 100)
 }
 
 async function load(): Promise<void> {
@@ -68,13 +100,15 @@ async function load(): Promise<void> {
   try {
     const user = await api.get<User>('/users/me')
     me.value = user
-    const [loadedProfile, loadedNotifications] = await Promise.all([
-      // 真接口 404 之前先由 api.mock 兜住，页面照样画得出来
+    updateCachedUser(user)
+    const [loadedProfile, loadedNotifications, loadedPlans] = await Promise.all([
       fetchUserProfile(user.id),
       api.get<{ items: Notification[] }>('/notifications?limit=20'),
+      fetchMyPlans({ limit: 5 }).catch(() => ({ items: [] as Plan[], nextCursor: null })),
     ])
     if (loadedProfile) profile.value = loadedProfile
     notifications.value = loadedNotifications.items ?? []
+    plans.value = loadedPlans.items ?? []
     needsLogin.value = false
   } catch (error) {
     // 令牌过期时后端回 401：退回未登录态，而不是甩一屏红字
@@ -101,6 +135,58 @@ async function markRead(item: Notification): Promise<void> {
   }
 }
 
+async function removePlan(planId: string): Promise<void> {
+  if (deletingPlanId.value) return
+  deletingPlanId.value = planId
+  actionError.value = ''
+  try {
+    await apiDeletePlan(planId)
+    plans.value = plans.value.filter((item) => item.id !== planId)
+  } catch (error) {
+    actionError.value = describe(error, '删除行程失败，请重试')
+  } finally {
+    deletingPlanId.value = null
+  }
+}
+
+function startEditBio(): void {
+  bioDraft.value = me.value?.bio ?? ''
+  bioError.value = ''
+  bioNotice.value = ''
+  editingBio.value = true
+}
+
+function cancelEditBio(): void {
+  editingBio.value = false
+  bioError.value = ''
+}
+
+async function saveBio(): Promise<void> {
+  if (savingBio.value) return
+  const cleaned = bioDraft.value.trim()
+  if (cleaned.length > 200) {
+    bioError.value = '个人简介不能超过 200 字'
+    return
+  }
+  savingBio.value = true
+  bioError.value = ''
+  bioNotice.value = ''
+  try {
+    const updated = await updateMyBio(cleaned || null)
+    me.value = updated
+    if (profile.value) {
+      profile.value = { ...profile.value, user: updated }
+    }
+    updateCachedUser(updated)
+    editingBio.value = false
+    bioNotice.value = '简介已更新'
+  } catch (error) {
+    bioError.value = describe(error, '保存简介失败，请重试')
+  } finally {
+    savingBio.value = false
+  }
+}
+
 async function handleLogout(): Promise<void> {
   loggingOut.value = true
   await logout()
@@ -108,6 +194,15 @@ async function handleLogout(): Promise<void> {
 }
 
 onMounted(load)
+watch(isLoggedIn, (logged) => {
+  if (!logged) {
+    needsLogin.value = true
+    me.value = null
+    profile.value = null
+    notifications.value = []
+    plans.value = []
+  }
+})
 </script>
 
 <template>
@@ -131,14 +226,60 @@ onMounted(load)
         <div class="row">
           <div class="avatar" aria-hidden="true">{{ avatarInitial(me?.username) }}</div>
           <div class="who">
-            <div class="row">
+            <div class="row who-head">
               <strong class="name">{{ me?.username }}</strong>
               <span class="badge">{{ roleLabel(me?.role) }}</span>
+              <button
+                v-if="!editingBio"
+                class="btn ghost small edit-bio-btn"
+                type="button"
+                @click="startEditBio"
+              >
+                编辑简介
+              </button>
             </div>
-            <p class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
+            <div v-if="editingBio" class="bio-editor">
+              <textarea
+                v-model="bioDraft"
+                class="bio-input"
+                aria-label="个人简介"
+                rows="3"
+                maxlength="200"
+                placeholder="介绍一下你喜欢漫步的城市和主题（0–200 字，留空可清空）"
+              ></textarea>
+              <div class="row bio-actions">
+                <span class="muted">{{ bioDraft.length }}/200</span>
+                <div class="row">
+                  <button
+                    class="btn small"
+                    type="button"
+                    :disabled="savingBio"
+                    @click="saveBio"
+                  >
+                    {{ savingBio ? '保存中…' : '保存' }}
+                  </button>
+                  <button
+                    class="btn ghost small"
+                    type="button"
+                    :disabled="savingBio"
+                    @click="cancelEditBio"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+              <p v-if="bioError" class="error-text">{{ bioError }}</p>
+            </div>
+            <p v-else class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
+            <p v-if="bioNotice" class="ok-text">{{ bioNotice }}</p>
           </div>
         </div>
-        <p class="muted joined">加入于 {{ shortDate(me?.created_at) }}</p>
+        <div class="row joined-row">
+          <p class="muted joined">加入于 {{ shortDate(me?.created_at) }}</p>
+          <RouterLink v-if="me?.id" class="public-link" :to="`/users/${me.id}`">
+            查看我的公开主页 →
+          </RouterLink>
+        </div>
       </div>
 
       <div class="card stats">
@@ -189,8 +330,39 @@ onMounted(load)
         </li>
       </ul>
 
+      <h3 class="section-title">
+        我的行程
+        <RouterLink v-if="plans.length" class="section-more" to="/planner">全部</RouterLink>
+      </h3>
+      <EmptyState v-if="!plans.length" title="还没有规划行程" hint="让四位助手帮你排一版文化漫游">
+        <RouterLink class="btn small" to="/planner">去规划</RouterLink>
+      </EmptyState>
+      <ul v-else class="list">
+        <li v-for="item in plans" :key="item.id" class="card plan-card">
+          <div class="plan-main">
+            <div class="row plan-head">
+              <strong>{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
+              <span class="badge">{{ planStateLabel(item.state) }}</span>
+            </div>
+            <p class="muted plan-meta">
+              预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
+            </p>
+          </div>
+          <div class="row plan-actions">
+            <RouterLink class="btn ghost small" :to="`/planner?planId=${item.id}`">查看</RouterLink>
+            <button
+              class="btn ghost small"
+              type="button"
+              :disabled="deletingPlanId === item.id"
+              @click="removePlan(item.id)"
+            >
+              {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
+            </button>
+          </div>
+        </li>
+      </ul>
+
       <h3 class="section-title">已发布路线</h3>
-      <DemoNotice v-if="profileDemo" :endpoint="pendingEndpoint('profile')" />
       <EmptyState
         v-if="!routeCards.length"
         :title="EMPTY_ROUTES"
@@ -242,6 +414,56 @@ onMounted(load)
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  flex: 1;
+}
+
+.who-head {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edit-bio-btn {
+  margin-left: auto;
+}
+
+.bio-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.bio-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+.bio-actions {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ok-text {
+  color: #2f7d4f;
+  font-size: 13px;
+}
+
+.joined-row {
+  margin-top: 12px;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.public-link {
+  font-size: 13px;
+  color: var(--brand);
 }
 
 .name {
@@ -258,7 +480,7 @@ onMounted(load)
 }
 
 .joined {
-  margin: 12px 0 0;
+  margin: 0;
 }
 
 .stats {
@@ -332,6 +554,39 @@ onMounted(load)
 
 .route-link p {
   margin: 6px 0 0;
+}
+
+.section-more {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--brand);
+}
+
+.plan-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.plan-main {
+  min-width: 0;
+}
+
+.plan-head {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-meta {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.plan-actions {
+  gap: 6px;
 }
 
 .admin-entry,

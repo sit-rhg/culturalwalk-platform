@@ -1,6 +1,6 @@
 [project]
 name = "culturalwalk-api"
-version = "0.1.0"
+version = "1.0.2"
 description = "CulturalWalk 模块化单体 API"
 requires-python = ">=3.12"
 dependencies = [

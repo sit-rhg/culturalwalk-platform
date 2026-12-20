@@ -28,11 +28,19 @@ class SourceOut(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    id: uuid.UUID | None = None
     title: str
     url: str | None = None
     publisher: str | None = None
     accessed_at: datetime | None = None
     license: str | None = None
+
+    @field_validator("accessed_at", mode="before")
+    @classmethod
+    def _utc_accessed(cls, value: object) -> object:
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
 
 
 class PlaceOut(BaseModel):
@@ -169,6 +177,34 @@ class PlaceFactCreateIn(BaseModel):
     claim: str = Field(min_length=1, max_length=2000)
     confidence: Literal["verified", "likely", "unverified"]
     source: SourceIn | None = None
+
+    @field_validator("claim")
+    @classmethod
+    def _claim_not_blank(cls, value: str) -> str:
+        return _required_text(value)
+
+
+class ContributionSourceIn(SourceIn):
+    """POST /places/{place_id}/contributions 的来源入参：标题必填。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=255)
+
+    @field_validator("title")
+    @classmethod
+    def _title_blank_to_none(cls, value: str) -> str:  # type: ignore[override]
+        # 覆盖父类「空串转 None」校验器：普通用户补来源时标题必填，纯空白直接 422。
+        return _required_text(value)
+
+
+class PlaceContributionCreateIn(BaseModel):
+    """POST /places/{place_id}/contributions 的请求体：普通用户补充待核实资料。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claim: str = Field(min_length=1, max_length=2000)
+    source: ContributionSourceIn
 
     @field_validator("claim")
     @classmethod

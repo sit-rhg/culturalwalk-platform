@@ -256,7 +256,33 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** 更新当前用户资料（个人简介） */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UserUpdateInput"];
+                };
+            };
+            responses: {
+                /** @description 更新后的用户资料 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["User"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                422: components["responses"]["Validation"];
+            };
+        };
         trace?: never;
     };
     "/users/{user_id}/profile": {
@@ -481,6 +507,59 @@ export interface paths {
                     };
                 };
                 403: components["responses"]["Forbidden"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/places/{place_id}/contributions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 普通用户补充待核实事实与来源
+         * @description 任意登录用户可为已核验（verified）地点补充文化说明与来源出处。
+         *     服务端强制写入 confidence=unverified，待审核员核实后升级。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description 同一请求重试时带上同一个 key，服务端返回首次结果；8–64 字符。 */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    place_id: components["parameters"]["PlaceId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PlaceContributionInput"];
+                };
+            };
+            responses: {
+                /** @description 已创建（待核实） */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlaceFact"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -1108,6 +1187,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/publications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 发布记录列表（管理端） */
+        get: {
+            parameters: {
+                query?: {
+                    state?: "PUBLISHED" | "UNPUBLISHED" | "ARCHIVED";
+                    cursor?: components["parameters"]["Cursor"];
+                    limit?: components["parameters"]["Limit"];
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 发布记录分页 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            items: components["schemas"]["PublicationSummary"][];
+                            next_cursor?: string | null;
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/publications/{publication_id}/unpublish": {
         parameters: {
             query?: never;
@@ -1171,11 +1295,15 @@ export interface paths {
                     theme?: string;
                     /** @description 适合人群，命中路线 audience 里包含该值即可 */
                     audience?: components["schemas"]["Audience"];
+                    /** @description 城市筛选（当前仅收录长沙） */
+                    city?: string;
                     /** @description 例如 0-120 / 120-240 */
                     duration?: string;
                     /** @description 分 */
                     budget_max?: number;
                     channel?: "official" | "user";
+                    /** @description 排序方式（默认 hot 按收藏数倒序；latest/oldest 按发布时间） */
+                    sort?: "hot" | "latest" | "oldest";
                     cursor?: components["parameters"]["Cursor"];
                     limit?: components["parameters"]["Limit"];
                 };
@@ -1385,6 +1513,9 @@ export interface paths {
                     };
                 };
                 401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -1426,7 +1557,11 @@ export interface paths {
                         "application/json": components["schemas"]["Comment"];
                     };
                 };
+                401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -1466,6 +1601,10 @@ export interface paths {
                     };
                     content?: never;
                 };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         /** 取消收藏 */
@@ -1572,6 +1711,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plans/shared/{share_token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 通过公开分享链接只读查看行程 */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    share_token: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 脱敏后的只读行程详情 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SharedPlanDetail"];
+                    };
+                };
+                404: components["responses"]["NotFound"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plans/{plan_id}": {
         parameters: {
             query?: never;
@@ -1670,6 +1848,52 @@ export interface paths {
                     };
                 };
                 409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plans/{plan_id}/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 生成或获取行程公开分享链接 */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description 同一请求重试时带上同一个 key，服务端返回首次结果；8–64 字符。 */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    plan_id: components["parameters"]["PlanId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 分享凭证与相对访问路径 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlanShare"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -1993,6 +2217,9 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
+        UserUpdateInput: {
+            bio?: string | null;
+        };
         UserProfile: {
             user: components["schemas"]["User"];
             published_routes: components["schemas"]["RouteSummary"][];
@@ -2056,7 +2283,22 @@ export interface components {
             confidence: "verified" | "likely" | "unverified";
             source?: components["schemas"]["Source"];
         };
+        ContributionSourceInput: {
+            title: string;
+            url?: string | null;
+            publisher?: string | null;
+            license?: string | null;
+        };
+        PlaceContributionInput: {
+            claim: string;
+            source: components["schemas"]["ContributionSourceInput"];
+        };
         Source: {
+            /**
+             * Format: uuid
+             * @description 来源唯一编号（路由节点 source_ids 关联此字段）
+             */
+            readonly id?: string;
             title?: string;
             url?: string | null;
             publisher?: string | null;
@@ -2110,6 +2352,8 @@ export interface components {
             route_id?: string | null;
             title: string;
             summary?: string | null;
+            theme_tags?: string[];
+            duration_minutes?: number | null;
             audience?: components["schemas"]["Audience"][];
             /** @enum {string} */
             state: "EDITING" | "SUBMITTED_LOCKED" | "APPROVED_LOCKED" | "ARCHIVED";
@@ -2179,8 +2423,13 @@ export interface components {
                     position?: number;
                     start_time?: string | null;
                     stay_minutes?: number;
-                    transport?: string;
-                    place?: components["schemas"]["PlaceDetail"];
+                    transport?: string | null;
+                    /** @description 点位被下线/删除时为 null，同时 place_missing 为 true。 */
+                    place?: components["schemas"]["PlaceDetail"] | null;
+                    /** @default false */
+                    place_missing: boolean;
+                    note?: string | null;
+                    source_ids?: string[];
                     price_min?: number | null;
                     price_max?: number | null;
                     /** @enum {string} */
@@ -2203,7 +2452,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
-            route_id?: string;
+            route_id?: string | null;
             /** Format: uuid */
             version_id?: string;
             content_hash?: string;
@@ -2229,6 +2478,11 @@ export interface components {
             place_names?: {
                 [key: string]: string;
             };
+            /**
+             * Format: uuid
+             * @description 该投稿所属路线当前处于 PUBLISHED 状态的发布记录编号
+             */
+            current_publication_id?: string | null;
         };
         ReviewTask: {
             /** Format: uuid */
@@ -2250,7 +2504,7 @@ export interface components {
             /** Format: uuid */
             id?: string;
             /** Format: uuid */
-            route_id?: string;
+            route_id?: string | null;
             /** Format: uuid */
             version_id?: string;
             content_hash?: string;
@@ -2260,11 +2514,21 @@ export interface components {
             published_at?: string | null;
             unpublished_reason?: string | null;
         };
+        PublicationSummary: components["schemas"]["Publication"] & {
+            title: string;
+            /** @enum {string} */
+            channel: "official" | "user";
+            author?: {
+                /** Format: uuid */
+                id: string;
+                username: string;
+            } | null;
+        };
         Comment: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
-            route_id?: string;
+            route_id?: string | null;
             body: string;
             pinned?: boolean;
             author?: {
@@ -2332,7 +2596,7 @@ export interface components {
                     /** @default false */
                     place_missing: boolean;
                     stay_minutes?: number;
-                    transport?: string;
+                    transport?: string | null;
                     price_min?: number | null;
                     price_max?: number | null;
                     /** @enum {string} */
@@ -2340,6 +2604,36 @@ export interface components {
                     reason?: string;
                 }[];
             }[];
+        };
+        PlanShare: {
+            share_token: string;
+            /** @example /plans/shared/AbCdEf1234567890 */
+            share_path: string;
+        };
+        SharedPlanDetail: {
+            city: string;
+            days: number;
+            people: number;
+            budget_total: number;
+            cost: components["schemas"]["CostSummary"];
+            days_plan: {
+                day_index?: number;
+                items?: {
+                    order?: number;
+                    place?: components["schemas"]["Place"] | null;
+                    /** @default false */
+                    place_missing: boolean;
+                    stay_minutes?: number;
+                    transport?: string | null;
+                    price_min?: number | null;
+                    price_max?: number | null;
+                    /** @enum {string} */
+                    confidence?: "verified" | "likely" | "unverified";
+                    reason?: string;
+                }[];
+            }[];
+            /** Format: date-time */
+            created_at: string;
         };
         MediaIntent: {
             /** Format: uuid */

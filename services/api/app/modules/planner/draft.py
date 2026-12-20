@@ -302,6 +302,19 @@ class RoutesDraftPort:
 
         from app.modules.routes.schemas import RouteNodeInput, RouteNodesReplace
 
+        def _valid_uuids(raw_ids: tuple[str, ...]) -> list[uuid.UUID]:
+            out: list[uuid.UUID] = []
+            seen: set[uuid.UUID] = set()
+            for raw in raw_ids:
+                try:
+                    parsed = uuid.UUID(str(raw))
+                except ValueError:
+                    continue
+                if parsed not in seen:
+                    seen.add(parsed)
+                    out.append(parsed)
+            return out
+
         payload = RouteNodesReplace(
             nodes=[
                 RouteNodeInput(
@@ -311,7 +324,7 @@ class RoutesDraftPort:
                     note=node.note,
                     price_min=node.price_min,
                     price_max=node.price_max,
-                    source_ids=list(node.source_ids),
+                    source_ids=_valid_uuids(node.source_ids),
                 )
                 for node in nodes
             ]

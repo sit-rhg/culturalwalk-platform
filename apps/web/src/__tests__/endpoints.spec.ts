@@ -250,6 +250,57 @@ describe('审核后台：队列 / 认领 / 裁决', () => {
     expect(urlOf()).toBe('/api/v1/submissions/s-1')
     expect(detail.author?.username).toBe('小周')
   })
+
+  it('已发布路线列表、下线与审计日志对齐契约路径与参数', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          items: [
+            {
+              id: 'pub-1',
+              route_id: 'r-1',
+              state: 'PUBLISHED',
+              title: '岳麓山漫步',
+              channel: 'official',
+              author: { id: 'u-1', username: 'editor' },
+            },
+          ],
+          next_cursor: 'c-pub',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, { id: 'pub-1', state: 'UNPUBLISHED', unpublished_reason: '景区临时闭馆' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          items: [
+            {
+              id: 'log-1',
+              action: 'publication.unpublish',
+              object_type: 'publication',
+              object_id: 'pub-1',
+              reason: '景区临时闭馆',
+            },
+          ],
+          next_cursor: null,
+        }),
+      )
+
+    const pubPage = await endpoints.fetchPublications({ state: 'PUBLISHED', limit: 20 })
+    expect(urlOf(0)).toBe('/api/v1/publications?state=PUBLISHED&limit=20')
+    expect(pubPage.items[0].title).toBe('岳麓山漫步')
+    expect(pubPage.nextCursor).toBe('c-pub')
+
+    const unpub = await endpoints.unpublishRoute('pub-1', '  景区临时闭馆  ')
+    expect(urlOf(1)).toBe('/api/v1/publications/pub-1/unpublish')
+    expect(initOf(1).method).toBe('POST')
+    expect(bodyOf(1)).toEqual({ reason: '景区临时闭馆' })
+    expect(unpub.state).toBe('UNPUBLISHED')
+
+    const auditPage = await endpoints.fetchAuditLogs({ object_type: 'publication', object_id: 'pub-1' })
+    expect(urlOf(2)).toBe('/api/v1/audit-logs?object_type=publication&object_id=pub-1')
+    expect(auditPage.items[0].action).toBe('publication.unpublish')
+  })
 })
 
 describe('提交页：送审与撤回', () => {
@@ -311,6 +362,19 @@ describe('我的主页：通知已读与个人聚合', () => {
     expect(profile.user.username).toBe('小周')
     expect(profile.published_routes).toHaveLength(1)
   })
+
+  it('updateMyBio 走 PATCH /users/me 且不要求 If-Match', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, { id: 'u-1', username: '小周', role: 'user', bio: '喜欢记录老城历史' }),
+    )
+
+    const updated = await endpoints.updateMyBio('喜欢记录老城历史')
+    expect(urlOf()).toBe('/api/v1/users/me')
+    expect(initOf().method).toBe('PATCH')
+    expect((initOf().headers as Headers).get('If-Match')).toBeNull()
+    expect(bodyOf()).toEqual({ bio: '喜欢记录老城历史' })
+    expect(updated.bio).toBe('喜欢记录老城历史')
+  })
 })
 
 describe('创作页：草稿节点保存的乐观锁', () => {
@@ -361,5 +425,148 @@ describe('创作页：草稿节点保存的乐观锁', () => {
 
     expect(urlOf()).toBe('/api/v1/route-drafts/d-1')
     expect(detail.lock_version).toBe(9)
+  })
+
+  it('新建、更新元数据（带 If-Match）、删除草稿与地点补充来源走真接口', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(201, {
+          id: 'd-2',
+          title: '老街半日',
+          theme_tags: ['老街'],
+          duration_minutes: 180,
+          state: 'EDITING',
+          lock_version: 1,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: 'd-2',
+          title: '老街一日',
+          theme_tags: ['老街', '美食'],
+          duration_minutes: 360,
+          state: 'EDITING',
+          lock_version: 2,
+        }),
+      )
+      .mockResolvedValueOnce(emptyResponse(204))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'p-1', name: '岳麓书院', lat: 28.18, lon: 112.95, facts: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse(201, {
+          id: 'f-9',
+          claim: '清末重修',
+          confidence: 'unverified',
+          sources: [{ id: 's-9', title: '碑刻抄录' }],
+        }),
+      )
+
+    const created = await endpoints.createDraft({
+      title: '老街半日',
+      theme_tags: ['老街'],
+      duration_minutes: 180,
+    })
+    expect(urlOf(0)).toBe('/api/v1/route-drafts')
+    expect(created.duration_minutes).toBe(180)
+
+    const patched = await endpoints.patchDraft('d-2', { title: '老街一日', duration_minutes: 360 }, 1)
+    expect(urlOf(1)).toBe('/api/v1/route-drafts/d-2')
+    expect(initOf(1).method).toBe('PATCH')
+    expect((initOf(1).headers as Headers).get('If-Match')).toBe('1')
+    expect(patched.lock_version).toBe(2)
+
+    await endpoints.deleteDraft('d-2')
+    expect(urlOf(2)).toBe('/api/v1/route-drafts/d-2')
+    expect(initOf(2).method).toBe('DELETE')
+
+    const place = await endpoints.fetchPlaceDetail('p-1')
+    expect(urlOf(3)).toBe('/api/v1/places/p-1')
+    expect(place.name).toBe('岳麓书院')
+
+    const fact = await endpoints.contributePlaceFact('p-1', {
+      claim: '清末重修',
+      source: { title: '碑刻抄录' },
+    })
+    expect(urlOf(4)).toBe('/api/v1/places/p-1/contributions')
+    expect(initOf(4).method).toBe('POST')
+    expect(fact.confidence).toBe('unverified')
+    expect(fact.sources?.[0]?.id).toBe('s-9')
+  })
+})
+
+describe('行程规划域：列表 / 详情 / 删除 / 分享 / 公开只读', () => {
+  it('fetchMyPlans / fetchPlanDetail / deletePlan 对齐契约路径与分页', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          items: [
+            {
+              id: 'plan-1',
+              city: 'changsha',
+              days: 2,
+              people: 2,
+              budget_total: 80000,
+              state: 'READY',
+              created_at: '2026-10-01T02:00:00Z',
+            },
+          ],
+          next_cursor: 'cursor-plan',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: 'plan-1',
+          city: 'changsha',
+          days: 2,
+          people: 2,
+          budget_total: 80000,
+          state: 'READY',
+          steps: [{ agent: 'researcher', status: 'done', duration_ms: 120 }],
+          days_plan: [],
+        }),
+      )
+      .mockResolvedValueOnce(emptyResponse(204))
+
+    const page = await endpoints.fetchMyPlans({ limit: 5 })
+    expect(urlOf(0)).toBe('/api/v1/plans?limit=5')
+    expect(page.items[0].id).toBe('plan-1')
+    expect(page.nextCursor).toBe('cursor-plan')
+
+    const detail = await endpoints.fetchPlanDetail('plan-1')
+    expect(urlOf(1)).toBe('/api/v1/plans/plan-1')
+    expect(detail.steps?.[0]?.agent).toBe('researcher')
+
+    await endpoints.deletePlan('plan-1')
+    expect(urlOf(2)).toBe('/api/v1/plans/plan-1')
+    expect(initOf(2).method).toBe('DELETE')
+  })
+
+  it('sharePlan 与公开 fetchSharedPlan 对齐契约路径与字段', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          share_token: 'tok-xyz',
+          share_path: '/plans/shared/tok-xyz',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          city: 'changsha',
+          days: 2,
+          people: 2,
+          budget_total: 60000,
+          days_plan: [],
+          cost: { min: 1000, max: 2000, unknown_count: 0 },
+          created_at: '2026-10-01T02:00:00Z',
+        }),
+      )
+
+    const share = await endpoints.sharePlan('plan-1')
+    expect(urlOf(0)).toBe('/api/v1/plans/plan-1/share')
+    expect(initOf(0).method).toBe('POST')
+    expect(share.share_path).toBe('/plans/shared/tok-xyz')
+
+    const shared = await endpoints.fetchSharedPlan('tok-xyz')
+    expect(urlOf(1)).toBe('/api/v1/plans/shared/tok-xyz')
+    expect(shared.city).toBe('changsha')
   })
 })

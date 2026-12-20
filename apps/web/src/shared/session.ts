@@ -84,6 +84,10 @@ if (typeof window !== 'undefined') {
   window.addEventListener(SESSION_EXPIRED_EVENT, () => persist(null))
 }
 
+export function updateCachedUser(user: User): void {
+  persist(user)
+}
+
 export const currentUser = computed(() => state.user)
 export const isLoggedIn = computed(() => state.user !== null)
 export const isAdmin = computed(() => state.user?.role === 'admin')

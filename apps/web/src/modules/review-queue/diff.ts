@@ -3,6 +3,8 @@
  * 纯函数，便于单测；页面和组件只负责渲染。
  */
 
+import { audienceLabel } from '@/shared/audience'
+
 export type DiffKind = 'same' | 'add' | 'del'
 
 export interface DiffOp {
@@ -151,6 +153,11 @@ function mediaText(value: unknown): string {
   return items.length > 0 ? `配图 ${items.length} 张` : '无配图'
 }
 
+function sourceText(value: unknown): string {
+  const items = Array.isArray(value) ? value : []
+  return items.length > 0 ? `来源 ${items.length} 条` : '无绑定来源'
+}
+
 /**
  * 把投稿快照翻成可读文本，给「版本对照」做逐行 diff 用。
  * 快照里没有 content 字段（只有 title/summary/theme_tags/nodes），
@@ -172,6 +179,13 @@ export function snapshotToText(
   const tags = Array.isArray(snapshot.theme_tags) ? snapshot.theme_tags : []
   if (tags.length > 0) lines.push(`主题：${tags.join('、')}`)
 
+  const audience = Array.isArray(snapshot.audience)
+    ? snapshot.audience
+        .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+        .map((v) => audienceLabel(v))
+    : []
+  if (audience.length > 0) lines.push(`适合人群：${audience.join('、')}`)
+
   const minutes = typeof snapshot.duration_minutes === 'number' ? snapshot.duration_minutes : null
   if (minutes !== null) lines.push(`时长：${Math.round((minutes / 60) * 10) / 10} 小时`)
 
@@ -191,6 +205,7 @@ export function snapshotToText(
       parts.push(transportLabel(node.transport))
       parts.push(priceText(node.price_min, node.price_max))
       parts.push(mediaText(node.media_asset_ids))
+      parts.push(sourceText(node.source_ids))
       const note = typeof node.note === 'string' ? node.note : ''
       const head = `${index + 1}. ${parts.join(' · ')}`
       lines.push(note ? `${head}｜${note}` : head)

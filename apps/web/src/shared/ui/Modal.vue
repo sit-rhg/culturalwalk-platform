@@ -15,12 +15,16 @@ function onKeydown(event: KeyboardEvent): void {
 watch(
   () => props.open,
   (open) => {
+    if (typeof document === 'undefined') return
     if (open) document.addEventListener('keydown', onKeydown)
     else document.removeEventListener('keydown', onKeydown)
   },
+  { immediate: true },
 )
 
-onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>

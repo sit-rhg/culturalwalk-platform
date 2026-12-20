@@ -631,17 +631,19 @@ def _ensure_route(session, editor: User, spec: DemoRoute) -> dict[str, object]:
         draft.channel = spec.channel
         session.flush()
 
-    # 同 key 重放时 replace_nodes 会在写库前直接返回，所以这里第二遍也是安全的。
+    # 同 key 重放会在 24 小时 TTL 后过期；已非 EDITING（已锁定/已发布）的存量演示草稿
+    # 不再重复写节点，否则隔天执行 demo_up.sh 会触发 DRAFT_NOT_EDITABLE 中止启动。
     if list(draft.audience or []) != spec.audience:
         draft.audience = list(spec.audience)
         session.flush()
-    service.replace_nodes(
-        draft_id=draft.id,
-        owner_id=editor.id,
-        payload=_route_input_nodes(spec),
-        if_match=draft.lock_version,
-        idempotency_key=f"{spec.key}:nodes",
-    )
+    if draft.state is DraftState.EDITING:
+        service.replace_nodes(
+            draft_id=draft.id,
+            owner_id=editor.id,
+            payload=_route_input_nodes(spec),
+            if_match=draft.lock_version,
+            idempotency_key=f"{spec.key}:nodes",
+        )
 
     has_version = session.scalar(
         select(RouteVersion.id).where(RouteVersion.draft_id == draft.id).limit(1)

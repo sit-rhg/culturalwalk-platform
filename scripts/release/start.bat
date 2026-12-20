@@ -7,7 +7,10 @@ rem Pick a Python: explicit override > bundled runtime > installed launcher.
 set "PY_CMD="
 if defined CULTURALWALK_PYTHON set PY_CMD="%CULTURALWALK_PYTHON%"
 if not defined PY_CMD if exist "%ROOT%runtime\python.exe" set PY_CMD="%ROOT%runtime\python.exe"
-if not defined PY_CMD set PY_CMD=py -3.12
+if not defined PY_CMD (
+  where py >nul 2>nul
+  if not errorlevel 1 set PY_CMD=py -3.12
+)
 if not defined PY_CMD set PY_CMD=python
 
 set "PYTHONPATH=%ROOT%site-packages;%ROOT%"
@@ -27,13 +30,15 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if not exist "%ROOT%data\demo.db" (
-  echo [1/3] Creating database...
-  %PY_CMD% -m alembic -c alembic.ini upgrade head || goto :fail
+echo [1/3] Running database migrations...
+%PY_CMD% -m alembic -c alembic.ini upgrade head || goto :fail
+
+if not exist "%ROOT%data\seeded.flag" (
   echo [2/3] Loading demo data...
   %PY_CMD% scripts\seed_demo.py --database-url "sqlite:///./data/demo.db" || goto :fail
+  echo seeded>"%ROOT%data\seeded.flag"
 ) else (
-  echo [1/3] Reusing existing database: data\demo.db
+  echo [2/3] Reusing existing seeded database: data\demo.db
 )
 
 echo [3/3] Serving http://127.0.0.1:8000  ^(close this window to stop^)

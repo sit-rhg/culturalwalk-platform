@@ -1,5 +1,25 @@
 # 变更记录
 
+## v1.0.2（2026-12-13）
+
+### 功能交付
+- **契约与后端**：OpenAPI 增补 5 个端点至 41 路径 / 52 操作（`PATCH /users/me`、`POST /places/{place_id}/contributions`、`GET /publications`、`POST /plans/{plan_id}/share`、`GET /plans/shared/{share_token}`）；新增唯一迁移 `0022_community_idempotency`，社区 3 个写接口全量强制幂等防重；公开路线详情按节点 `source_ids` 真实聚合 `confidence` 并回显 `note`/`source_ids`；`RouteDraft` 回显 `theme_tags`/`duration_minutes`；规划 Agent 四步每步实时落库且异常不撞唯一索引；`logout` 原子 CAS 单审计 + `CurrentUser.is_staff()` 规范化。
+- **前端闭环**：`/admin` 新增三 Tab（审核队列 + 已发布路线下线弹窗 + 管理员审计日志）与角色路由守卫；`/authoring` 补草稿头部元数据编辑、未发布草稿删除与每节点文化来源勾选/补充；`/planner` 移除假步骤定时器改用真实 `plan.steps[]`，新增历史行程回访/删除与公开分享只读页 `/plans/shared/:token`；新增公开作者主页 `/users/:id`、`/me` 简介内联编辑与我的行程入口、详情页作者备注/开放时间与高德 `WGS84→GCJ-02` 纠偏；清理死代码 `shared/capabilities.ts`。
+- **质量门与文档**：全仓版本号升至 `1.0.2`；扩充 `scripts/e2e_demo.py` 与 Playwright（含 `mobile-375` 375×812 零横向滚动与首屏 ≤ 2s 验收）；看板扩至 71 张卡（154.5 人天）并同步全套文档。
+
+### 全仓深度体检与缺陷加固（封版前收口）
+- **后端安全、幂等与并发**：
+  - SQLite 连接自动开启 `PRAGMA foreign_keys=ON`、`busy_timeout=15000` 及文件库 `WAL` 模式，消除删除草稿遗留孤儿节点与双进程锁库；生产配置检查对 `env`/`storage_backend` 归一化大小写，堵死 `ENV=PROD` 绕过默认密钥/S3 强校验；JWT 缺核心声明统一返 401；SPA 兜底拦截未知 `/api/*` 返 404 JSON；`CORSMiddleware` 移至最外层保证 4xx/5xx 响应也带 CORS 头；未捕获异常补充 `logger.exception` 与 `request_id`。
+  - 审核域 `submit()` 先验作者权限再查幂等（防越权读取他人投稿），全部 7 个写操作幂等指纹纳入目标对象 ID 防跨对象重放，`unpublish` 改原子 CAS 条件更新防并发双审计，审核/下线理由去首尾空白防纯空格绕过；草稿 `patch_cas` 补 `EDITING` 守卫、`duration_minutes` 约束 `0..1440`、`create` 并发唯一冲突走 SAVEPOINT、`replace_nodes` 对 `media_asset_ids`/`source_ids` 保序去重。
+  - 规划域软删行程后复用原 `Idempotency-Key` 返 409 而非 500；分享令牌改原子 CAS 签发防并发覆盖；`latest_run` 补 `id.desc()` 排序兜底；补齐 `crs`/`place_missing`/`created_at` UTC 与转草稿 `source_ids` 预校验；球面距离计算钳位防浮点越界。
+  - 媒体域扫描队列过滤已软删资产防队头卡死，解码前校验尺寸/像素并捕获 `DecompressionBombError`，单条扫描包 SAVEPOINT 防毒图阻塞队列，`create_intent` 补参数一致性校验与并发 SAVEPOINT；修复 S3/MinIO SigV4 预签名策略缺少 `x-amz-*` 条件及 `S3ObjectStore` 路径二次编码 `%25XX` 导致的 403。
+  - 社区域公开详情 `ETag` 改按响应内容计算并加 `Vary: Authorization` / 登录态 `private, no-cache`（修复收藏/评论后 304 脏缓存）；版本历史接口仅返已发布版本（不再暴露未过审草稿版本）；取消收藏与通知已读均改原子 CAS 防并发冲突/双审计；拒绝负数时长筛选；清理社区服务层 4 处直 `commit` 改 `flush` 并补全审计 `request_id`；目录 `add_fact` 幂等指纹纳入 `place_id`；`scripts/seed_demo.py` 仅在草稿为 `EDITING` 时重写节点，修复隔天重跑演示脚本失败。
+- **OpenAPI 契约同步**：`openapi.yaml` 版本号升至 `1.0.2`，补全 `GET /routes` 的 `city`/`sort`、`RouteDetail` 节点 `place_missing` 及可空字段定义并重新生成 `packages/contracts/src/types.ts`。
+- **前端稳定性、校验与 Mock 对齐**：
+  - 新增 `shared/uuid.ts` 兼容非 HTTPS 局域网环境；`shared/api.ts` 根治 401 错峰并发刷新竞态与登出期刷新结果回写，为 `/auth/refresh` 补 15s 超时并将断网归一为 `NETWORK_ERROR`；修复 `storage.ts` 内存回退残留与 `Modal.vue` 初始挂锁/SSR 报错；删除死代码 `shared/ui/DemoNotice.vue`；`vite.config.ts` 代理改用 `127.0.0.1`。
+  - 修复发现页翻页失败清空列表且锁死错误态、清空筛选不回清 URL 参数；修复规划页取消轮询 Promise 悬挂、第 45 次成功误判超时与连点串台；修复创作页保存时静默丢失 `media_asset_ids` 与区间最高价、412 冲突提示被刷新覆盖及切页卡骨架屏；修复审核台未检验任务归属、Diff 漏 `audience`、并发看 A 审 B 与翻页条件漂移；全站统一待核价文案（避免全待核价误显 `¥0`）、补全切页 `loadSeq` 防串与字段边界校验；同步对齐 `shared/mock` 行为。
+- **脚本、打包、CI 与回归测试**：加固 Windows 便携包 `start.bat`（ASCII + CRLF、`py`/`python` 探测、每次迁移与 `seeded.flag` 防半截建库）；打包与 Release 默认版本号升至 `1.0.2` 并忽略 `tests`；CI `e2e` 补起 `planner.worker` 与 `e2e_demo.py`；移动端 E2E 首屏计时前增加预热；新增后端 `test_v102_audit_hardening.py`（8 条）与前端 `v102-hardening.spec.ts`（6 条）专项回归测试。
+
 ## 2026-11-03 深夜
 
 - 补齐契约剩余 26 个接口（审核发布闭环 8、社区互动 8、媒体/通知/地点 6、其余），45 个契约接口实现率 100%（PR #110）。

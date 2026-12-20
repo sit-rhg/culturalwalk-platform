@@ -65,6 +65,7 @@ class MediaRepository:
             .where(
                 MediaAsset.scan_state == ScanState.SCANNING,
                 MediaAsset.zone == MediaZone.QUARANTINE,
+                MediaAsset.deleted_at.is_(None),
             )
             .order_by(MediaAsset.created_at.asc(), MediaAsset.id.asc())
             .limit(limit)

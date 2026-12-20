@@ -9,17 +9,21 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Enum,
     Index,
+    Integer,
     String,
     UniqueConstraint,
     Uuid,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -116,6 +120,31 @@ class Favorite(Base):
     )
 
 
+class CommunityIdempotencyResponse(Base):
+    """社区写接口（pin / favorite）的首次响应快照，用于同 key 原样重放与异参 409 拦截。"""
+
+    __tablename__ = "community_idempotency_responses"
+    __table_args__ = (
+        UniqueConstraint(
+            "actor_id", "scope", "key", name="uq_community_idempotency_actor_scope_key"
+        ),
+        Index("ix_community_idempotency_actor_id", "actor_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    actor_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_body: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
 # Text 目前没用上，但评论正文未来可能放开到长文；保留 import 会被 ruff 判未使用，
 # 所以这里不 import，列宽用 String(500) 与契约一致。
-__all__ = ["Comment", "CommentStatus", "Favorite"]
+__all__ = ["Comment", "CommentStatus", "CommunityIdempotencyResponse", "Favorite"]

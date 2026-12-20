@@ -21,7 +21,7 @@ const VIEW = 100
         <line v-for="n in 4" :key="'v' + n" :x1="n * 20" y1="0" :x2="n * 20" :y2="VIEW" />
         <line v-for="n in 4" :key="'h' + n" x1="0" :y1="n * 20" :x2="VIEW" :y2="n * 20" />
       </g>
-      <g v-for="pin in pins" :key="pin.index">
+      <g v-for="(pin, idx) in pins" :key="`${idx}-${pin.index}`">
         <circle :cx="pin.x" :cy="pin.y" r="4.6" class="pin-dot" />
         <text :x="pin.x" :y="pin.y + 1.7" class="pin-index">{{ pin.index }}</text>
       </g>

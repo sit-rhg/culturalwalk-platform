@@ -69,7 +69,7 @@ if [ -z "$PY_BIN" ]; then
 fi
 if [ -z "$PY_BIN" ]; then
   echo "找不到 python。先建虚拟环境："
-  echo "  cd services/api && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt"
+  echo "  cd services/api && python -m venv .venv && .venv/bin/pip install -e \".[dev]\""
   exit 2
 fi
 export PY_BIN

@@ -92,6 +92,7 @@ export function validatePlanForm(form: PlannerForm): string {
     return `人数需要在 ${PEOPLE_MIN}-${PEOPLE_MAX} 之间`
   }
   if (!Number.isFinite(form.budgetYuan) || form.budgetYuan <= 0) return '总预算需要大于 0'
+  if (form.startPoint.trim().length > 128) return '出发地点不能超过 128 字'
   return ''
 }
 

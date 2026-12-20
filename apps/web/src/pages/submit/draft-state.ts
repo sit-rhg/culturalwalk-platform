@@ -55,11 +55,14 @@ export function markWithdrawn(items: readonly Draft[], id: string): Draft[] {
   return items.map((item) => (item.id === id ? { ...item, state: 'EDITING' } : item))
 }
 
-/** 成本以「分」存，展示才换成元；缺价节点数单独说明，否则区间会骗人。 */
+/** 成本以「分」存，展示才换成元；缺价节点数单独说明，全待核价不假装 ¥0。 */
 export function draftCostLabel(cost: Schemas['CostSummary'] | null | undefined): string {
   if (!cost) return '费用待核实'
-  const range = moneyRange(cost.min_total, cost.max_total)
   const unknown = cost.unknown_count ?? 0
+  if (unknown > 0 && !cost.min_total && !cost.max_total) {
+    return `费用待核实（${unknown} 个节点待核价）`
+  }
+  const range = moneyRange(cost.min_total, cost.max_total)
   return unknown > 0 ? `${range}（${unknown} 个节点待核价）` : range
 }
 

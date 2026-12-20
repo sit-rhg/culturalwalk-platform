@@ -84,6 +84,9 @@ class PlaceholderS3Signer:
                 # 别人的隔离区对象也能通过校验（ME-01 卡面要求「只能写指定 key」）。
                 {"key": object_key},
                 {"Content-Type": mime},
+                {"x-amz-algorithm": "AWS4-HMAC-SHA256"},
+                {"x-amz-credential": credential},
+                {"x-amz-date": amz_date},
                 # 长度也精确到服务端登记的 size：桶侧兜住"声明 2KB、实际传 2GB"。
                 ["content-length-range", size, size],
             ],

@@ -20,7 +20,9 @@ from app.modules.planner.schemas import (
     PlanDetailOut,
     PlanIn,
     PlanOut,
+    PlanShareOut,
     PlansPageOut,
+    SharedPlanDetailOut,
     ToDraftOut,
 )
 from app.modules.planner.service import PlannerService
@@ -101,6 +103,18 @@ def list_plans(
 
 
 @router.get(
+    "/shared/{share_token}",
+    response_model=SharedPlanDetailOut,
+    summary="通过公开分享链接只读查看行程",
+)
+def get_shared_plan(
+    share_token: str,
+    db: Annotated[Session, Depends(get_db)],
+) -> SharedPlanDetailOut:
+    return PlannerService(db).get_shared_plan(share_token=share_token)
+
+
+@router.get(
     "/{plan_id}",
     response_model=PlanDetailOut,
     summary="行程详情（含步骤、逐日安排与费用）",
@@ -142,6 +156,27 @@ def plan_to_draft(
         idempotency_key=_idempotency_key(idempotency_key),
     )
     return ToDraftOut(draft_id=draft_id)
+
+
+@router.post(
+    "/{plan_id}/share",
+    response_model=PlanShareOut,
+    summary="生成或获取行程公开分享链接",
+)
+def share_plan(
+    plan_id: uuid.UUID,
+    user: CurrentUserDep,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=64)],
+    db: Annotated[Session, Depends(get_db)],
+    request: Request,
+) -> PlanShareOut:
+    return PlannerService(db).share_plan(
+        user_id=_user_uuid(user),
+        plan_id=plan_id,
+        actor=user,
+        idempotency_key=_idempotency_key(idempotency_key),
+        request_id=_request_id(request),
+    )
 
 
 @router.delete("/{plan_id}", status_code=status.HTTP_204_NO_CONTENT, summary="删除行程")

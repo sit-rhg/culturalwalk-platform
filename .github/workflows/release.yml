@@ -1,7 +1,7 @@
 name: release
 
 # 打一个 tag 就产出一个免安装 Windows 包，挂到 GitHub Release 上：
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v1.0.2 && git push origin v1.0.2
 # 也可以在 Actions 页面手动跑（workflow_dispatch），只上传 artifact 不发 Release。
 on:
   push:
@@ -10,7 +10,7 @@ on:
     inputs:
       version:
         description: "包版本号（不带 v）"
-        default: "0.1.0"
+        default: "1.0.2"
 
 permissions:
   contents: write

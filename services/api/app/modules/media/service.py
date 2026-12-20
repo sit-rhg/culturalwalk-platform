@@ -24,6 +24,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -100,6 +101,15 @@ class MediaService:
             owner_id=owner_id, idempotency_key=idempotency_key
         )
         if existing is not None:
+            if (
+                existing.filename != payload.filename
+                or existing.mime != payload.mime
+                or existing.size != payload.size
+            ):
+                raise Conflict(
+                    "同一个 Idempotency-Key 不能用于不同的上传文件参数",
+                    code="IDEMPOTENCY_KEY_REUSED",
+                )
             # 幂等重放只对「还没确认上传」的资产有效。一旦进了 scanning/clean，
             # 再按当前 object_key 签一次可写 policy，就等于把已扫描过的 clean 对象
             # 重新暴露成一个可覆盖的 PUT 地址 —— 上传的内容能绕过扫描。
@@ -138,7 +148,38 @@ class MediaService:
             upload_expires_at=default_upload_expiry(),
             idempotency_key=idempotency_key,
         )
-        self.repo.add(asset)
+        try:
+            with self.db.begin_nested():
+                self.repo.add(asset)
+                self.db.flush()
+        except IntegrityError:
+            winner = self.repo.get_by_idempotency_key(
+                owner_id=owner_id, idempotency_key=idempotency_key
+            )
+            if winner is not None:
+                if (
+                    winner.filename != payload.filename
+                    or winner.mime != payload.mime
+                    or winner.size != payload.size
+                ):
+                    raise Conflict(
+                        "同一个 Idempotency-Key 不能用于不同的上传文件参数",
+                        code="IDEMPOTENCY_KEY_REUSED",
+                    ) from None
+                if winner.scan_state is not ScanState.PENDING:
+                    raise Conflict(
+                        "该文件已进入扫描流程，不能重复获取上传地址",
+                        code="MEDIA_ALREADY_UPLOADED",
+                    ) from None
+                if _as_utc(winner.upload_expires_at) <= utcnow():
+                    raise Conflict(
+                        "上传地址已过期，请重新申请", code="MEDIA_UPLOAD_EXPIRED"
+                    ) from None
+                return self._intent_out(winner)
+            raise Conflict(
+                "该幂等键对应的上传已删除，请换一个新的 Idempotency-Key",
+                code="MEDIA_INTENT_DELETED",
+            ) from None
         audit.write(
             self.db,
             action="media.intent.create",
@@ -342,9 +383,23 @@ class MediaService:
         for asset in self.repo.list_scanning(limit):
             counts["scanned"] += 1
             try:
-                out = self.scan_asset(asset.id, store=store, request_id=request_id)
+                with self.db.begin_nested():
+                    out = self.scan_asset(asset.id, store=store, request_id=request_id)
             except AppError:
                 counts["skipped"] += 1
+                continue
+            except Exception:
+                logger.exception("扫描资产 %s 发生未预期异常，标记拒绝防队头阻塞", asset.id)
+                try:
+                    self.mark_rejected(
+                        asset.id,
+                        code="MEDIA_SCAN_FAILED",
+                        reason="图片扫描发生内部异常，已自动拒绝",
+                        request_id=request_id,
+                    )
+                    counts["rejected"] += 1
+                except AppError:
+                    counts["skipped"] += 1
                 continue
             if out.scan_state == ScanState.CLEAN.value:
                 counts["clean"] += 1

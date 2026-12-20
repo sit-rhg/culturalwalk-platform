@@ -84,6 +84,7 @@ const state = {
   drafts: [...DRAFTS],
   draftNodes: JSON.parse(JSON.stringify(DRAFT_NODES)) as typeof DRAFT_NODES,
   submissions: [...SUBMISSIONS],
+  submissionDrafts: new Map<string, string>(),
   reviewTasks: REVIEW_TASKS.map((task) => ({ ...task })),
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
@@ -147,12 +148,20 @@ function durationIn(range: string, minutes: number | null | undefined): boolean 
 function filteredRoutes(query: URLSearchParams): RouteSummary[] {
   const q = (query.get('q') ?? '').trim().toLowerCase()
   const theme = query.get('theme') ?? ''
+  const audience = query.get('audience') ?? ''
   const duration = query.get('duration') ?? ''
   const channel = query.get('channel') ?? ''
+  const budgetMaxRaw = query.get('budget_max')
+  const budgetMax = budgetMaxRaw !== null && budgetMaxRaw !== '' ? Number(budgetMaxRaw) : null
   return state.routes.filter((route) => {
     if (theme && !(route.theme_tags ?? []).includes(theme)) return false
+    if (audience && !(route.audience ?? []).includes(audience as never)) return false
     if (channel && route.channel !== channel) return false
     if (duration && !durationIn(duration, route.duration_minutes)) return false
+    if (budgetMax !== null && Number.isFinite(budgetMax)) {
+      const minCost = route.cost?.min_total ?? 0
+      if (minCost > budgetMax) return false
+    }
     if (q) {
       const hay = (route.title + ' ' + (route.summary ?? '') + ' ' + (route.theme_tags ?? []).join(' ')).toLowerCase()
       if (!hay.includes(q)) return false
@@ -208,6 +217,20 @@ const table: Array<[string, string, Handler]> = [
     return user
   }],
 
+  ['PATCH', '/users/me', ({ user, body }) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const raw = body.bio
+    if (raw != null && typeof raw !== 'string') {
+      throw new MockError(422, 'VALIDATION_ERROR', '简介格式不正确')
+    }
+    const cleaned = typeof raw === 'string' ? raw.trim() : ''
+    if (cleaned.length > 200) {
+      throw new MockError(422, 'VALIDATION_ERROR', '简介不能超过 200 字')
+    }
+    user.bio = cleaned || null
+    return { ...user }
+  }],
+
   ['GET', '/users/:user_id/profile', (_ctx, params) => {
     const profile = buildProfile(params.user_id)
     if (!profile) throw new MockError(404, 'USER_NOT_FOUND', '用户不存在')
@@ -224,6 +247,31 @@ const table: Array<[string, string, Handler]> = [
     const place = PLACE_MAP[params.place_id]
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
     return place
+  }],
+
+  ['POST', '/places/:place_id/contributions', ({ body, user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const place = PLACE_MAP[params.place_id]
+    if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
+    const claim = String(body.claim ?? '').trim()
+    const sourceObj = (body.source ?? {}) as Record<string, unknown>
+    const title = String(sourceObj.title ?? '').trim()
+    if (!claim || !title) throw new MockError(422, 'VALIDATION_FAILED', '说明和来源标题必填')
+    const fact: Schemas['PlaceFact'] = {
+      id: makeId('f'),
+      claim,
+      confidence: 'unverified',
+      sources: [
+        {
+          id: makeId('src'),
+          title,
+          url: typeof sourceObj.url === 'string' ? sourceObj.url : null,
+          publisher: typeof sourceObj.publisher === 'string' ? sourceObj.publisher : null,
+        },
+      ],
+    }
+    place.facts = [...(place.facts ?? []), fact]
+    return fact
   }],
 
   ['GET', '/routes', ({ query }) => {
@@ -275,9 +323,13 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['POST', '/routes/:route_id/favorite', (_ctx, params) => {
-    if (state.favorites.has(params.route_id)) state.favorites.delete(params.route_id)
-    else state.favorites.add(params.route_id)
-    return { is_favorited: state.favorites.has(params.route_id) }
+    state.favorites.add(params.route_id)
+    return undefined
+  }],
+
+  ['DELETE', '/routes/:route_id/favorite', (_ctx, params) => {
+    state.favorites.delete(params.route_id)
+    return undefined
   }],
 
   ['GET', '/route-drafts', ({ query, user }) => {
@@ -296,7 +348,10 @@ const table: Array<[string, string, Handler]> = [
     const draft: RouteDraft = {
       id: makeId('d'),
       title,
-      summary: String(body.summary ?? ''),
+      summary: typeof body.summary === 'string' ? body.summary : null,
+      theme_tags: Array.isArray(body.theme_tags) ? body.theme_tags.map(String) : [],
+      duration_minutes: typeof body.duration_minutes === 'number' ? body.duration_minutes : null,
+      audience: Array.isArray(body.audience) ? (body.audience as Schemas['Audience'][]) : [],
       state: 'EDITING',
       lock_version: 1,
       base_version_id: null,
@@ -313,9 +368,22 @@ const table: Array<[string, string, Handler]> = [
     const draft = requireDraft(params.draft_id)
     editable(draft)
     if (typeof body.title === 'string') draft.title = body.title
-    if (typeof body.summary === 'string') draft.summary = body.summary
+    if (body.summary === null || typeof body.summary === 'string') draft.summary = body.summary
+    if (Array.isArray(body.theme_tags)) draft.theme_tags = body.theme_tags.map(String)
+    if (body.duration_minutes === null || typeof body.duration_minutes === 'number') {
+      draft.duration_minutes = body.duration_minutes
+    }
+    if (Array.isArray(body.audience)) draft.audience = body.audience as Schemas['Audience'][]
     bump(draft)
     return draftWithNodes(draft.id)
+  }],
+
+  ['DELETE', '/route-drafts/:draft_id', (_ctx, params) => {
+    const draft = requireDraft(params.draft_id)
+    editable(draft)
+    state.drafts = state.drafts.filter((item) => item.id !== draft.id)
+    delete state.draftNodes[draft.id]
+    return undefined
   }],
 
   ['PUT', '/route-drafts/:draft_id/nodes', ({ body }, params) => {
@@ -355,6 +423,7 @@ const table: Array<[string, string, Handler]> = [
       created_at: nowIso(),
     }
     state.submissions.unshift(submission)
+    state.submissionDrafts.set(submission.id, draft.id)
     draft.state = 'SUBMITTED_LOCKED'
     bump(draft)
     state.reviewTasks.unshift({
@@ -375,6 +444,64 @@ const table: Array<[string, string, Handler]> = [
       after: nodes.map((node) => (node.place?.name ?? '未知地点') + ' ' + (node.stay_minutes ?? 60) + ' 分钟').join(' → '),
     })
     return submission
+  }],
+
+  ['POST', '/route-drafts/:draft_id/withdraw', (_ctx, params) => {
+    const draft = requireDraft(params.draft_id)
+    if (draft.state !== 'SUBMITTED_LOCKED') {
+      throw new MockError(409, 'DRAFT_NOT_SUBMITTED', '草稿当前不在审核中')
+    }
+    draft.state = 'EDITING'
+    bump(draft)
+    for (const sub of state.submissions) {
+      if (state.submissionDrafts.get(sub.id) === draft.id && sub.state === 'PENDING_REVIEW') {
+        sub.state = 'WITHDRAWN'
+        const task = state.reviewTasks.find((t) => t.submission_id === sub.id && t.state === 'OPEN')
+        if (task) task.state = 'CANCELLED'
+      }
+    }
+    return draft
+  }],
+
+  ['POST', '/submissions/:submission_id/publish', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const submission = state.submissions.find((item) => item.id === params.submission_id)
+    if (!submission) throw new MockError(404, 'SUBMISSION_NOT_FOUND', '提交不存在')
+    if (submission.state !== 'APPROVED') {
+      throw new MockError(409, 'SUBMISSION_NOT_APPROVED', '投稿尚未通过审核，不能发布')
+    }
+    const routeId = submission.route_id ?? makeId('r')
+    submission.route_id = routeId
+    const draftId = state.submissionDrafts.get(submission.id)
+    const draft = draftId ? findDraft(draftId) : undefined
+    if (draft) {
+      draft.state = 'APPROVED_LOCKED'
+      draft.route_id = routeId
+    }
+    if (!state.routes.some((r) => r.id === routeId)) {
+      state.routes.unshift({
+        id: routeId,
+        title: draft?.title ?? '新发布路线',
+        summary: draft?.summary ?? '',
+        channel: 'user',
+        author: { id: user.id, username: user.username },
+        theme_tags: draft?.theme_tags ?? [],
+        audience: draft?.audience ?? [],
+        duration_minutes: draft?.duration_minutes ?? 120,
+        cost: costOf(draftId ? (state.draftNodes[draftId] ?? []) : []),
+        comment_count: 0,
+        favorite_count: 0,
+      })
+    }
+    return {
+      id: 'pub-' + routeId,
+      route_id: routeId,
+      version_id: submission.version_id ?? makeId('v'),
+      content_hash: submission.content_hash ?? 'mock-hash',
+      state: 'PUBLISHED',
+      published_at: nowIso(),
+      unpublished_reason: null,
+    }
   }],
 
   ['GET', '/submissions/:submission_id', (_ctx, params) => {
@@ -411,7 +538,8 @@ const table: Array<[string, string, Handler]> = [
     const task = state.reviewTasks.find((item) => item.id === params.task_id) as ReviewTask | undefined
     if (!task) throw new MockError(404, 'TASK_NOT_FOUND', '审核任务不存在')
     const action = String(body.action ?? '')
-    const note = String(body.note ?? '').trim()
+    // 对齐真实契约 DecisionRequest.reason（兼容旧调用方传 note）
+    const note = String(body.reason ?? body.note ?? '').trim()
     if (action !== 'approve' && action !== 'request_changes' && action !== 'reject') {
       throw new MockError(422, 'VALIDATION_FAILED', 'action 只能是 approve / request_changes / reject')
     }
@@ -425,7 +553,10 @@ const table: Array<[string, string, Handler]> = [
     if (submission) {
       submission.state = action === 'approve' ? 'APPROVED' : action === 'reject' ? 'REJECTED' : 'CHANGES_REQUESTED'
       if (note) submission.note = note
-      const draft = state.drafts.find((item) => item.state === 'SUBMITTED_LOCKED' && item.title && submission.version_id?.includes(item.id))
+      const linkedDraftId = state.submissionDrafts.get(submission.id)
+      const draft = linkedDraftId
+        ? findDraft(linkedDraftId)
+        : state.drafts.find((item) => item.state === 'SUBMITTED_LOCKED' && submission.version_id?.includes(item.id))
       if (draft && action !== 'approve') draft.state = 'EDITING'
     }
     state.notifications.unshift({
@@ -444,11 +575,71 @@ const table: Array<[string, string, Handler]> = [
     return { items, next_cursor: null }
   }],
 
+  ['GET', '/publications', ({ query }) => {
+    const wanted = query.get('state')
+    const items: Schemas['PublicationSummary'][] = state.routes.map((route) => ({
+      id: 'pub-' + route.id,
+      route_id: route.id,
+      version_id: 'ver-' + route.id,
+      content_hash: 'mock-' + route.id,
+      state: 'PUBLISHED',
+      published_at: nowIso(),
+      unpublished_reason: null,
+      title: route.title,
+      channel: route.channel,
+      author: route.author?.id && route.author?.username ? { id: route.author.id, username: route.author.username } : null,
+    }))
+    return {
+      items: wanted ? items.filter((item) => item.state === wanted) : items,
+      next_cursor: null,
+    }
+  }],
+
+  ['POST', '/publications/:publication_id/unpublish', ({ body }, params) => {
+    const reason = String(body.reason ?? '').trim()
+    if (reason.length < 5) throw new MockError(422, 'VALIDATION_FAILED', '下线原因至少 5 字')
+    const routeId = params.publication_id.replace(/^pub-/, '')
+    state.routes = state.routes.filter((route) => route.id !== routeId)
+    return {
+      id: params.publication_id,
+      route_id: routeId,
+      state: 'UNPUBLISHED',
+      unpublished_reason: reason,
+    }
+  }],
+
+  ['GET', '/audit-logs', ({ user }) => {
+    if (!user || user.role !== 'admin') throw new MockError(403, 'FORBIDDEN', '需要管理员权限')
+    return { items: [], next_cursor: null }
+  }],
+
   ['POST', '/notifications/:notification_id/read', (_ctx, params) => {
     const found = state.notifications.find((item) => item.id === params.notification_id)
     if (!found) throw new MockError(404, 'NOTIFICATION_NOT_FOUND', '通知不存在')
     found.read_at = nowIso()
     return found
+  }],
+
+  ['GET', '/plans', ({ user }) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    return { items: Array.from(state.plans.values()), next_cursor: null }
+  }],
+
+  ['GET', '/plans/shared/:share_token', (_ctx, params) => {
+    for (const plan of state.plans.values()) {
+      if (plan.share_token === params.share_token) {
+        return {
+          city: plan.city ?? 'changsha',
+          days: plan.days ?? 1,
+          people: plan.people ?? 1,
+          budget_total: plan.budget_total ?? 0,
+          cost: plan.cost ?? { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 },
+          days_plan: plan.days_plan ?? [],
+          created_at: plan.created_at ?? nowIso(),
+        }
+      }
+    }
+    throw new MockError(404, 'NOT_FOUND', '分享链接无效或已失效')
   }],
 
   ['POST', '/plans', async ({ body, user }) => {
@@ -469,11 +660,25 @@ const table: Array<[string, string, Handler]> = [
     return plan
   }],
 
+  ['DELETE', '/plans/:plan_id', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    if (!state.plans.delete(params.plan_id)) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    return undefined
+  }],
+
+  ['POST', '/plans/:plan_id/share', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const plan = state.plans.get(params.plan_id)
+    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    if (!plan.share_token) plan.share_token = 'mocksharetoken' + makeId('s')
+    return { share_token: plan.share_token, share_path: '/plans/shared/' + plan.share_token }
+  }],
+
   ['POST', '/plans/:plan_id/to-draft', ({ user }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
     const plan = state.plans.get(params.plan_id)
     if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
-    const firstDay = plan.days_plan?.[0]?.items ?? []
+    const allItems = (plan.days_plan ?? []).flatMap((day) => day.items ?? [])
     const draft: RouteDraft = {
       id: makeId('d'),
       title: plan.city + ' ' + (plan.days ?? 1) + ' 日行程',
@@ -484,7 +689,7 @@ const table: Array<[string, string, Handler]> = [
       updated_at: nowIso(),
     }
     state.drafts.unshift(draft)
-    state.draftNodes[draft.id] = firstDay.map((item, index) => ({
+    state.draftNodes[draft.id] = allItems.map((item, index) => ({
       position: index + 1,
       place_missing: item.place == null,
       // 规划结果里的点位查不到时是 null；草稿节点用「没有 place」表达同一件事

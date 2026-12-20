@@ -78,6 +78,8 @@ class Settings(BaseSettings):
         默认值在 git 里躺着，任何人都能拿它签一个 role=admin 的令牌 —— 这不是
         「记得改配置」的提醒，是启动即失败的硬闸；本地 local 环境不受影响。
         """
+        self.env = self.env.strip().lower()
+        self.storage_backend = self.storage_backend.strip().lower()
         if self.env not in _SHARED_ENVS:
             return self
         if self.jwt_secret == _DEFAULT_JWT_SECRET or len(self.jwt_secret) < 32:

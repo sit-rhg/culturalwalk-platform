@@ -1,10 +1,20 @@
 <script setup lang="ts">
-// 审核队列与发布
-// 任务卡：FE-08
-import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+// 审核后台：审核队列 / 已发布路线（下线闭环） / 审计日志（仅管理员）
+import { computed, onMounted, reactive, ref } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
+import { errorMessage as readError } from '@/api/adapters'
+import {
+  claimReviewTask,
+  decideReviewTask,
+  fetchAuditLogs,
+  fetchPublications,
+  fetchReviewTasks,
+  fetchSubmission,
+  publishSubmission,
+  unpublishRoute,
+} from '@/api/endpoints'
 import DiffView from '@/modules/review-queue/diff-view.vue'
 import ReviewQueue from '@/modules/review-queue/index.vue'
 import { snapshotText, snapshotToText } from '@/modules/review-queue/diff'
@@ -16,24 +26,24 @@ import {
   type ReviewDecision,
 } from '@/modules/review-queue/state'
 import { notificationKindLabel, payloadText } from '@/pages/me/logic'
-import { errorMessage as readError } from '@/api/adapters'
-import {
-  claimReviewTask,
-  decideReviewTask,
-  fetchReviewTasks,
-  fetchSubmission,
-  publishSubmission,
-} from '@/api/endpoints'
 import { api } from '@/shared/api'
 import { relativeTime, reviewActionLabel } from '@/shared/format'
-import { canModerate, isLoggedIn, refreshMe } from '@/shared/session'
+import { canModerate, currentUser, isAdmin, isLoggedIn, logout, refreshMe } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
+type AuditLog = Schemas['AuditLog']
 type Notification = Schemas['Notification']
+type PublicationState = NonNullable<Schemas['Publication']['state']>
+type PublicationSummary = Schemas['PublicationSummary']
 type ReviewTask = Schemas['ReviewTask']
 type SubmissionDetail = Schemas['SubmissionDetail']
+
+type AdminTab = 'queue' | 'publications' | 'audit'
+
+const router = useRouter()
+const activeTab = ref<AdminTab>('queue')
 
 const tasks = ref<ReviewTask[]>([])
 const loading = ref(true)
@@ -43,7 +53,6 @@ const notice = ref('')
 /** 已发布成功的 submission_id：发布后按钮要立刻消失，否则重试必 409 */
 const publishedSubmissionIds = ref<string[]>([])
 
-/** 审核通知走真接口（GET /notifications），审核任务本身还是演示数据 */
 const notices = ref<Notification[]>([])
 const noticesLoading = ref(true)
 const noticesError = ref('')
@@ -60,6 +69,49 @@ const note = ref('')
 const actionError = ref('')
 const submitting = ref(false)
 
+/* ---------------- 已发布路线 Tab ---------------- */
+const publications = ref<PublicationSummary[]>([])
+const pubState = ref<'' | PublicationState>('PUBLISHED')
+const pubCursor = ref<string | null>(null)
+const pubLoading = ref(false)
+const pubLoadingMore = ref(false)
+const pubError = ref('')
+const pubMoreError = ref('')
+const pubLoaded = ref(false)
+
+const unpubTarget = ref<PublicationSummary | null>(null)
+const unpubReason = ref('')
+const unpubError = ref('')
+const unpublishing = ref(false)
+
+/* ---------------- 审计日志 Tab（仅 admin） ---------------- */
+const auditLogs = ref<AuditLog[]>([])
+const auditFilter = reactive({ object_type: '', object_id: '' })
+const appliedAuditFilter = reactive({ object_type: '', object_id: '' })
+const auditCursor = ref<string | null>(null)
+const auditLoading = ref(false)
+const auditLoadingMore = ref(false)
+const auditError = ref('')
+const auditMoreError = ref('')
+const auditLoaded = ref(false)
+
+let detailSeq = 0
+let pubSeq = 0
+let auditSeq = 0
+
+const AUDIT_OBJECT_TYPES = [
+  { value: '', label: '全部对象' },
+  { value: 'publication', label: '发布记录 (publication)' },
+  { value: 'submission', label: '投稿 (submission)' },
+  { value: 'review_task', label: '审核任务 (review_task)' },
+  { value: 'route_draft', label: '路线草稿 (route_draft)' },
+  { value: 'place_fact', label: '文化来源 (place_fact)' },
+  { value: 'itinerary', label: '规划行程 (itinerary)' },
+  { value: 'user', label: '用户账号 (user)' },
+  { value: 'comment', label: '评论 (comment)' },
+  { value: 'favorite', label: '收藏 (favorite)' },
+]
+
 const pendingTasks = computed(() => tasks.value.filter((task) => isPendingTask(task)))
 const doneTasks = computed(() => tasks.value.filter((task) => !isPendingTask(task)))
 
@@ -73,8 +125,40 @@ const currentContent = computed(() =>
 )
 const noteError = computed(() => decisionBlockedReason(modalAction.value, note.value))
 
+const unpubReasonTrimmed = computed(() => unpubReason.value.trim())
+const unpubReasonError = computed(() => {
+  if (!unpubTarget.value) return ''
+  const len = unpubReasonTrimmed.value.length
+  if (len < 5) return '下线原因至少需要 5 个字'
+  if (len > 500) return '下线原因不能超过 500 字'
+  return ''
+})
+
 function errorMessage(error: unknown): string {
   return readError(error, '操作失败，请稍后重试')
+}
+
+function publicationStateLabel(state: PublicationState | undefined): string {
+  if (state === 'PUBLISHED') return '已发布'
+  if (state === 'UNPUBLISHED') return '已下线'
+  if (state === 'ARCHIVED') return '已归档'
+  return state ?? ''
+}
+
+function shortHash(value: string | null | undefined): string {
+  if (!value) return '—'
+  return value.slice(0, 12)
+}
+
+function switchTab(tab: AdminTab): void {
+  if (tab === 'audit' && !isAdmin.value) return
+  activeTab.value = tab
+  if (tab === 'publications' && !pubLoaded.value) {
+    void loadPublications(true)
+  }
+  if (tab === 'audit' && !auditLoaded.value) {
+    void loadAuditLogs(true)
+  }
 }
 
 function upsert(task: ReviewTask): void {
@@ -100,10 +184,6 @@ async function loadTasks(): Promise<void> {
   }
 }
 
-/**
- * 审核任务只带 id；标题和作者要再查一次投稿详情。
- * 队列一般只有个位数条，逐条查比让契约多一个字段更省事；失败就当作没有标签。
- */
 async function loadTaskLabels(): Promise<void> {
   const pending = tasks.value.filter((task) => task.submission_id).slice(0, 20)
   const entries = await Promise.all(
@@ -112,11 +192,16 @@ async function loadTaskLabels(): Promise<void> {
         const detail = await fetchSubmission(task.submission_id as string)
         const title = snapshotText(detail.snapshot, 'title') || '未命名路线'
         const author = detail.author?.username ?? '未知作者'
+        if (detail.current_publication_id && task.submission_id) {
+          if (!publishedSubmissionIds.value.includes(task.submission_id)) {
+            publishedSubmissionIds.value = [...publishedSubmissionIds.value, task.submission_id]
+          }
+        }
         return [task.id ?? '', `${title} · ${author}`] as const
       } catch {
         return [task.id ?? '', ''] as const
       }
-    })
+    }),
   )
   const next: Record<string, string> = { ...labels.value }
   for (const [id, label] of entries) {
@@ -142,6 +227,122 @@ async function loadNotices(): Promise<void> {
   }
 }
 
+async function loadPublications(reset = true): Promise<void> {
+  if (!canModerate.value) return
+  const seq = ++pubSeq
+  if (reset) {
+    pubLoading.value = true
+    pubError.value = ''
+    pubMoreError.value = ''
+  } else {
+    if (!pubCursor.value || pubLoadingMore.value) return
+    pubLoadingMore.value = true
+    pubMoreError.value = ''
+  }
+  try {
+    const page = await fetchPublications({
+      state: pubState.value || undefined,
+      cursor: reset ? undefined : (pubCursor.value ?? undefined),
+      limit: 20,
+    })
+    if (seq !== pubSeq) return
+    publications.value = reset ? page.items : [...publications.value, ...page.items]
+    pubCursor.value = page.nextCursor
+    pubLoaded.value = true
+  } catch (error) {
+    if (seq !== pubSeq) return
+    if (reset) pubError.value = errorMessage(error)
+    else pubMoreError.value = errorMessage(error)
+  } finally {
+    if (seq === pubSeq) {
+      pubLoading.value = false
+      pubLoadingMore.value = false
+    }
+  }
+}
+
+function openUnpublishModal(pub: PublicationSummary): void {
+  unpubTarget.value = pub
+  unpubReason.value = ''
+  unpubError.value = ''
+}
+
+function closeUnpublishModal(): void {
+  if (unpublishing.value) return
+  unpubTarget.value = null
+  unpubReason.value = ''
+  unpubError.value = ''
+}
+
+async function confirmUnpublish(): Promise<void> {
+  const target = unpubTarget.value
+  if (!target?.id) return
+  if (unpubReasonError.value) {
+    unpubError.value = unpubReasonError.value
+    return
+  }
+  unpublishing.value = true
+  unpubError.value = ''
+  try {
+    const updated = await unpublishRoute(target.id, unpubReasonTrimmed.value)
+    if (pubState.value === 'PUBLISHED') {
+      publications.value = publications.value.filter((item) => item.id !== target.id)
+    } else {
+      publications.value = publications.value.map((item) =>
+        item.id === target.id ? { ...item, ...updated } : item,
+      )
+    }
+    notice.value = `已下线路线「${target.title}」，前台列表与详情已隐藏`
+    unpubTarget.value = null
+    unpubReason.value = ''
+    auditLoaded.value = false
+    // 同步刷新任务与已发布标记，保证切回「审核队列」后可重新发布该投稿
+    publishedSubmissionIds.value = []
+    void loadTaskLabels()
+  } catch (error) {
+    unpubError.value = errorMessage(error)
+  } finally {
+    unpublishing.value = false
+  }
+}
+
+async function loadAuditLogs(reset = true): Promise<void> {
+  if (!isAdmin.value) return
+  const seq = ++auditSeq
+  if (reset) {
+    appliedAuditFilter.object_type = auditFilter.object_type
+    appliedAuditFilter.object_id = auditFilter.object_id.trim()
+    auditLoading.value = true
+    auditError.value = ''
+    auditMoreError.value = ''
+  } else {
+    if (!auditCursor.value || auditLoadingMore.value) return
+    auditLoadingMore.value = true
+    auditMoreError.value = ''
+  }
+  try {
+    const page = await fetchAuditLogs({
+      object_type: appliedAuditFilter.object_type || undefined,
+      object_id: appliedAuditFilter.object_id || undefined,
+      cursor: reset ? undefined : (auditCursor.value ?? undefined),
+      limit: 20,
+    })
+    if (seq !== auditSeq) return
+    auditLogs.value = reset ? page.items : [...auditLogs.value, ...page.items]
+    auditCursor.value = page.nextCursor
+    auditLoaded.value = true
+  } catch (error) {
+    if (seq !== auditSeq) return
+    if (reset) auditError.value = errorMessage(error)
+    else auditMoreError.value = errorMessage(error)
+  } finally {
+    if (seq === auditSeq) {
+      auditLoading.value = false
+      auditLoadingMore.value = false
+    }
+  }
+}
+
 async function claim(taskId: string): Promise<void> {
   busyId.value = taskId
   listError.value = ''
@@ -157,10 +358,6 @@ async function claim(taskId: string): Promise<void> {
   }
 }
 
-/**
- * 发布上线：审核通过只代表内容没问题，还要编辑点一下才会出现在发现页。
- * 契约要求版本号 + 内容 hash，所以先查投稿详情再发。
- */
 async function publish(task: ReviewTask): Promise<void> {
   const submissionId = task.submission_id
   if (!submissionId) return
@@ -179,6 +376,8 @@ async function publish(task: ReviewTask): Promise<void> {
     if (!publishedSubmissionIds.value.includes(submissionId)) {
       publishedSubmissionIds.value = [...publishedSubmissionIds.value, submissionId]
     }
+    pubLoaded.value = false
+    auditLoaded.value = false
     notice.value = '已发布上线，发现页现在能看到它'
   } catch (error) {
     listError.value = errorMessage(error)
@@ -188,6 +387,7 @@ async function publish(task: ReviewTask): Promise<void> {
 }
 
 async function selectTask(task: ReviewTask): Promise<void> {
+  const seq = ++detailSeq
   activeTask.value = task
   submission.value = null
   detailError.value = ''
@@ -199,12 +399,20 @@ async function selectTask(task: ReviewTask): Promise<void> {
   }
   detailLoading.value = true
   try {
-    submission.value = await fetchSubmission(submissionId)
+    const loaded = await fetchSubmission(submissionId)
+    if (seq !== detailSeq) return
+    submission.value = loaded
   } catch (error) {
+    if (seq !== detailSeq) return
     detailError.value = errorMessage(error)
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
+}
+
+async function switchToReviewerAccount(): Promise<void> {
+  await logout()
+  await router.push({ path: '/login', query: { redirect: '/admin' } })
 }
 
 function openModal(action: ReviewDecision): void {
@@ -231,15 +439,14 @@ async function submitDecision(): Promise<void> {
   submitting.value = true
   actionError.value = ''
   try {
-    // 后端字段是 action + reason（≥10 字），note 只在本地用，映射交给 adapter
     const decided = await decideReviewTask(task.id, action, note.value)
-    // 后端返回的任务已 COMPLETED；再兜一层，保证它一定从待审列表消失
     upsert({ ...task, ...decided, state: 'COMPLETED', completed_action: action })
     notice.value = '已' + reviewActionLabel(action) + '，任务 ' + task.id + ' 已完成'
     modalAction.value = null
     note.value = ''
     activeTask.value = null
     submission.value = null
+    auditLoaded.value = false
   } catch (error) {
     actionError.value = errorMessage(error)
   } finally {
@@ -256,100 +463,308 @@ onMounted(async () => {
 <template>
   <div>
     <h2>审核后台</h2>
-    <p class="muted">领取待审任务，对照上一版做通过 / 退回</p>
+    <p class="muted">领取待审任务、管理已发布路线下线与核查操作审计</p>
 
     <EmptyState v-if="!isLoggedIn" title="请先登录" hint="审核后台需要登录后才能使用">
       <RouterLink class="btn small" to="/login">去登录</RouterLink>
     </EmptyState>
 
     <EmptyState v-else-if="!canModerate" title="需要审核权限" hint="当前账号不是审核编辑，换一个身份再试">
-      <RouterLink class="btn small" to="/login">用审核编辑身份登录</RouterLink>
+      <button class="btn small" type="button" @click="switchToReviewerAccount">
+        退出并切换审核编辑账号
+      </button>
     </EmptyState>
 
     <template v-else>
+      <div class="tabs" role="tablist" aria-label="审核后台视图">
+        <button
+          type="button"
+          role="tab"
+          class="tab"
+          :class="{ active: activeTab === 'queue' }"
+          :aria-selected="activeTab === 'queue'"
+          @click="switchTab('queue')"
+        >
+          审核队列
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tab"
+          :class="{ active: activeTab === 'publications' }"
+          :aria-selected="activeTab === 'publications'"
+          @click="switchTab('publications')"
+        >
+          已发布路线
+        </button>
+        <button
+          v-if="isAdmin"
+          type="button"
+          role="tab"
+          class="tab"
+          :class="{ active: activeTab === 'audit' }"
+          :aria-selected="activeTab === 'audit'"
+          @click="switchTab('audit')"
+        >
+          审计日志
+        </button>
+      </div>
+
       <p v-if="notice" class="ok-banner">{{ notice }}</p>
-      <p v-if="listError" class="error-text">{{ listError }}</p>
 
-      <div class="section-title">审核通知</div>
-      <Skeleton v-if="noticesLoading" :lines="2" />
-      <p v-else-if="noticesError" class="error-text">{{ noticesError }}</p>
-      <EmptyState
-        v-else-if="!notices.length"
-        title="暂无审核通知"
-        hint="路线审核有结果后，消息会出现在这里"
-      />
-      <ul v-else class="notice-list">
-        <li v-for="item in notices" :key="item.id" class="card notice-card">
-          <div class="row notice-head">
-            <strong>{{ notificationKindLabel(item.type) }}</strong>
-            <span class="muted">{{ relativeTime(item.created_at) }}</span>
-          </div>
-          <p v-if="payloadText(item.payload, 'title')" class="notice-title">
-            {{ payloadText(item.payload, 'title') }}
-          </p>
-          <p v-if="payloadText(item.payload, 'reason')" class="notice-reason">
-            理由：{{ payloadText(item.payload, 'reason') }}
-          </p>
-        </li>
-      </ul>
+      <!-- Tab 1：审核队列 -->
+      <template v-if="activeTab === 'queue'">
+        <p v-if="listError" class="error-text">{{ listError }}</p>
 
-      <Skeleton v-if="loading" :lines="4" />
-
-      <template v-else>
-        <div class="section-title">待审任务（{{ pendingTasks.length }}）</div>
+        <div class="section-title">审核通知</div>
+        <Skeleton v-if="noticesLoading" :lines="2" />
+        <p v-else-if="noticesError" class="error-text">{{ noticesError }}</p>
         <EmptyState
-          v-if="!pendingTasks.length"
-          title="暂无待审任务"
-          hint="用户提交后，任务会出现在这里"
+          v-else-if="!notices.length"
+          title="暂无审核通知"
+          hint="路线审核有结果后，消息会出现在这里"
         />
-        <ReviewQueue
-          v-else
-          :tasks="pendingTasks"
-          :labels="labels"
-          :active-id="activeTask?.id ?? null"
-          :busy-id="busyId"
-          :published-submission-ids="publishedSubmissionIds"
-          @select="selectTask"
-          @claim="claim"
-          @publish="publish"
-        />
-
-        <template v-if="activeTask">
-          <div class="section-title">版本对照 · {{ submissionTitle }}</div>
-          <div class="card">
-            <p class="muted">
-              作者 {{ authorName }} · 任务 <span class="mono">{{ activeTask.id }}</span> · 状态
-              {{ reviewTaskStateLabel(activeTask.state) }}
+        <ul v-else class="notice-list">
+          <li v-for="item in notices" :key="item.id" class="card notice-card">
+            <div class="row notice-head">
+              <strong>{{ notificationKindLabel(item.type) }}</strong>
+              <span class="muted">{{ relativeTime(item.created_at) }}</span>
+            </div>
+            <p v-if="payloadText(item.payload, 'title')" class="notice-title">
+              {{ payloadText(item.payload, 'title') }}
             </p>
-            <Skeleton v-if="detailLoading" :lines="6" />
-            <p v-else-if="detailError" class="error-text">{{ detailError }}</p>
-            <DiffView v-else :previous="previousContent" :current="currentContent" />
-          </div>
-          <div v-if="canDecide(activeTask) && !detailLoading && !detailError" class="row actions">
-            <button class="btn small" type="button" @click="openModal('approve')">通过</button>
-            <button class="btn ghost small" type="button" @click="openModal('request_changes')">
-              退回修改
-            </button>
-            <button class="btn ghost small" type="button" @click="openModal('reject')">
-              拒绝
-            </button>
-          </div>
-        </template>
+            <p v-if="payloadText(item.payload, 'reason')" class="notice-reason">
+              理由：{{ payloadText(item.payload, 'reason') }}
+            </p>
+          </li>
+        </ul>
 
-        <div class="section-title">最近处理</div>
-        <EmptyState v-if="!doneTasks.length" title="还没有处理记录" />
-        <ReviewQueue
-          v-else
-          :tasks="doneTasks"
-          :labels="labels"
-          :published-submission-ids="publishedSubmissionIds"
-          @publish="publish"
-          :active-id="activeTask?.id ?? null"
-          @select="selectTask"
+        <Skeleton v-if="loading" :lines="4" />
+
+        <template v-else>
+          <div class="section-title">待审任务（{{ pendingTasks.length }}）</div>
+          <EmptyState
+            v-if="!pendingTasks.length"
+            title="暂无待审任务"
+            hint="用户提交后，任务会出现在这里"
+          />
+          <ReviewQueue
+            v-else
+            :tasks="pendingTasks"
+            :labels="labels"
+            :active-id="activeTask?.id ?? null"
+            :busy-id="busyId"
+            :published-submission-ids="publishedSubmissionIds"
+            @select="selectTask"
+            @claim="claim"
+            @publish="publish"
+          />
+
+          <template v-if="activeTask">
+            <div class="section-title">版本对照 · {{ submissionTitle }}</div>
+            <div class="card">
+              <p class="muted">
+                作者 {{ authorName }} · 任务 <span class="mono">{{ activeTask.id }}</span> · 状态
+                {{ reviewTaskStateLabel(activeTask.state) }}
+              </p>
+              <Skeleton v-if="detailLoading" :lines="6" />
+              <p v-else-if="detailError" class="error-text">{{ detailError }}</p>
+              <DiffView v-else :previous="previousContent" :current="currentContent" />
+            </div>
+            <div
+              v-if="canDecide(activeTask, currentUser?.id) && !detailLoading && !detailError"
+              class="row actions"
+            >
+              <button class="btn small" type="button" @click="openModal('approve')">通过</button>
+              <button class="btn ghost small" type="button" @click="openModal('request_changes')">
+                退回修改
+              </button>
+              <button class="btn ghost small" type="button" @click="openModal('reject')">
+                拒绝
+              </button>
+            </div>
+          </template>
+
+          <div class="section-title">最近处理</div>
+          <EmptyState v-if="!doneTasks.length" title="还没有处理记录" />
+          <ReviewQueue
+            v-else
+            :tasks="doneTasks"
+            :labels="labels"
+            :busy-id="busyId"
+            :published-submission-ids="publishedSubmissionIds"
+            :active-id="activeTask?.id ?? null"
+            @publish="publish"
+            @select="selectTask"
+          />
+        </template>
+      </template>
+
+      <!-- Tab 2：已发布路线（下线闭环） -->
+      <template v-else-if="activeTab === 'publications'">
+        <div class="filter-bar">
+          <div class="chips">
+            <button
+              type="button"
+              class="chip"
+              :class="{ active: pubState === 'PUBLISHED' }"
+              @click="
+                pubState = 'PUBLISHED';
+                loadPublications(true)
+              "
+            >
+              线上公开
+            </button>
+            <button
+              type="button"
+              class="chip"
+              :class="{ active: pubState === 'UNPUBLISHED' }"
+              @click="
+                pubState = 'UNPUBLISHED';
+                loadPublications(true)
+              "
+            >
+              已下线
+            </button>
+            <button
+              type="button"
+              class="chip"
+              :class="{ active: pubState === '' }"
+              @click="
+                pubState = '';
+                loadPublications(true)
+              "
+            >
+              全部
+            </button>
+          </div>
+          <button class="btn ghost small" type="button" @click="loadPublications(true)">刷新</button>
+        </div>
+
+        <Skeleton v-if="pubLoading" :lines="4" />
+        <p v-else-if="pubError" class="error-text">{{ pubError }}</p>
+        <EmptyState
+          v-else-if="!publications.length"
+          title="暂无匹配的发布记录"
+          hint="切换上方状态筛选或等待新路线审核发布"
         />
+        <ul v-else class="pub-list">
+          <li v-for="pub in publications" :key="pub.id" class="card pub-card">
+            <div class="pub-head">
+              <div>
+                <RouterLink
+                  v-if="pub.state === 'PUBLISHED' && pub.route_id"
+                  class="pub-title"
+                  :to="'/routes/' + pub.route_id"
+                >
+                  {{ pub.title || '未命名路线' }}
+                </RouterLink>
+                <strong v-else class="pub-title">{{ pub.title || '未命名路线' }}</strong>
+                <div class="pub-meta muted">
+                  <span class="badge">{{ pub.channel === 'official' ? '官方精选' : '用户投稿' }}</span>
+                  <span class="badge">{{ publicationStateLabel(pub.state) }}</span>
+                  <span v-if="pub.author?.username">作者：{{ pub.author.username }}</span>
+                  <span v-if="pub.published_at">发布于 {{ relativeTime(pub.published_at) }}</span>
+                </div>
+              </div>
+              <button
+                v-if="pub.state === 'PUBLISHED'"
+                type="button"
+                class="btn ghost small danger-btn"
+                @click="openUnpublishModal(pub)"
+              >
+                下线
+              </button>
+            </div>
+            <p v-if="pub.unpublished_reason" class="notice-reason">
+              下线原因：{{ pub.unpublished_reason }}
+            </p>
+          </li>
+        </ul>
+
+        <p v-if="pubMoreError" class="error-text">{{ pubMoreError }}</p>
+        <div v-if="pubCursor" class="more-row">
+          <button
+            type="button"
+            class="btn ghost small"
+            :disabled="pubLoadingMore"
+            @click="loadPublications(false)"
+          >
+            {{ pubLoadingMore ? '加载中…' : '加载更多' }}
+          </button>
+        </div>
+      </template>
+
+      <!-- Tab 3：只追加审计日志（仅 admin） -->
+      <template v-else-if="activeTab === 'audit' && isAdmin">
+        <form class="card audit-filter" @submit.prevent="loadAuditLogs(true)">
+          <label class="field">
+            <span class="label">对象类型</span>
+            <select v-model="auditFilter.object_type" class="select">
+              <option v-for="opt in AUDIT_OBJECT_TYPES" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">对象编号（选填）</span>
+            <input
+              v-model="auditFilter.object_id"
+              class="input"
+              placeholder="输入精确 UUID 或对象 ID"
+            />
+          </label>
+          <div class="row">
+            <button class="btn small" type="submit" :disabled="auditLoading">查询</button>
+            <button
+              class="btn ghost small"
+              type="button"
+              @click="
+                auditFilter.object_type = '';
+                auditFilter.object_id = '';
+                loadAuditLogs(true)
+              "
+            >
+              重置
+            </button>
+          </div>
+        </form>
+
+        <Skeleton v-if="auditLoading" :lines="5" />
+        <p v-else-if="auditError" class="error-text">{{ auditError }}</p>
+        <EmptyState v-else-if="!auditLogs.length" title="暂无审计日志" hint="调整筛选条件后重试" />
+        <ul v-else class="audit-list">
+          <li v-for="log in auditLogs" :key="log.id" class="card audit-card">
+            <div class="row notice-head">
+              <span class="badge mono">{{ log.action }}</span>
+              <span class="muted">{{ relativeTime(log.created_at) }}</span>
+            </div>
+            <p class="audit-meta">
+              操作人：<strong>{{ log.actor?.username ?? log.actor?.id ?? '系统' }}</strong> · 对象：
+              <span class="mono">{{ log.object_type }}:{{ log.object_id }}</span>
+            </p>
+            <p v-if="log.reason" class="notice-reason">理由：{{ log.reason }}</p>
+            <p v-if="log.before_hash || log.after_hash" class="muted mono audit-hash">
+              Hash：{{ shortHash(log.before_hash) }} → {{ shortHash(log.after_hash) }}
+            </p>
+          </li>
+        </ul>
+
+        <p v-if="auditMoreError" class="error-text">{{ auditMoreError }}</p>
+        <div v-if="auditCursor" class="more-row">
+          <button
+            type="button"
+            class="btn ghost small"
+            :disabled="auditLoadingMore"
+            @click="loadAuditLogs(false)"
+          >
+            {{ auditLoadingMore ? '加载中…' : '加载更多' }}
+          </button>
+        </div>
       </template>
     </template>
 
+    <!-- 审核决定弹窗 -->
     <Modal :open="modalAction === 'approve'" title="确认通过" @close="closeModal">
       <p class="muted">通过后这次提交进入发布流程，备注可以先留空。</p>
       <label class="field">
@@ -411,10 +826,65 @@ onMounted(async () => {
         </button>
       </template>
     </Modal>
+
+    <!-- 下线路线弹窗 -->
+    <Modal :open="!!unpubTarget" title="确认下线路线" @close="closeUnpublishModal">
+      <p v-if="unpubTarget" class="muted">
+        即将下线「<strong>{{ unpubTarget.title }}</strong>」。下线后前台发现页立即隐藏，路线详情返回 404，操作写入审计日志。
+      </p>
+      <label class="field">
+        <span class="label">下线原因（必填，5–500 字）</span>
+        <textarea
+          v-model="unpubReason"
+          class="textarea"
+          maxlength="500"
+          placeholder="例如：景点临时闭馆整修，待恢复开放后重新发布"
+        />
+      </label>
+      <p v-if="unpubReason && unpubReasonError" class="error-text">{{ unpubReasonError }}</p>
+      <p v-if="unpubError" class="error-text">{{ unpubError }}</p>
+      <template #footer>
+        <button class="btn ghost small" type="button" @click="closeUnpublishModal">取消</button>
+        <button
+          class="btn small danger-btn"
+          type="button"
+          :disabled="!!unpubReasonError || unpublishing"
+          @click="confirmUnpublish"
+        >
+          {{ unpublishing ? '下线中…' : '确认下线' }}
+        </button>
+      </template>
+    </Modal>
   </div>
 </template>
 
 <style scoped>
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.tab {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.tab.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
 .ok-banner {
   margin: 0 0 12px;
   padding: 8px 12px;
@@ -428,25 +898,103 @@ onMounted(async () => {
   margin: 4px 0 12px;
 }
 
-.notice-list {
+.notice-list,
+.pub-list,
+.audit-list {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .notice-head {
   gap: 8px;
   justify-content: space-between;
+  flex-wrap: wrap;
 }
 
 .notice-title,
-.notice-reason {
+.notice-reason,
+.audit-meta,
+.audit-hash {
   margin: 6px 0 0;
   font-size: 14px;
+  overflow-wrap: anywhere;
 }
 
 .notice-reason {
   color: var(--brand);
   font-size: 13px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.pub-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pub-title {
+  display: inline-block;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+a.pub-title:hover {
+  color: var(--brand);
+  text-decoration: underline;
+}
+
+.pub-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.danger-btn {
+  border-color: #c2410c;
+  color: #c2410c;
+}
+
+button.btn.danger-btn {
+  background: #c2410c;
+  color: #fff;
+}
+
+button.btn.ghost.danger-btn {
+  background: transparent;
+  color: #c2410c;
+}
+
+.audit-filter {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.audit-hash {
+  font-size: 12px;
+}
+
+.more-row {
+  margin-top: 12px;
+  text-align: center;
 }
 </style>

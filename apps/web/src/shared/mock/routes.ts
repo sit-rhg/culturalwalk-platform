@@ -175,6 +175,7 @@ export function buildRouteDetail(id: string): RouteDetail | null {
             stay_minutes: node.stayMinutes,
             transport: node.transport,
             place,
+            place_missing: !place,
             price_min: node.priceMin ?? null,
             price_max: node.priceMax ?? null,
             confidence,

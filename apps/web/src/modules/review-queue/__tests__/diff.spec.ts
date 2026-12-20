@@ -19,12 +19,12 @@ describe('snapshotToText', () => {
     expect(text).toContain('主题：历史、自然')
     expect(text).toContain('时长：5 小时')
     expect(text).toContain(
-      '1. 停留 90 分钟 · 步行 · 门票待核实 · 无配图｜从后门出来就是爱晚亭',
+      '1. 停留 90 分钟 · 步行 · 门票待核实 · 无配图 · 无绑定来源｜从后门出来就是爱晚亭',
     )
-    expect(text).toContain('2. 停留 120 分钟 · 地铁 · 门票待核实 · 无配图')
+    expect(text).toContain('2. 停留 120 分钟 · 地铁 · 门票待核实 · 无配图 · 无绑定来源')
   })
 
-  it('节点渲染地点名、价格区间与配图数量，换点/改价/换图才看得见', () => {
+  it('节点渲染地点名、价格区间、配图与来源数量，换点/改价/换图/补来源才看得见', () => {
     const placeId = '11111111-2222-3333-4444-555555555555'
     const text = snapshotToText(
       {
@@ -37,12 +37,15 @@ describe('snapshotToText', () => {
             price_min: 4500,
             price_max: 6000,
             media_asset_ids: ['a', 'b'],
+            source_ids: ['s-1', 's-2'],
           },
         ],
       },
       { [placeId]: '岳麓书院' },
     )
-    expect(text).toContain('1. 地点 岳麓书院 · 停留 90 分钟 · 地铁 · 门票 ¥45-¥60 · 配图 2 张')
+    expect(text).toContain(
+      '1. 地点 岳麓书院 · 停留 90 分钟 · 地铁 · 门票 ¥45-¥60 · 配图 2 张 · 来源 2 条',
+    )
   })
 
   it('地名解析不到时退回短 id，仍能看出换了地点', () => {

@@ -29,11 +29,17 @@ export function isPendingTask(task: ReviewTask): boolean {
 }
 
 /**
- * 只有「审核中」的任务能裁决：OPEN 没领取会 409 TASK_NOT_CLAIMED，
- * COMPLETED 已处理会 409 TASK_ALREADY_FINISHED。按钮不要在这种任务上出现。
+ * 只有「审核中」且由当前登录人领取（若传了 currentUserId）的任务能裁决：
+ * OPEN 没领取会 409 TASK_NOT_CLAIMED，别人领取会 403 NOT_TASK_ASSIGNEE，
+ * COMPLETED 已处理会 409 TASK_ALREADY_FINISHED。
  */
-export function canDecide(task: ReviewTask | null | undefined): boolean {
-  return task?.state === 'CLAIMED'
+export function canDecide(
+  task: ReviewTask | null | undefined,
+  currentUserId?: string | null,
+): boolean {
+  if (task?.state !== 'CLAIMED') return false
+  if (currentUserId && task.assignee_id && task.assignee_id !== currentUserId) return false
+  return true
 }
 
 /**
@@ -50,11 +56,12 @@ export function canPublish(
   return !submissionId || !publishedSubmissionIds.includes(submissionId)
 }
 
-/** 后端 DecisionRequest.reason 的 min_length，前端先拦，省掉一次 422。 */
+/** 后端 DecisionRequest.reason 的 min_length/max_length，前端先拦，省掉一次 422。 */
 export const MIN_REASON_LENGTH = 10
+export const MAX_REASON_LENGTH = 1000
 
 /**
- * 退回/拒绝必须写理由，且理由长度 1-9 字后端会 422；通过时理由可以留空。
+ * 退回/拒绝必须写理由，且理由长度 1-9 字或 >1000 字后端会 422；通过时理由可以留空。
  * 这里先拦住，省掉一次注定失败的请求。
  */
 export function decisionBlockedReason(
@@ -63,6 +70,9 @@ export function decisionBlockedReason(
 ): string {
   const text = note.trim()
   if (!action) return ''
+  if (text.length > MAX_REASON_LENGTH) {
+    return `理由不能超过 ${MAX_REASON_LENGTH} 个字`
+  }
   if (text.length > 0 && text.length < MIN_REASON_LENGTH) {
     return `理由至少写 ${MIN_REASON_LENGTH} 个字`
   }

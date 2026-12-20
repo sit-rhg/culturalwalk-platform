@@ -36,6 +36,7 @@ const nextCursor = ref<string | null>(null)
 const loading = ref(true)
 const loadingMore = ref(false)
 const errorMessage = ref('')
+const loadMoreError = ref('')
 
 const themes = computed(() => rankThemes(themePool.value, filters.value.theme))
 const active = computed(() => hasActiveFilter(filters.value))
@@ -81,8 +82,10 @@ async function load(reset: boolean): Promise<void> {
   if (reset) {
     loading.value = true
     errorMessage.value = ''
+    loadMoreError.value = ''
   } else {
     loadingMore.value = true
+    loadMoreError.value = ''
   }
   const cursor = reset ? null : nextCursor.value
   const query = buildRouteQuery(filters.value, cursor, PAGE_SIZE)
@@ -95,10 +98,13 @@ async function load(reset: boolean): Promise<void> {
     rememberThemes(fresh)
   } catch (error) {
     if (seq !== requestSeq) return
-    errorMessage.value = readError(error, '加载失败，请重试')
+    const msg = readError(error, '加载失败，请重试')
     if (reset) {
+      errorMessage.value = msg
       items.value = []
       nextCursor.value = null
+    } else {
+      loadMoreError.value = msg
     }
   } finally {
     if (seq === requestSeq) {
@@ -114,6 +120,9 @@ function clearFilters(): void {
   filters.value = { ...EMPTY_FILTERS }
   nextCursor.value = null
   items.value = []
+  if (route.query.theme !== undefined) {
+    void router.replace({ query: queryWithTheme(route.query, '') })
+  }
 }
 
 function toggleTheme(tag: string): void {
@@ -237,8 +246,14 @@ onBeforeUnmount(stopSearchTimer)
     <template v-else>
       <RouteCard v-for="route in items" :key="route.id" :route="route" />
       <div class="more">
+        <div v-if="loadMoreError" class="more-error">
+          <p class="error-text">{{ loadMoreError }}</p>
+          <button type="button" class="btn ghost small" :disabled="loadingMore" @click="loadMore">
+            重试加载更多
+          </button>
+        </div>
         <button
-          v-if="nextCursor"
+          v-else-if="nextCursor"
           type="button"
           class="btn ghost small"
           :disabled="loadingMore"
@@ -256,11 +271,20 @@ onBeforeUnmount(stopSearchTimer)
 .selects {
   align-items: flex-end;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .selects .field {
-  flex: 1;
+  flex: 1 1 110px;
+  min-width: 0;
   margin-bottom: 0;
+}
+
+.more-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 .bar-foot {

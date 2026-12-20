@@ -27,6 +27,8 @@ const posting = ref(false)
 const formError = ref('')
 const successHint = ref('')
 const pinningId = ref('')
+const MAX_COMMENT_LENGTH = 500
+let loadSeq = 0
 
 function mergeComments(current: Comment[], incoming: Comment[]): Comment[] {
   // 翻页期间可能有人新发评论：按 id 去重，再重新排一次（置顶/时间序由 sortComments 保证）。
@@ -36,6 +38,7 @@ function mergeComments(current: Comment[], incoming: Comment[]): Comment[] {
 }
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   if (!props.routeId) {
     loading.value = false
     return
@@ -44,35 +47,49 @@ async function load(): Promise<void> {
   loadError.value = ''
   try {
     const page = await fetchRouteCommentPage(props.routeId)
+    if (seq !== loadSeq) return
     items.value = sortComments(page.items)
     nextCursor.value = page.nextCursor
   } catch (error) {
+    if (seq !== loadSeq) return
     items.value = []
     nextCursor.value = null
     loadError.value = readError(error, '评论加载失败')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function loadMore(): Promise<void> {
   const cursor = nextCursor.value
+  const targetRouteId = props.routeId
   if (!cursor || loadingMore.value) return
   loadingMore.value = true
   formError.value = ''
   try {
-    const page = await fetchRouteCommentPage(props.routeId, { cursor })
+    const page = await fetchRouteCommentPage(targetRouteId, { cursor })
+    if (props.routeId !== targetRouteId) return
     items.value = mergeComments(items.value, page.items)
     nextCursor.value = page.nextCursor
   } catch (error) {
-    formError.value = readError(error, '更多评论加载失败')
+    if (props.routeId === targetRouteId) {
+      formError.value = readError(error, '更多评论加载失败')
+    }
   } finally {
     loadingMore.value = false
   }
 }
 
 onMounted(load)
-watch(() => props.routeId, load)
+watch(
+  () => props.routeId,
+  () => {
+    body.value = ''
+    formError.value = ''
+    successHint.value = ''
+    void load()
+  },
+)
 
 async function submit(): Promise<void> {
   formError.value = ''
@@ -80,6 +97,10 @@ async function submit(): Promise<void> {
   const text = body.value.trim()
   if (!text) {
     formError.value = '评论不能为空'
+    return
+  }
+  if (text.length > MAX_COMMENT_LENGTH) {
+    formError.value = `评论不能超过 ${MAX_COMMENT_LENGTH} 字`
     return
   }
   posting.value = true
@@ -96,6 +117,7 @@ async function submit(): Promise<void> {
 }
 
 async function pin(id: string): Promise<void> {
+  if (pinningId.value) return
   pinningId.value = id
   formError.value = ''
   successHint.value = ''
@@ -155,7 +177,12 @@ async function pin(id: string): Promise<void> {
     <form v-if="isLoggedIn" class="form" @submit.prevent="submit">
       <label class="field">
         <span class="label">写评论</span>
-        <textarea v-model="body" class="textarea" placeholder="路况、门票、讲解时间都可以写" />
+        <textarea
+          v-model="body"
+          class="textarea"
+          maxlength="500"
+          placeholder="路况、门票、讲解时间都可以写（最多 500 字）"
+        />
       </label>
       <p v-if="formError" class="error-text">{{ formError }}</p>
       <p v-else-if="successHint" class="ok-text">{{ successHint }}</p>

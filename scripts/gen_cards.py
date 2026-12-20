@@ -41,6 +41,10 @@ SECTIONS = {
     "收口B": ("qa", "P3", "M5"),
     "收口C": ("qa", "P1", "M5"),
     "收口D": ("qa", "P4", "M5"),
+    "v1.0.2-A": ("apps/web", "P2", "v1.0.2"),
+    "v1.0.2-B": ("routes+moderation+community", "P3", "v1.0.2"),
+    "v1.0.2-C": ("identity+qa", "P1", "v1.0.2"),
+    "v1.0.2-D": ("planner+catalog", "P4", "v1.0.2"),
 }
 
 ROW = re.compile(r"^\|\s*([A-Z][A-Z0-9]{0,3}-[A-Z]{0,3}\d{2})(\s*\|.*)$")

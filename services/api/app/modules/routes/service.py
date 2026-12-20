@@ -168,10 +168,11 @@ class RoutesService:
             input_hash=request_hash,
         )
         try:
-            self.repo.add(draft)
+            with self.db.begin_nested():
+                self.repo.add(draft)
+                self.db.flush()
         except IntegrityError:
-            # 并发下两个请求都通过了"先查"：后到的撞唯一约束，回滚后取先落库的那份。
-            self.db.rollback()
+            # 并发下两个请求都通过了"先查"：SAVEPOINT 回滚后取先落库的那份，不误伤外层事务。
             winner = self.repo.get_by_owner_and_key(
                 owner_id=owner_id, idempotency_key=idempotency_key
             )
@@ -406,10 +407,12 @@ class RoutesService:
                     note=node.note,
                     price_min=node.price_min,
                     price_max=node.price_max,
-                    # 存字符串而不是 UUID 对象：JSON 列在 SQLite/PG 上都能直接序列化，
+                    # 存字符串而不是 UUID 对象并保序去重：JSON 列在 SQLite/PG 上都能直接序列化，
                     # 读出来再转回 UUID，避免依赖驱动对 Uuid 的 JSON 支持。
-                    media_asset_ids=[str(asset_id) for asset_id in node.media_asset_ids],
-                    source_ids=[str(source_id) for source_id in node.source_ids],
+                    media_asset_ids=list(
+                        dict.fromkeys(str(asset_id) for asset_id in node.media_asset_ids)
+                    ),
+                    source_ids=list(dict.fromkeys(str(source_id) for source_id in node.source_ids)),
                 )
                 for position, node in enumerate(payload.nodes, start=1)
             ],

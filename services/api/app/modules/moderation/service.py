@@ -19,7 +19,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -52,8 +52,10 @@ from app.modules.moderation.models import (
 )
 from app.modules.moderation.repository import ModerationRepository
 from app.modules.moderation.schemas import (
+    AuthorOut,
     DecisionRequest,
     PublicationOut,
+    PublicationSummaryOut,
     PublishRequest,
     ReviewTaskOut,
     SubmissionOut,
@@ -72,7 +74,7 @@ from app.modules.routes.service import RoutesService
 
 # 允许的审核角色。仓库只有 user/editor/admin 三种角色，没有独立的 reviewer：
 # reviewer 的职责按 docs/00 §5 由 editor/admin 承担（admin 是 editor 的超集，
-# 见 core/deps.CurrentUser.is_admin）。这里不放宽成 user。
+# 见 core/deps.CurrentUser.is_staff）。这里不放宽成 user。
 _REVIEW_ROLES = ("editor", "admin")
 
 # docs/02 §3.2：终态不能再流转。重投只顶掉仍在流程里的投稿。
@@ -107,10 +109,20 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _input_hash(payload: BaseModel | None, *, exclude_unset: bool = False) -> str:
-    """请求体指纹：同 key 不同 body 要报 409，不能悄悄按首次结果返回。"""
+def _input_hash(
+    payload: BaseModel | None,
+    *,
+    target_id: uuid.UUID | str | None = None,
+    exclude_unset: bool = False,
+) -> str:
+    """请求体指纹（含目标对象 ID）：同 key 不同 body 或跨对象复用必报 409。"""
+    body: dict[str, Any] = (
+        payload.model_dump(mode="json", exclude_unset=exclude_unset) if payload else {}
+    )
+    if target_id is not None:
+        body = {"_target_id": str(target_id), "payload": body}
     raw = json.dumps(
-        payload.model_dump(mode="json", exclude_unset=exclude_unset) if payload else {},
+        body,
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),
@@ -165,19 +177,23 @@ class ModerationService:
     ) -> Submission:
         """冻结版本 + 建投稿 + 建审核任务 + 锁草稿 + 写审计，同一事务。"""
         author_id = _user_id_of(author)
-        request_hash = _input_hash(payload)
+        request_hash = _input_hash(payload, target_id=draft_id)
+
+        # 归属权校验必须先于幂等查询：否则非作者可用草稿 ID + 旧幂等键探测/读出他人投稿。
+        draft = self._load_owned_draft(draft_id=draft_id, owner_id=author_id)
 
         # 幂等重放先于状态检查：网络重试发生在投稿已创建之后，
         # 此时草稿已经是 SUBMITTED_LOCKED，按状态先判会把重试误报成 409。
+        replayed = self._replayed_response(
+            actor_id=author_id, scope="submit", key=idempotency_key, request_hash=request_hash
+        )
+        if replayed is not None:
+            return replayed
         existing = self.repo.get_submission_by_submit_key(draft_id=draft_id, key=idempotency_key)
         if existing is not None:
             self._ensure_same_request(existing.submit_hash, request_hash)
-            replayed = self._replayed_response(
-                actor_id=author_id, scope="submit", key=idempotency_key, request_hash=request_hash
-            )
-            return replayed if replayed is not None else existing
+            return existing
 
-        draft = self._load_owned_draft(draft_id=draft_id, owner_id=author_id)
         self._check_lock_version(draft, expected_lock_version)
         if draft.state is not DraftState.EDITING:
             raise Conflict(
@@ -189,7 +205,10 @@ class ModerationService:
         # 先 CAS 锁草稿，再冻结版本：两个提交请求并发时，只有一个能把
         # EDITING 改成 SUBMITTED_LOCKED，另一个拿 409，不会建出两份投稿。
         self._lock_draft(
-            draft=draft, from_state=DraftState.EDITING, to_state=DraftState.SUBMITTED_LOCKED
+            draft=draft,
+            from_state=DraftState.EDITING,
+            to_state=DraftState.SUBMITTED_LOCKED,
+            expected_lock_version=expected_lock_version,
         )
 
         version = self.routes.freeze_version(draft_id=draft.id, actor_id=author_id)
@@ -256,11 +275,16 @@ class ModerationService:
     ) -> RouteDraft:
         """作者撤回到 EDITING。已被领取的投稿只能等 reviewer release / 租约过期。"""
         author_id = _user_id_of(author)
-        request_hash = _input_hash(None)
+        request_hash = _input_hash(None, target_id=draft_id)
 
         draft = self._load_owned_draft(draft_id=draft_id, owner_id=author_id)
         # 幂等键绑在「被撤回的那次投稿」上：重投之后用旧 key 重试，
-        # 只能回放原来那次撤回，不能把新投稿也撤掉（B6）。
+        # 只能回放原来那次撤回，不能把新投稿也撤掉（B6）；同时先核对跨草稿复用 409。
+        replayed_snap = self.repo.get_idempotency_response(
+            actor_id=author_id, scope="withdraw", key=idempotency_key
+        )
+        if replayed_snap is not None:
+            self._ensure_same_request(replayed_snap.request_hash, request_hash)
         replayed = self.repo.get_submission_by_withdraw_key(draft_id=draft.id, key=idempotency_key)
         if replayed is not None:
             self._ensure_same_request(replayed.withdraw_hash, request_hash)
@@ -292,7 +316,10 @@ class ModerationService:
             self.db.refresh(task)
 
         self._lock_draft(
-            draft=draft, from_state=DraftState.SUBMITTED_LOCKED, to_state=DraftState.EDITING
+            draft=draft,
+            from_state=DraftState.SUBMITTED_LOCKED,
+            to_state=DraftState.EDITING,
+            expected_lock_version=expected_lock_version,
         )
         submission.state = SubmissionState.WITHDRAWN
         submission.withdraw_key = idempotency_key
@@ -359,7 +386,7 @@ class ModerationService:
         request_id: str | None = None,
     ) -> ReviewTask:
         reviewer_id = _user_id_of(reviewer)
-        request_hash = _input_hash(None)
+        request_hash = _input_hash(None, target_id=task_id)
         task = self._load_task(task_id)
         replayed = self._replayed_response(
             actor_id=reviewer_id, scope="claim", key=idempotency_key, request_hash=request_hash
@@ -418,7 +445,7 @@ class ModerationService:
         request_id: str | None = None,
     ) -> ReviewTask:
         reviewer_id = _user_id_of(reviewer)
-        request_hash = _input_hash(None)
+        request_hash = _input_hash(None, target_id=task_id)
         task = self._load_task(task_id)
         replayed = self._replayed_response(
             actor_id=reviewer_id, scope="release", key=idempotency_key, request_hash=request_hash
@@ -480,7 +507,7 @@ class ModerationService:
         request_id: str | None = None,
     ) -> ReviewTask:
         reviewer_id = _user_id_of(reviewer)
-        request_hash = _input_hash(payload)
+        request_hash = _input_hash(payload, target_id=task_id)
         task = self._load_task(task_id)
         replayed = self._replayed_response(
             actor_id=reviewer_id, scope="decide", key=idempotency_key, request_hash=request_hash
@@ -624,12 +651,19 @@ class ModerationService:
     # ===== 投稿详情 =====
     def submission_detail(
         self, *, submission_id: uuid.UUID, viewer: CurrentUser
-    ) -> tuple[Submission, dict[str, Any], dict[str, Any] | None, str | None, dict[str, str]]:
+    ) -> tuple[
+        Submission,
+        dict[str, Any],
+        dict[str, Any] | None,
+        str | None,
+        dict[str, str],
+        uuid.UUID | None,
+    ]:
         submission = self.repo.get_submission(submission_id)
         if submission is None:
             raise NotFound("投稿不存在", code="SUBMISSION_NOT_FOUND")
         viewer_id = _user_id_of(viewer)
-        if submission.submitted_by != viewer_id and not viewer.is_admin():
+        if submission.submitted_by != viewer_id and not viewer.is_staff():
             raise Forbidden("只能查看自己的投稿", code="SUBMISSION_FORBIDDEN")
 
         version = self.db.get(RouteVersion, submission.version_id)
@@ -651,13 +685,94 @@ class ModerationService:
 
         author = IdentityService(self.db).get_user(submission.submitted_by)
         place_names = self.routes.place_names(_snapshot_place_ids(snapshot, previous_snapshot))
+        current_publication_id: uuid.UUID | None = None
+        if submission.route_id is not None:
+            published = self.repo.get_published_by_route(submission.route_id)
+            if published is not None:
+                current_publication_id = published.id
         return (
             submission,
             snapshot,
             previous_snapshot,
             author.username if author else None,
             place_names,
+            current_publication_id,
         )
+
+    # ===== 发布列表（管理端） =====
+    def list_publications(
+        self,
+        *,
+        state: PublicationState | None,
+        cursor: str | None,
+        limit: int,
+    ) -> tuple[list[PublicationSummaryOut], str | None]:
+        """管理端分页查看发布记录，关联版本快照与草稿补齐标题、渠道和作者名。"""
+        after = decode_cursor(cursor) if cursor else None
+        rows = self.repo.page_publications(state=state, after=after, limit=limit + 1)
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_more and page else None
+        if not page:
+            return [], next_cursor
+
+        version_ids = [pub.version_id for pub in page]
+        versions = {
+            ver.id: ver
+            for ver in self.db.scalars(select(RouteVersion).where(RouteVersion.id.in_(version_ids)))
+        }
+        draft_ids = list({ver.draft_id for ver in versions.values()})
+        drafts = (
+            {
+                draft.id: draft
+                for draft in self.db.scalars(select(RouteDraft).where(RouteDraft.id.in_(draft_ids)))
+            }
+            if draft_ids
+            else {}
+        )
+        identity = IdentityService(self.db)
+        author_cache: dict[uuid.UUID, AuthorOut | None] = {}
+
+        def _author_of(user_id: uuid.UUID | None) -> AuthorOut | None:
+            if user_id is None:
+                return None
+            if user_id not in author_cache:
+                user = identity.get_user(user_id)
+                author_cache[user_id] = (
+                    AuthorOut(id=user.id, username=user.username) if user is not None else None
+                )
+            return author_cache[user_id]
+
+        items: list[PublicationSummaryOut] = []
+        for pub in page:
+            ver = versions.get(pub.version_id)
+            draft = drafts.get(ver.draft_id) if ver is not None else None
+            snapshot = ver.snapshot if ver is not None and isinstance(ver.snapshot, dict) else {}
+            raw_title = snapshot.get("title")
+            title = (
+                raw_title.strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else (draft.title if draft is not None else "")
+            )
+            raw_channel = snapshot.get("channel") or (draft.channel if draft is not None else None)
+            channel: Literal["official", "user"] = (
+                "official" if raw_channel == "official" else "user"
+            )
+            author_id = (
+                draft.owner_id
+                if draft is not None
+                else (ver.created_by if ver is not None else pub.published_by)
+            )
+            base = PublicationOut.model_validate(pub)
+            items.append(
+                PublicationSummaryOut(
+                    **base.model_dump(),
+                    title=title,
+                    channel=channel,
+                    author=_author_of(author_id),
+                )
+            )
+        return items, next_cursor
 
     # ===== 发布 =====
     def publish(
@@ -670,7 +785,7 @@ class ModerationService:
         request_id: str | None = None,
     ) -> Publication:
         actor_id = _user_id_of(actor)
-        request_hash = _input_hash(payload)
+        request_hash = _input_hash(payload, target_id=submission_id)
         submission = self.repo.get_submission(submission_id)
         if submission is None:
             raise NotFound("投稿不存在", code="SUBMISSION_NOT_FOUND")
@@ -797,7 +912,7 @@ class ModerationService:
         request_id: str | None = None,
     ) -> Publication:
         actor_id = _user_id_of(actor)
-        request_hash = _input_hash(payload)
+        request_hash = _input_hash(payload, target_id=publication_id)
         publication = self.repo.get_publication(publication_id)
         if publication is None:
             raise NotFound("发布记录不存在", code="PUBLICATION_NOT_FOUND")
@@ -816,10 +931,26 @@ class ModerationService:
                 details=[{"field": "state", "reason": publication.state.value}],
             )
 
-        publication.state = PublicationState.UNPUBLISHED
-        publication.unpublished_reason = payload.reason
-        publication.unpublish_key = idempotency_key
-        publication.unpublish_hash = request_hash
+        # CAS 条件更新：并发下线只有首个请求能把 PUBLISHED 改成 UNPUBLISHED，避免双审计和理由覆盖。
+        res = self.db.execute(
+            update(Publication)
+            .where(
+                Publication.id == publication.id,
+                Publication.state == PublicationState.PUBLISHED,
+            )
+            .values(
+                state=PublicationState.UNPUBLISHED,
+                unpublished_reason=payload.reason,
+                unpublish_key=idempotency_key,
+                unpublish_hash=request_hash,
+            )
+        )
+        if (res.rowcount or 0) == 0:
+            raise Conflict(
+                "该发布记录当前不在发布状态",
+                code="PUBLICATION_NOT_PUBLISHED",
+            )
+        self.db.refresh(publication)
         self.audit.write(
             action="publication.unpublish",
             object_type="publication",
@@ -867,14 +998,18 @@ class ModerationService:
         draft: RouteDraft,
         from_state: DraftState,
         to_state: DraftState,
+        expected_lock_version: int | None = None,
     ) -> None:
         """条件 UPDATE 推草稿状态：并发下只有一个请求能改成功。"""
+        stmt = update(RouteDraft).where(RouteDraft.id == draft.id, RouteDraft.state == from_state)
+        if expected_lock_version is not None:
+            stmt = stmt.where(RouteDraft.lock_version == expected_lock_version)
         result = self.db.execute(
-            update(RouteDraft)
-            .where(RouteDraft.id == draft.id, RouteDraft.state == from_state)
-            .values(state=to_state, lock_version=RouteDraft.lock_version + 1, updated_at=_now())
+            stmt.values(state=to_state, lock_version=RouteDraft.lock_version + 1, updated_at=_now())
         )
         if (result.rowcount or 0) == 0:
+            if expected_lock_version is not None:
+                raise PreconditionFailed("草稿已被修改，请刷新后重试", code="STALE_DRAFT_VERSION")
             raise Conflict("草稿状态已变化，请刷新后重试", code="DRAFT_STATE_CHANGED")
         self.db.refresh(draft)
 
