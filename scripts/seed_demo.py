@@ -1,4 +1,4 @@
-"""演示种子数据：3 个账号 + 长沙 6 个点位 + 10 条路线 + 3 份预生成行程。
+"""演示种子数据：3 个账号 + 长沙 108 个文化点位 + 16 条已发布路线 + 1 条待审 + 3 份预生成行程。
 
 可重复执行：所有行都有稳定主键 / 幂等键，第二次运行不会重复插入，也不会覆盖
 后台已经改过的内容（账号密码与角色除外，见下）。
@@ -24,15 +24,12 @@ alembic / uvicorn 看到的始终是同一个库；不传时沿用环境变量�
 - editor@demo.local（editor）、reviewer@demo.local（admin）、demo@demo.local（user），
   密码统一 Demo12345!，只存 argon2id 摘要。仓库没有单独的 reviewer 角色，审核能力
   现有 RBAC 里由 admin 承担，所以审核员账号用 admin。
-- catalog/seed_data.json 里的 6 个长沙点位（复用 CA-02 的校验与 uuid5 主键，
-  verified 说法必须带来源的红线也在那里）。
-- 10 条已发布路线（官方精选 5 条 + 用户投稿 5 条）+ 1 条待审草稿，覆盖历史、
-  建筑、民俗、美食、自然、市井、书院、夜景、江景、近代史等主题，时长 2–6 小时，
-  每条 2–5 个节点，节点只从上面 6 个点位里选（会重复使用，但走法各不相同）。
-  注意：发布/审核端点（MD-02/MD-04）尚未实现，因此这里用 RouteDraft +
-  冻结的 RouteVersion 表达：APPROVED_LOCKED 视为已发布，SUBMITTED_LOCKED
-  视为待审，另外补了 submissions / publications / review_tasks 行，让发现页与
-  审核后台有东西可读。等对应模块落地后应改为调用 service。
+- catalog/seed_data.json 里的全量长沙文化点位（当前 108 个，涵盖存量 30 点与 8 大
+  步行微环线片区新增 78 点；复用 CA-02 的校验与 uuid5 主键，verified 说法必须带来源）。
+- 16 条已发布路线（原有 10 条经典演示路线 + 新增 6 条覆盖全城 8 大片区的精选/共创
+  路线，每节点附真实来源 source_ids）+ 1 条待审草稿。
+  注意：发布/审核端点（MD-02/MD-04）落地前这里沿用 RouteDraft + 冻结的 RouteVersion
+  与 submissions / publications / review_tasks 表达演示态，保证发现页与审核后台有数据。
 - 3 份预生成行程（demo@demo.local 名下，Planner 的 READY 终态）：直接按
   itineraries / itinerary_days / itinerary_items 的数据结构落库，并补一条
   plan_runs + 四个 agent_steps，让行程详情页的“多 Agent 留痕”也是满的。
@@ -303,6 +300,160 @@ DEMO_ROUTES: tuple[DemoRoute, ...] = (
             DemoNode("taiping-street", 60, None, "从五一大道口进老街。"),
             DemoNode("chaozong-street", 90, "walk", "沿湘江路向北步行到潮宗街。"),
             DemoNode("tianxin-pavilion", 45, "metro", "地铁 1 号线到南门口，步行上天心阁。"),
+        ),
+    ),
+    # --- CD-05 新增 6 条：完整覆盖全城 8 大步行微环线片区 ---
+    DemoRoute(
+        key="demo-seed-route-k-v1",
+        audience=["student", "solo"],
+        title="岳麓山千年弦歌与近代觉醒线",
+        summary="从溁湾镇新民学会旧址上山，串起千年书院、唐代名碑、断裂带古泉与辛亥先贤墓园。",
+        theme_tags=["历史", "教育", "红色"],
+        duration_minutes=300,
+        state="APPROVED_LOCKED",
+        channel="official",
+        nodes=(
+            DemoNode(
+                "xinmin-society-site", 45, None, "从地铁溁湾镇站步行至蔡和森故居旧址入园参观。"
+            ),
+            DemoNode("yuelu-academy", 90, "bus", "沿麓山南路乘公交或步行约 2 公里进书院中轴。"),
+            DemoNode(
+                "lushan-temple-stele", 30, "walk", "不出书院，移步后花园南侧碑亭观唐刻麓山寺碑。"
+            ),
+            DemoNode("baihe-spring", 35, "walk", "沿清风峡山道上行经麓山寺至白鹤泉小憩。"),
+            DemoNode("huang-xing-tomb", 45, "walk", "继续沿石阶登向云麓峰北侧小月亮坪拜谒黄兴墓。"),
+        ),
+    ),
+    DemoRoute(
+        key="demo-seed-route-l-v1",
+        audience=["solo", "couple"],
+        title="潮宗街—西文庙坪老城思潮漫步",
+        summary="从三贵街维新摇篮穿进潮宗街麻石巷，一路南下太平街米市与长沙府学宫古牌坊。",
+        theme_tags=["历史", "建筑", "民俗"],
+        duration_minutes=270,
+        state="APPROVED_LOCKED",
+        channel="user",
+        nodes=(
+            DemoNode("shiwu-academy-site", 45, None, "自潮宗街北口拐入三贵街 29 号天倪庐院落。"),
+            DemoNode("kim-koo-site", 40, "walk", "步行约 150 米至楠木厅 6 号金九活动旧址。"),
+            DemoNode(
+                "wenhua-bookshop-site", 30, "walk", "沿潮宗街主巷寻访文化书社纪念石碑与老墙。"
+            ),
+            DemoNode(
+                "qianyisheng-granary", 35, "walk", "沿湘江中路南行进入太平街 67 号乾益升粮栈。"
+            ),
+            DemoNode(
+                "xiwenmiaoping-archway", 40, "walk", "穿过解放西路往西文庙坪深处寻道冠古今牌坊。"
+            ),
+        ),
+    ),
+    DemoRoute(
+        key="demo-seed-route-m-v1",
+        audience=["couple", "family"],
+        title="白果园—都正街公馆古井线",
+        summary="从东茅街老茶馆启程，漫游白果园有机更新街巷、红色出版旧址与清代都司老街。",
+        theme_tags=["民俗", "红色", "美食"],
+        duration_minutes=240,
+        state="APPROVED_LOCKED",
+        channel="official",
+        nodes=(
+            DemoNode(
+                "dongmao-street-teahouse", 50, None, "清晨从五一广场东侧窄巷进东茅街茶馆喝早茶。"
+            ),
+            DemoNode("baiguoyuan-alley", 35, "walk", "沿人民西路向南步入白果园麻石慢行街巷。"),
+            DemoNode(
+                "cheng-qian-mansion", 45, "walk", "在巷内参观程潜公馆与湖南和平解放史事陈列。"
+            ),
+            DemoNode(
+                "xiangjiang-review-press",
+                30,
+                "walk",
+                "步行数十米探访白果园 33 号《湘江评论》印刷旧址。",
+            ),
+            DemoNode("duzheng-street", 45, "walk", "过巷口八大公沟纪念碑往南游览都正街与清香留。"),
+        ),
+    ),
+    DemoRoute(
+        key="demo-seed-route-n-v1",
+        audience=["student", "family"],
+        title="第一师范—清水塘红色文博线",
+        summary="从湘江东岸城南书院文化园出发，衔接恰同学少年广场、清水塘党史与马王堆及水稻文博。",
+        theme_tags=["红色", "历史", "教育"],
+        duration_minutes=330,
+        state="APPROVED_LOCKED",
+        channel="user",
+        nodes=(
+            DemoNode(
+                "chengnan-academy-site", 50, None, "从书院南路第一师范园区参观城南书院文化园。"
+            ),
+            DemoNode("qia-tongxue-plaza", 35, "walk", "向西出校沿碧沙湖江岸步行至恰同学少年广场。"),
+            DemoNode(
+                "changsha-party-history-museum",
+                60,
+                "metro",
+                "乘地铁至袁家岭/迎宾路口转赴清水塘园区。",
+            ),
+            DemoNode(
+                "mawangdui-tomb-pits", 45, "taxi", "打车约 15 分钟往芙蓉区古汉路看汉墓墓坑遗址。"
+            ),
+            DemoNode(
+                "longping-rice-museum",
+                60,
+                "taxi",
+                "东行至浏阳河东岸隆平水稻博物馆（注意周一周二闭馆）。",
+            ),
+        ),
+    ),
+    DemoRoute(
+        key="demo-seed-route-o-v1",
+        audience=["solo", "couple"],
+        title="滨江三馆—后湖当代艺术线",
+        summary="上午在新河三角洲滨江文化园看通史与古籍，下午跨江漫游后湖艺术园与洋湖双美术馆。",
+        theme_tags=["建筑", "教育", "自然"],
+        duration_minutes=330,
+        state="APPROVED_LOCKED",
+        channel="official",
+        nodes=(
+            DemoNode("changsha-museum", 75, None, "由地铁北辰三角洲站步入滨江文化园长沙博物馆。"),
+            DemoNode("changsha-library", 45, "walk", "同广场步行至顽石造型的长沙图书馆人文馆。"),
+            DemoNode("houhu-art-park", 50, "metro", "乘地铁换乘至阜埠河站后步入后湖环湖艺术区。"),
+            DemoNode(
+                "lizijian-art-museum", 60, "metro", "乘地铁 3 号线至洋湖湿地站赴李自健美术馆。"
+            ),
+            DemoNode(
+                "xiezilong-photo-museum",
+                55,
+                "walk",
+                "沿洋湖湿地水岸向南步行约 200 米入谢子龙影像艺术馆。",
+            ),
+        ),
+    ),
+    DemoRoute(
+        key="demo-seed-route-p-v1",
+        audience=["family", "group"],
+        title="铜官窑—靖港湘江古镇溯源线",
+        summary="北出城区探访唐代外销瓷窑址与黑石号文物，再渡湘江寻访靖港商埠会馆与红色旧居。",
+        theme_tags=["非遗", "工业", "民俗"],
+        duration_minutes=360,
+        state="APPROVED_LOCKED",
+        channel="user",
+        nodes=(
+            DemoNode(
+                "tongguanyao-museum", 75, None, "从望城铜官窑考古遗址公园西北角进博物馆看黑石号。"
+            ),
+            DemoNode(
+                "tanjiapo-dragon-kiln", 45, "walk", "沿遗址公园内步道前往谭家坡龙窑遗迹展示区。"
+            ),
+            DemoNode(
+                "tongguan-old-street", 60, "taxi", "向北约 6 公里至铜官老街体验陶瓷非遗工坊。"
+            ),
+            DemoNode(
+                "jinggang-bayuantang",
+                45,
+                "taxi",
+                "过湘江赴靖港古镇八元堂会馆看清末戏台与商埠格局。",
+            ),
+            DemoNode("jinggang-cpc-site", 40, "walk", "沿靖港古镇保健街步行参观陶承事迹陈列室。"),
         ),
     ),
 )
@@ -591,7 +742,19 @@ def _ensure_demo_fact(session, slug: str) -> tuple[bool, bool]:
     return source_created, fact_created
 
 
-def _route_input_nodes(spec: DemoRoute) -> RouteNodesReplace:
+def _place_source_ids(place) -> list[uuid.UUID]:
+    """从 SeedPlace 的已核验 facts 中解析出真实且去重的 PlaceSource UUID。"""
+    seen: list[uuid.UUID] = []
+    for fact in place.facts:
+        if fact.source is None:
+            continue
+        sid = source_id(fact.source.title, fact.source.url)
+        if sid not in seen:
+            seen.append(sid)
+    return seen
+
+
+def _route_input_nodes(spec: DemoRoute, by_slug: dict[str, object]) -> RouteNodesReplace:
     return RouteNodesReplace(
         nodes=[
             RouteNodeInput(
@@ -599,13 +762,16 @@ def _route_input_nodes(spec: DemoRoute) -> RouteNodesReplace:
                 stay_minutes=node.stay_minutes,
                 transport=node.transport,
                 note=node.note,
+                source_ids=_place_source_ids(by_slug[node.slug]),
             )
             for node in spec.nodes
         ]
     )
 
 
-def _ensure_route(session, editor: User, spec: DemoRoute) -> dict[str, object]:
+def _ensure_route(
+    session, editor: User, spec: DemoRoute, by_slug: dict[str, object]
+) -> dict[str, object]:
     """用 RoutesService 建草稿、写节点、冻结版本，最后落到演示状态。"""
     service = RoutesService(session)
     existing = session.scalar(
@@ -640,7 +806,7 @@ def _ensure_route(session, editor: User, spec: DemoRoute) -> dict[str, object]:
         service.replace_nodes(
             draft_id=draft.id,
             owner_id=editor.id,
-            payload=_route_input_nodes(spec),
+            payload=_route_input_nodes(spec, by_slug),
             if_match=draft.lock_version,
             idempotency_key=f"{spec.key}:nodes",
         )
@@ -954,17 +1120,30 @@ def _print_plans(session, plan_stats: list[tuple[DemoPlan, dict[str, object]]]) 
         )
 
 
-def _print_counts(session, place_ids: list[uuid.UUID]) -> None:
+def _print_counts(session, demo_place_ids: list[uuid.UUID], all_place_ids: list[uuid.UUID]) -> None:
     fact_count = session.scalar(
-        select(func.count()).select_from(PlaceFact).where(PlaceFact.place_id.in_(place_ids))
+        select(func.count()).select_from(PlaceFact).where(PlaceFact.place_id.in_(demo_place_ids))
     )
     sourced = session.scalar(
         select(func.count())
         .select_from(PlaceFact)
         .join(PlaceSource, PlaceFact.source_id == PlaceSource.id)
-        .where(PlaceFact.place_id.in_(place_ids), PlaceSource.url.is_not(None))
+        .where(PlaceFact.place_id.in_(demo_place_ids), PlaceSource.url.is_not(None))
     )
-    print(f"[校验] 6 个点位共 {fact_count} 条说法，其中 {sourced} 条带可点击来源 URL")
+    all_fact_count = session.scalar(
+        select(func.count()).select_from(PlaceFact).where(PlaceFact.place_id.in_(all_place_ids))
+    )
+    all_sourced = session.scalar(
+        select(func.count())
+        .select_from(PlaceFact)
+        .join(PlaceSource, PlaceFact.source_id == PlaceSource.id)
+        .where(PlaceFact.place_id.in_(all_place_ids), PlaceSource.url.is_not(None))
+    )
+    print(f"[校验] 核心 6 个演示点位共 {fact_count} 条说法，其中 {sourced} 条带可点击来源 URL")
+    print(
+        f"[校验] 全量 {len(all_place_ids)} 个长沙点位共 {all_fact_count} 条说法，"
+        f"其中 {all_sourced} 条带可点击来源 URL"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -989,8 +1168,15 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         print(f"[失败] catalog 种子数据缺少演示点位：{missing}", file=sys.stderr)
         return 1
-    selected = [by_slug[slug] for slug in DEMO_SLUGS]
+    route_missing = sorted(
+        {node.slug for spec in DEMO_ROUTES for node in spec.nodes if node.slug not in by_slug}
+    )
+    if route_missing:
+        print(f"[失败] catalog 种子数据缺少路线节点：{route_missing}", file=sys.stderr)
+        return 1
+    selected = seed_places
     place_ids = [place_id(slug) for slug in DEMO_SLUGS]
+    all_place_ids = [place_id(place.slug) for place in selected]
 
     session = SessionLocal()
     try:
@@ -1015,7 +1201,7 @@ def main(argv: list[str] | None = None) -> int:
         published_new = 0
         pending_new = 0
         for spec in DEMO_ROUTES:
-            stats = _ensure_route(session, editor, spec)
+            stats = _ensure_route(session, editor, spec, by_slug)
             published_new += int(_ensure_published(session, spec, stats["draft"], editor))
             pending_new += int(_ensure_for_review(session, spec, stats["draft"], editor))
             route_stats.append((spec, stats))
@@ -1038,7 +1224,7 @@ def main(argv: list[str] | None = None) -> int:
             f"来源新增 {report.inserted.get('sources', 0) + sources_created}；"
             f"说法新增 {report.inserted.get('facts', 0) + facts_created}"
         )
-        _print_counts(session, place_ids)
+        _print_counts(session, place_ids, all_place_ids)
         node_total = sum(len(spec.nodes) for spec in DEMO_ROUTES)
         official_total = sum(1 for spec in DEMO_ROUTES if spec.channel == "official")
         user_total = sum(1 for spec in DEMO_ROUTES if spec.channel == "user")
