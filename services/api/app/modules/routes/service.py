@@ -21,10 +21,12 @@ from sqlalchemy.orm import Session
 from app.core.costing import summarize_cost
 from app.core.errors import Conflict, Forbidden, NotFound, PreconditionFailed, ValidationFailed
 from app.core.pagination import decode_cursor, encode_cursor
+from app.modules.audit.service import AuditService
 from app.modules.catalog.schemas import PlaceOut
 from app.modules.catalog.service import CatalogService
 from app.modules.media.service import MediaService
 from app.modules.routes.models import (
+    Audience,
     DraftState,
     Route,
     RouteDraft,
@@ -32,6 +34,7 @@ from app.modules.routes.models import (
     RouteNode,
     RouteStatus,
     RouteVersion,
+    TransportMode,
 )
 from app.modules.routes.repository import RoutesRepository
 from app.modules.routes.schemas import (
@@ -77,6 +80,12 @@ def _input_hash(payload: BaseModel, *, exclude_unset: bool = False) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _fork_hash(route_id: uuid.UUID) -> str:
+    """Fork 请求的指纹：同一个 key 拿去 fork 另一条路线必须判成复用冲突。"""
+    raw = json.dumps({"route_id": str(route_id)}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _clean_tags(tags: list[str]) -> list[str]:
@@ -201,6 +210,90 @@ class RoutesService:
                     }
                 ],
             )
+        return draft
+
+    # ===== Fork 已发布路线 =====
+    def fork(
+        self,
+        *,
+        route_id: uuid.UUID,
+        owner_id: uuid.UUID,
+        idempotency_key: str,
+        actor_username: str | None = None,
+        request_id: str | None = None,
+    ) -> RouteDraft:
+        """以一条已发布路线的线上版本为蓝本，复制出一份属于操作者的新草稿。
+
+        作者 fork 自己的路线：新草稿挂同一个 route_id，发布后是这条路线的新版本；
+        非作者 fork 公开路线：复制成自己的新路线（route_id 留空，发布时再生成），
+        原路线与原版本完全不受影响。草稿内容只从不可变快照复制，不接受客户端传
+        内文，避免「fork 时顺手改内容」绕过版本审计。
+        """
+        request_hash = _fork_hash(route_id)
+        existing = self.repo.get_by_owner_and_key(
+            owner_id=owner_id, idempotency_key=idempotency_key
+        )
+        if existing is not None:
+            return self._replay_create(existing, request_hash)
+
+        route = self.get_public_route(route_id=route_id)
+        version_id = route.current_version_id
+        version = self.repo.get_version(version_id) if version_id is not None else None
+        if version is None:
+            # 主表指针指向不存在的版本属于数据损坏；对外仍按路线不可读处理。
+            raise NotFound("路线不存在或尚未发布", code="ROUTE_NOT_FOUND")
+
+        snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+        is_author = route.author_id is not None and route.author_id == owner_id
+        if is_author:
+            channel = (
+                route.channel
+                if route.channel in {"official", "user"}
+                else _route_channel(snapshot.get("channel"), None)
+            )
+        else:
+            # 别人 fork 公开路线得到的是自己的路线，不能继承官方频道身份。
+            channel = "user"
+
+        draft = RouteDraft(
+            owner_id=owner_id,
+            route_id=route.id if is_author else None,
+            title=_route_title(snapshot.get("title"), None),
+            summary=_route_summary(snapshot.get("summary"), None),
+            theme_tags=_route_tags(snapshot.get("theme_tags"), None),
+            duration_minutes=_snapshot_duration(snapshot.get("duration_minutes")),
+            audience=_snapshot_audience(snapshot.get("audience")),
+            channel=channel,
+            state=DraftState.EDITING,
+            lock_version=1,
+            base_version_id=version.id,
+            idempotency_key=idempotency_key,
+            input_hash=request_hash,
+        )
+        try:
+            with self.db.begin_nested():
+                self.db.add(draft)
+                self.db.flush()
+                self.repo.replace_nodes(draft.id, _nodes_from_snapshot(snapshot, draft.id))
+        except IntegrityError:
+            # 并发下两个同 key 请求都通过了「先查」：回滚保存点后取先落库的那份。
+            winner = self.repo.get_by_owner_and_key(
+                owner_id=owner_id, idempotency_key=idempotency_key
+            )
+            if winner is None:
+                raise
+            return self._replay_create(winner, request_hash)
+
+        self.db.refresh(draft)
+        AuditService(self.db).write(
+            action="route.fork",
+            object_type="route_draft",
+            object_id=str(draft.id),
+            actor_id=str(owner_id),
+            actor_username=actor_username,
+            after_hash=version.content_hash,
+            request_id=request_id,
+        )
         return draft
 
     # ===== PATCH / PUT 幂等（docs/03 §1.2） =====
@@ -738,6 +831,98 @@ class RoutesService:
             # 不是 404：草稿 ID 可能是别人分享出来的，明确告诉他无权访问更安全。
             raise Forbidden("只能操作自己的草稿", code="DRAFT_FORBIDDEN")
         return draft
+
+
+def _snapshot_int(raw: Any) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return None
+
+
+def _snapshot_duration(raw: Any) -> int | None:
+    value = _snapshot_int(raw)
+    if value is None or value < 0 or value > 1440:
+        return None
+    return value
+
+
+def _snapshot_audience(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    allowed = {member.value for member in Audience}
+    seen: dict[str, None] = {}
+    for item in raw:
+        if isinstance(item, str):
+            cleaned = item.strip()
+            if cleaned in allowed:
+                seen.setdefault(cleaned, None)
+    return list(seen)
+
+
+def _snapshot_id_list(raw: Any) -> list[str]:
+    """快照里的 id 数组转成去重、规范化的字符串数组；坏数据跳过而不是 500。"""
+    if not isinstance(raw, list):
+        return []
+    seen: dict[str, None] = {}
+    for value in raw:
+        if not isinstance(value, str | uuid.UUID):
+            continue
+        try:
+            parsed = uuid.UUID(str(value))
+        except ValueError:
+            continue
+        seen.setdefault(str(parsed), None)
+    return list(seen)
+
+
+def _nodes_from_snapshot(snapshot: dict[str, Any], draft_id: uuid.UUID) -> list[RouteNode]:
+    """从版本快照还原节点行；顺序以快照数组顺序为准，重排 1..N。"""
+    raw_nodes = snapshot.get("nodes")
+    if not isinstance(raw_nodes, list):
+        return []
+    nodes: list[RouteNode] = []
+    for raw in raw_nodes:
+        if not isinstance(raw, dict):
+            continue
+        place_raw = raw.get("place_id")
+        if not isinstance(place_raw, str | uuid.UUID):
+            continue
+        try:
+            place_id = uuid.UUID(str(place_raw))
+        except ValueError:
+            continue
+        stay_raw = _snapshot_int(raw.get("stay_minutes"))
+        stay_minutes = min(480, max(10, stay_raw if stay_raw is not None else 60))
+        transport_raw = raw.get("transport")
+        transport: TransportMode | None = None
+        if isinstance(transport_raw, str):
+            try:
+                transport = TransportMode(transport_raw)
+            except ValueError:
+                transport = None
+        note_raw = raw.get("note")
+        note = note_raw if isinstance(note_raw, str) else None
+        price_min = _snapshot_int(raw.get("price_min"))
+        price_max = _snapshot_int(raw.get("price_max"))
+        price_min = price_min if price_min is not None and price_min >= 0 else None
+        price_max = price_max if price_max is not None and price_max >= 0 else None
+        if price_min is not None and price_max is not None and price_max < price_min:
+            price_max = price_min
+        nodes.append(
+            RouteNode(
+                draft_id=draft_id,
+                place_id=place_id,
+                position=len(nodes) + 1,
+                stay_minutes=stay_minutes,
+                transport=transport,
+                note=note,
+                price_min=price_min,
+                price_max=price_max,
+                media_asset_ids=_snapshot_id_list(raw.get("media_asset_ids")),
+                source_ids=_snapshot_id_list(raw.get("source_ids")),
+            )
+        )
+    return nodes
 
 
 def _route_channel(raw: Any, draft: RouteDraft | None) -> str:

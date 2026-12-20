@@ -35,12 +35,14 @@ from app.modules.media.router import router as media_router
 from app.modules.moderation.router import router as moderation_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.planner.router import router as planner_router
+from app.modules.routes.router import public_router as routes_public_router
 from app.modules.routes.router import router as routes_router
 
 MODULE_ROUTERS = [
     identity_router,
     catalog_router,
     routes_router,
+    routes_public_router,
     discovery_router,
     moderation_router,
     community_router,

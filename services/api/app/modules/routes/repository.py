@@ -173,6 +173,10 @@ class RoutesRepository:
         self.db.flush()
         return version
 
+    def get_version(self, version_id: uuid.UUID) -> RouteVersion | None:
+        """按 id 取版本行；Fork 需要从当前线上版本读快照。"""
+        return self.db.get(RouteVersion, version_id)
+
     # ===== 稳定路线 =====
     def get_route(self, route_id: uuid.UUID) -> Route | None:
         return self.db.get(Route, route_id)
