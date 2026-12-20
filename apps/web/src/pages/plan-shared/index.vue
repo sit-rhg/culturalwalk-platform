@@ -33,7 +33,19 @@ const plan = ref<SharedPlanDetail | null>(null)
 const loading = ref(true)
 const errorText = ref('')
 const notFound = ref(false)
+const brokenPhotos = ref<Record<string, boolean>>({})
 let loadSeq = 0
+
+function placePhoto(name?: string | null): string | null {
+  const url = resolvePlacePrimaryPhoto(name)
+  if (!url || brokenPhotos.value[url]) return null
+  return url
+}
+
+function markPhotoBroken(url: string | null): void {
+  if (!url || brokenPhotos.value[url]) return
+  brokenPhotos.value = { ...brokenPhotos.value, [url]: true }
+}
 
 const cityText = computed(
   () => CITY_OPTIONS.find((city) => city.value === plan.value?.city)?.label ?? plan.value?.city ?? '',
@@ -150,11 +162,12 @@ watch(token, load)
               <p v-if="item.reason" class="reason">{{ item.reason }}</p>
             </div>
             <img
-              v-if="resolvePlacePrimaryPhoto(item.place?.name)"
-              :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+              v-if="placePhoto(item.place?.name)"
+              :src="placePhoto(item.place?.name)!"
               alt=""
               class="shared-stop-shot"
               loading="lazy"
+              @error="markPhotoBroken(placePhoto(item.place?.name))"
             />
           </li>
         </ol>

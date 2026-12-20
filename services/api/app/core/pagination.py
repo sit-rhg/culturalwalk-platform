@@ -12,13 +12,33 @@ import base64
 import json
 import uuid
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+
+from sqlalchemy import case, func, literal
+from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
+
+
+def cursor_timestamp_expr(db: Session, column: Any) -> Any:
+    """跨方言游标时间表达式：SQLite 补齐 26 字符微秒，避开整秒字典序错乱。"""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        return case((func.length(column) == 19, column.op("||")(".000000")), else_=column)
+    return column
+
+
+def cursor_timestamp_value(db: Session, value: datetime) -> Any:
+    """跨方言游标时间绑定值：SQLite 下格式化为标准 UTC 26 字符文本，PostgreSQL 原样传 datetime。"""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        utc_dt = value.astimezone(UTC) if value.tzinfo else value
+        return literal(utc_dt.strftime("%Y-%m-%d %H:%M:%S.%f"))
+    return value
 
 
 def encode_payload(payload: Mapping[str, Any]) -> str:

@@ -115,21 +115,21 @@ class _HTMLTextExtractor(HTMLParser):
         lower = tag.lower()
         if lower in _SKIP_TAGS:
             self._skip_depth += 1
-        elif lower == "title":
+        elif lower == "title" and self._skip_depth == 0:
             self._in_title = True
 
     def handle_endtag(self, tag: str) -> None:
         lower = tag.lower()
         if lower in _SKIP_TAGS and self._skip_depth > 0:
             self._skip_depth -= 1
-        elif lower == "title":
+        elif lower == "title" and self._skip_depth == 0:
             self._in_title = False
 
     def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
         if self._in_title:
             self._title_parts.append(data)
-            return
-        if self._skip_depth > 0:
             return
         cleaned = data.strip()
         if cleaned:
@@ -432,7 +432,7 @@ def run_etl(
     for row in rows:
         if limit is not None and processed_new >= limit:
             break
-        if resume and row.slug in done_slugs:
+        if row.slug in done_slugs:
             summary.skipped_resumed += 1
             continue
         if not row.source_url:

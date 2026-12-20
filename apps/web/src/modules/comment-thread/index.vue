@@ -16,12 +16,14 @@ type Comment = Schemas['Comment']
 
 // 置顶权限由路线详情判断（后端只认路线作者，管理员也不行）
 const props = defineProps<{ routeId: string; canPin?: boolean }>()
+const emit = defineEmits<{ created: [] }>()
 
 const items = ref<Comment[]>([])
 const loading = ref(true)
 const loadingMore = ref(false)
 const nextCursor = ref<string | null>(null)
 const loadError = ref('')
+const loadMoreError = ref('')
 const body = ref('')
 const posting = ref(false)
 const formError = ref('')
@@ -63,20 +65,23 @@ async function load(): Promise<void> {
 async function loadMore(): Promise<void> {
   const cursor = nextCursor.value
   const targetRouteId = props.routeId
-  if (!cursor || loadingMore.value) return
+  const seq = loadSeq
+  if (!cursor || loadingMore.value || loading.value) return
   loadingMore.value = true
-  formError.value = ''
+  loadMoreError.value = ''
   try {
     const page = await fetchRouteCommentPage(targetRouteId, { cursor })
-    if (props.routeId !== targetRouteId) return
+    if (seq !== loadSeq || props.routeId !== targetRouteId) return
     items.value = mergeComments(items.value, page.items)
     nextCursor.value = page.nextCursor
   } catch (error) {
-    if (props.routeId === targetRouteId) {
-      formError.value = readError(error, '更多评论加载失败')
+    if (seq === loadSeq && props.routeId === targetRouteId) {
+      loadMoreError.value = readError(error, '更多评论加载失败')
     }
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq && props.routeId === targetRouteId) {
+      loadingMore.value = false
+    }
   }
 }
 
@@ -86,7 +91,9 @@ watch(
   () => {
     body.value = ''
     formError.value = ''
+    loadMoreError.value = ''
     successHint.value = ''
+    loadingMore.value = false
     void load()
   },
 )
@@ -108,6 +115,7 @@ async function submit(): Promise<void> {
     await createRouteComment(props.routeId, text)
     body.value = ''
     successHint.value = '评论已发表'
+    emit('created')
     await load()
   } catch (error) {
     formError.value = readError(error, '发表失败，稍后再试')
@@ -163,6 +171,7 @@ async function pin(id: string): Promise<void> {
           </button>
         </li>
       </ul>
+      <p v-if="loadMoreError" class="error-text">{{ loadMoreError }}</p>
       <button
         v-if="nextCursor"
         class="btn ghost small load-more"

@@ -73,11 +73,17 @@ export function amapMarkerUrl(
   )
 }
 
-/** 时间线序号 + 坐标；没有 place 的节点跳过，但序号仍按原位置算。 */
+/** 时间线序号 + 坐标；没有 place 或坐标非有限数字的节点跳过，防止 NaN 导致整图塌缩。 */
 export function buildMapPins(items: RouteItem[]): MapPin[] {
   const usable: { index: number; place: Schemas['PlaceDetail'] }[] = []
   items.forEach((item, offset) => {
-    if (item.place) usable.push({ index: item.position ?? offset + 1, place: item.place })
+    if (
+      item.place &&
+      Number.isFinite(item.place.lat) &&
+      Number.isFinite(item.place.lon)
+    ) {
+      usable.push({ index: item.position ?? offset + 1, place: item.place })
+    }
   })
   const coords = projectPoints(usable.map((entry) => ({ lat: entry.place.lat, lon: entry.place.lon })))
   return usable.map((entry, i) => ({

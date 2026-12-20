@@ -28,9 +28,7 @@ import {
   type UserProfile,
   applyNotificationRead,
   decisionPayload,
-  toDrafts,
   toPage,
-  toReviewTasks,
 } from './adapters'
 
 type RawPage<T> = { items?: T[]; next_cursor?: string | null }
@@ -80,8 +78,28 @@ export async function pinRouteComment(commentId: string): Promise<Comment> {
   return api.post<Comment>(`/comments/${seg(commentId)}/pin`)
 }
 
+const MAX_AUTO_PAGES = 10
+
+function appendUniqueById<T extends { id?: string }>(acc: T[], incoming: readonly T[]): void {
+  const seen = new Set(acc.map((item) => item.id).filter(Boolean))
+  for (const item of incoming) {
+    if (item.id && seen.has(item.id)) continue
+    if (item.id) seen.add(item.id)
+    acc.push(item)
+  }
+}
+
 export async function fetchReviewTasks(): Promise<ReviewTask[]> {
-  return toReviewTasks(await api.get<RawPage<ReviewTask>>('/review/tasks'))
+  const all: ReviewTask[] = []
+  let cursor: string | null = null
+  for (let pageIndex = 0; pageIndex < MAX_AUTO_PAGES; pageIndex += 1) {
+    const path: string = cursor ? `/review/tasks?cursor=${seg(cursor)}` : '/review/tasks'
+    const page: Page<ReviewTask> = toPage(await api.get<RawPage<ReviewTask>>(path))
+    appendUniqueById(all, page.items)
+    if (!page.nextCursor || page.nextCursor === cursor) break
+    cursor = page.nextCursor
+  }
+  return all
 }
 
 export async function claimReviewTask(taskId: string): Promise<ReviewTask> {
@@ -153,7 +171,30 @@ export async function fetchAuditLogs(
 }
 
 export async function fetchMyDrafts(): Promise<RouteDraft[]> {
-  return toDrafts(await api.get<RawPage<RouteDraft>>('/route-drafts'))
+  const all: RouteDraft[] = []
+  let cursor: string | null = null
+  for (let pageIndex = 0; pageIndex < MAX_AUTO_PAGES; pageIndex += 1) {
+    const path: string = cursor ? `/route-drafts?cursor=${seg(cursor)}` : '/route-drafts'
+    const page: Page<RouteDraft> = toPage(await api.get<RawPage<RouteDraft>>(path))
+    appendUniqueById(all, page.items)
+    if (!page.nextCursor || page.nextCursor === cursor) break
+    cursor = page.nextCursor
+  }
+  return all
+}
+
+/** 创作页选点：自动循游标拉齐全部已核验点位（兼容 >50 点的长沙全量点位库）。 */
+export async function fetchAllPlaces(): Promise<Schemas['Place'][]> {
+  const all: Schemas['Place'][] = []
+  let cursor: string | null = null
+  for (let pageIndex = 0; pageIndex < MAX_AUTO_PAGES; pageIndex += 1) {
+    const path: string = cursor ? `/places?limit=50&cursor=${seg(cursor)}` : '/places?limit=50'
+    const page: Page<Schemas['Place']> = toPage(await api.get<RawPage<Schemas['Place']>>(path))
+    appendUniqueById(all, page.items)
+    if (!page.nextCursor || page.nextCursor === cursor) break
+    cursor = page.nextCursor
+  }
+  return all
 }
 
 export async function createDraft(input: Schemas['RouteDraftCreate']): Promise<RouteDraft> {

@@ -743,12 +743,17 @@ def _ensure_demo_fact(session, slug: str) -> tuple[bool, bool]:
 
 
 def _place_source_ids(place) -> list[uuid.UUID]:
-    """从 SeedPlace 的已核验 facts 中解析出真实且去重的 PlaceSource UUID。"""
+    """从 SeedPlace 的已核验 facts 与 DEMO_FACT_SOURCES 中解析出真实且去重的 PlaceSource UUID。"""
     seen: list[uuid.UUID] = []
     for fact in place.facts:
         if fact.source is None:
             continue
         sid = source_id(fact.source.title, fact.source.url)
+        if sid not in seen:
+            seen.append(sid)
+    demo_spec = DEMO_FACT_SOURCES.get(place.slug)
+    if demo_spec is not None:
+        sid = source_id(demo_spec["title"], demo_spec["url"])
         if sid not in seen:
             seen.append(sid)
     return seen

@@ -150,16 +150,13 @@ export const LANDMARK_FILMSTRIP: readonly { name: string; tag: string; photo: st
   { name: '潮宗街', tag: '麻石近代史', photo: '/demo-photos/places/chaozong-street.webp' },
 ]
 
-/** 根据地点名称解析 1..3 张高德实景照片（支持精确匹配与包含匹配） */
+/** 根据地点名称解析 1..3 张高德实景照片（仅精确/白名单别名命中，未收录点位返回空避免张冠李戴） */
 export function resolvePlacePhotos(placeName?: string | null): readonly string[] {
   const name = placeName?.trim()
   if (!name) return []
   const exact = PLACE_GALLERIES[name]
   if (exact?.length) return exact
-  for (const [key, list] of Object.entries(PLACE_GALLERIES)) {
-    if (name.includes(key) || key.includes(name)) return list
-  }
-  return [ALL_FALLBACK_PHOTOS[hashString(name) % ALL_FALLBACK_PHOTOS.length]]
+  return []
 }
 
 export function resolvePlacePrimaryPhoto(placeName?: string | null): string | null {

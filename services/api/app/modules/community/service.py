@@ -255,7 +255,10 @@ class _RouteFilter:
 
     def matches(self, snapshot: dict[str, Any]) -> bool:
         if self.q:
-            haystack = f"{snapshot.get('title') or ''}\n{snapshot.get('summary') or ''}"
+            tags_text = " ".join(str(tag) for tag in snapshot.get("theme_tags") or [] if tag)
+            title = snapshot.get("title") or ""
+            summary = snapshot.get("summary") or ""
+            haystack = f"{title}\n{summary}\n{tags_text}"
             if self.q.casefold() not in haystack.casefold():
                 return False
         if self.theme:
@@ -379,7 +382,7 @@ class CommunityService:
             **summary.model_dump(),
             version_id=version.id,
             content_hash=version.content_hash,
-            published_at=self.repo.published_at_of(route_id) or _as_utc(version.created_at),
+            published_at=_as_utc(self.repo.published_at_of(route_id) or version.created_at),
             days=self._days(self.repo.snapshot_of(version)),
             is_favorited=is_favorited,
         )

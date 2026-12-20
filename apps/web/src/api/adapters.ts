@@ -98,9 +98,16 @@ export function decisionPayload(
   return { action, reason }
 }
 
-/** 收藏接口是 204 无 body，状态只能在本地翻转。 */
+/** 收藏接口是 204 无 body，状态与收藏计数只能在本地同步翻转。 */
 export function favoriteState(detail: RouteDetail, next: boolean): RouteDetail {
-  return { ...detail, is_favorited: next }
+  const prev = Boolean(detail.is_favorited)
+  const updated: RouteDetail = { ...detail, is_favorited: next }
+  if (typeof detail.favorite_count === 'number' && prev !== next) {
+    updated.favorite_count = next
+      ? detail.favorite_count + 1
+      : Math.max(0, detail.favorite_count - 1)
+  }
+  return updated
 }
 
 /** 通知已读接口同样无 body，补一个本地 read_at 让「未读」样式立刻消失。 */

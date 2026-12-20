@@ -176,7 +176,7 @@ async function loadTasks(): Promise<void> {
   listError.value = ''
   try {
     tasks.value = await fetchReviewTasks()
-    void loadTaskLabels()
+    await loadTaskLabels()
   } catch (error) {
     listError.value = errorMessage(error)
   } finally {
@@ -185,7 +185,7 @@ async function loadTasks(): Promise<void> {
 }
 
 async function loadTaskLabels(): Promise<void> {
-  const pending = tasks.value.filter((task) => task.submission_id).slice(0, 20)
+  const pending = tasks.value.filter((task) => task.submission_id)
   const entries = await Promise.all(
     pending.map(async (task) => {
       try {
@@ -229,13 +229,14 @@ async function loadNotices(): Promise<void> {
 
 async function loadPublications(reset = true): Promise<void> {
   if (!canModerate.value) return
+  if (!reset && (!pubCursor.value || pubLoadingMore.value || pubLoading.value)) return
   const seq = ++pubSeq
   if (reset) {
+    pubCursor.value = null
     pubLoading.value = true
     pubError.value = ''
     pubMoreError.value = ''
   } else {
-    if (!pubCursor.value || pubLoadingMore.value) return
     pubLoadingMore.value = true
     pubMoreError.value = ''
   }
@@ -308,15 +309,16 @@ async function confirmUnpublish(): Promise<void> {
 
 async function loadAuditLogs(reset = true): Promise<void> {
   if (!isAdmin.value) return
+  if (!reset && (!auditCursor.value || auditLoadingMore.value || auditLoading.value)) return
   const seq = ++auditSeq
   if (reset) {
+    auditCursor.value = null
     appliedAuditFilter.object_type = auditFilter.object_type
     appliedAuditFilter.object_id = auditFilter.object_id.trim()
     auditLoading.value = true
     auditError.value = ''
     auditMoreError.value = ''
   } else {
-    if (!auditCursor.value || auditLoadingMore.value) return
     auditLoadingMore.value = true
     auditMoreError.value = ''
   }
@@ -683,7 +685,7 @@ onMounted(async () => {
         </ul>
 
         <p v-if="pubMoreError" class="error-text">{{ pubMoreError }}</p>
-        <div v-if="pubCursor" class="more-row">
+        <div v-if="!pubLoading && pubCursor" class="more-row">
           <button
             type="button"
             class="btn ghost small"
@@ -751,7 +753,7 @@ onMounted(async () => {
         </ul>
 
         <p v-if="auditMoreError" class="error-text">{{ auditMoreError }}</p>
-        <div v-if="auditCursor" class="more-row">
+        <div v-if="!auditLoading && auditCursor" class="more-row">
           <button
             type="button"
             class="btn ghost small"

@@ -287,7 +287,10 @@ class RoutesService:
             with self.db.begin_nested():
                 self.db.add(draft)
                 self.db.flush()
-                self.repo.replace_nodes(draft.id, _nodes_from_snapshot(snapshot, draft.id))
+                self.repo.replace_nodes(
+                    draft.id,
+                    _nodes_from_snapshot(snapshot, draft.id, copy_media=is_author),
+                )
         except IntegrityError:
             # 并发下两个同 key 请求都通过了「先查」：回滚保存点后取先落库的那份。
             winner = self.repo.get_by_owner_and_key(
@@ -683,13 +686,17 @@ class RoutesService:
         }
 
     # ===== 媒体引用（给 media 删除做 409 检查） =====
-    def drafts_referencing_media(self, asset_id: uuid.UUID) -> list[tuple[uuid.UUID, str]]:
+    def drafts_referencing_media(
+        self, asset_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
+    ) -> list[tuple[uuid.UUID, str]]:
         """返回引用该媒体资产的草稿 (draft_id, title)。
 
-        只读查询，不做权限判断：媒体删除时由调用方按"本人资产"校验归属。
+        传入 owner_id 时仅检查该用户本人名下草稿，既防止他人异常引用阻断作者删图，
+        又杜绝 409 错误详情泄露陌生用户的私有草稿 ID 与标题。
         """
         return [
-            (draft.id, draft.title) for draft in self.repo.list_drafts_referencing_media(asset_id)
+            (draft.id, draft.title)
+            for draft in self.repo.list_drafts_referencing_media(asset_id, owner_id=owner_id)
         ]
 
     # ===== 稳定路线（发布主表） =====
@@ -825,7 +832,9 @@ class RoutesService:
     # ===== 删除草稿 =====
     def delete(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> None:
         draft = self._load_owned(draft_id=draft_id, owner_id=owner_id)
-        if draft.state is not DraftState.EDITING or draft.route_id is not None:
+        if draft.state is not DraftState.EDITING or (
+            draft.route_id is not None and draft.base_version_id is None
+        ):
             raise Conflict(
                 "只有还在编辑中、且从未发布的草稿可以删除",
                 code="DRAFT_NOT_DELETABLE",
@@ -932,7 +941,9 @@ def _snapshot_id_list(raw: Any) -> list[str]:
     return list(seen)
 
 
-def _nodes_from_snapshot(snapshot: dict[str, Any], draft_id: uuid.UUID) -> list[RouteNode]:
+def _nodes_from_snapshot(
+    snapshot: dict[str, Any], draft_id: uuid.UUID, *, copy_media: bool = True
+) -> list[RouteNode]:
     """从版本快照还原节点行；顺序以快照数组顺序为准，重排 1..N。"""
     raw_nodes = snapshot.get("nodes")
     if not isinstance(raw_nodes, list):
@@ -975,7 +986,9 @@ def _nodes_from_snapshot(snapshot: dict[str, Any], draft_id: uuid.UUID) -> list[
                 note=note,
                 price_min=price_min,
                 price_max=price_max,
-                media_asset_ids=_snapshot_id_list(raw.get("media_asset_ids")),
+                media_asset_ids=(
+                    _snapshot_id_list(raw.get("media_asset_ids")) if copy_media else []
+                ),
                 source_ids=_snapshot_id_list(raw.get("source_ids")),
             )
         )

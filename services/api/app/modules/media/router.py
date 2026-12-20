@@ -84,7 +84,7 @@ def delete_media(
     # 避免两个模块在导入期成环。
     from app.modules.routes.service import RoutesService
 
-    references = RoutesService(db).drafts_referencing_media(media_id)
+    references = RoutesService(db).drafts_referencing_media(media_id, owner_id=uuid.UUID(user.id))
     MediaService(db).delete_asset(
         media_id=media_id,
         actor=user,

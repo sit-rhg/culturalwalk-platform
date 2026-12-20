@@ -821,7 +821,7 @@ class CatalogService:
         if not answer:
             return _fallback_qa_answer(trusted_facts, cleaned_question)
 
-        raw_grounded = bool(parsed.get("grounded", False))
+        raw_grounded = parsed.get("grounded") is True
         raw_ids = parsed.get("cited_fact_ids")
         cited: list[PlaceFactOut] = []
         seen: set[str] = set()

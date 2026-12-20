@@ -588,7 +588,8 @@ def test_route_detail_published_at_comes_from_publication(
     response = client.get(f"{ROUTES_API}/{route_id}")
 
     assert response.status_code == 200, response.text
-    assert datetime.fromisoformat(response.json()["published_at"]) == published_at
+    expected = published_at if published_at.tzinfo else published_at.replace(tzinfo=UTC)
+    assert datetime.fromisoformat(response.json()["published_at"]) == expected
 
 
 def test_list_filters_by_audience(client: TestClient, db_session: Session) -> None:

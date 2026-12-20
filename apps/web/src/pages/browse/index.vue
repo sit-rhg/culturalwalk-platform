@@ -11,6 +11,7 @@ import Skeleton from '@/shared/ui/Skeleton.vue'
 import FeaturedShowcase from './FeaturedShowcase.vue'
 import {
   AUDIENCE_OPTIONS,
+  BASE_BROWSE_THEMES,
   BUDGET_OPTIONS,
   CHANNEL_OPTIONS,
   DURATION_OPTIONS,
@@ -42,7 +43,9 @@ const loadingMore = ref(false)
 const errorMessage = ref('')
 const loadMoreError = ref('')
 
-const themes = computed(() => rankThemes(themePool.value, filters.value.theme))
+const themes = computed(() =>
+  rankThemes(themePool.value, filters.value.theme, undefined, BASE_BROWSE_THEMES),
+)
 const active = computed(() => hasActiveFilter(filters.value))
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -102,7 +105,12 @@ async function load(reset: boolean): Promise<void> {
     const page = await fetchRoutePage(query)
     if (seq !== requestSeq) return
     const fresh = page.items
-    items.value = reset ? fresh : [...items.value, ...fresh]
+    if (reset) {
+      items.value = fresh
+    } else {
+      const seen = new Set(items.value.map((item) => item.id))
+      items.value = [...items.value, ...fresh.filter((item) => !seen.has(item.id))]
+    }
     nextCursor.value = page.nextCursor
     rememberThemes(fresh)
   } catch (error) {
@@ -332,8 +340,7 @@ onBeforeUnmount(stopSearchTimer)
 
 @media (max-width: 899px) {
   .filter-bar {
-    position: sticky;
-    top: 8px;
+    position: static;
     background: var(--surface);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

@@ -48,7 +48,12 @@ const activeLabel = computed(() => {
           v-for="(pin, idx) in pins"
           :key="`${idx}-${pin.index}`"
           class="pin-group"
+          role="button"
+          tabindex="0"
+          :aria-label="`${pin.index}. ${pin.name}`"
           @click="emit('select', idx)"
+          @keydown.enter.prevent="emit('select', idx)"
+          @keydown.space.prevent="emit('select', idx)"
         >
           <title>{{ pin.index }}. {{ pin.name }}</title>
           <circle
