@@ -673,6 +673,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/places/{place_id}/qa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 站点级受控史料 AI 考据问答（允许访客）
+         * @description 仅基于目标已核验地点 `confidence in (verified, likely)` 且具来源的史料作答，
+         *     严禁混入 `unverified` 未核实线索。允许未登录游客与登录用户提问，按用户或 IP 令牌桶限流。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    place_id: components["parameters"]["PlaceId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PlaceQaInput"];
+                };
+            };
+            responses: {
+                /** @description 史料问答结果 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlaceQaOutput"];
+                    };
+                };
+                404: components["responses"]["NotFound"];
+                422: components["responses"]["Validation"];
+                429: components["responses"]["TooManyRequests"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/route-drafts": {
         parameters: {
             query?: never;
@@ -2482,6 +2531,15 @@ export interface components {
             claim: string;
             source: components["schemas"]["ContributionSourceInput"];
         };
+        PlaceQaInput: {
+            question: string;
+        };
+        PlaceQaOutput: {
+            answer: string;
+            citations: components["schemas"]["PlaceFact"][];
+            grounded: boolean;
+            degraded: boolean;
+        };
         Source: {
             /**
              * Format: uuid
@@ -2934,6 +2992,15 @@ export interface components {
         };
         /** @description 校验失败 */
         Validation: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description 请求过于频繁，触发限流 */
+        TooManyRequests: {
             headers: {
                 [name: string]: unknown;
             };

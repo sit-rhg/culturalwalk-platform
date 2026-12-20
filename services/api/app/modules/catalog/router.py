@@ -9,11 +9,12 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUserDep, EditorDep, IdempotencyKey
+from app.core.deps import CurrentUserDep, EditorDep, IdempotencyKey, OptionalUserDep
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
+from app.core.ratelimit import rate_limit_dep
 from app.modules.catalog.schemas import (
     PendingPlaceFactOut,
     PendingPlaceFactPageOut,
@@ -25,6 +26,8 @@ from app.modules.catalog.schemas import (
     PlaceFactOut,
     PlaceListOut,
     PlaceOut,
+    PlaceQaIn,
+    PlaceQaOut,
     PlaceStatusUpdateIn,
 )
 from app.modules.catalog.service import CatalogService
@@ -205,3 +208,23 @@ def contribute_place_fact(
         request_id=_request_id(request),
         idempotency_key=idempotency_key,
     )
+
+
+@router.post(
+    "/{place_id}/qa",
+    response_model=PlaceQaOut,
+    summary="站点级受控史料 AI 考据问答（允许访客）",
+    dependencies=[Depends(rate_limit_dep("ai_ask", "ai_ask_rpm"))],
+    responses={
+        404: {"description": "地点不存在或尚未发布"},
+        429: {"description": "请求过于频繁"},
+    },
+)
+def ask_place_qa(
+    place_id: uuid.UUID,
+    payload: PlaceQaIn,
+    user: OptionalUserDep,
+    db: DbDep,
+) -> PlaceQaOut:
+    del user
+    return CatalogService(db).ask_place(place_id, payload.question)

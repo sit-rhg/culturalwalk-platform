@@ -19,6 +19,7 @@ from typing import Any, Literal
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.adapters.llm import LLMClient, build_llm
 from app.core.deps import CurrentUser
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.core.pagination import (
@@ -46,6 +47,7 @@ from app.modules.catalog.schemas import (
     PlaceFactCreateIn,
     PlaceFactModerationIn,
     PlaceFactOut,
+    PlaceQaOut,
     SourceIn,
     SourceOut,
 )
@@ -752,6 +754,99 @@ class CatalogService:
         )
         return [item for item, _ in page_pairs], next_cursor
 
+    # ---------- 站点级受控史料 AI 问答（CD-07） ----------
+
+    def ask_place(
+        self,
+        place_id: uuid.UUID,
+        question: str,
+        *,
+        llm: LLMClient | None = None,
+    ) -> PlaceQaOut:
+        """严格仅依据目标已核验地点的 verified/likely 带来源史料作答。"""
+        place = self.repo.get_place(place_id)
+        if place is None or place.status != PlaceStatus.VERIFIED:
+            raise NotFound("地点不存在", code="PLACE_NOT_FOUND")
+
+        cleaned_question = question.strip()
+        # 严格排除 unverified 线索与无来源备忘，防止未核实说法污染考据回答。
+        trusted_facts = [
+            fact
+            for fact in place.facts
+            if fact.confidence in {FactConfidence.VERIFIED, FactConfidence.LIKELY}
+            and fact.source is not None
+        ]
+        if not trusted_facts:
+            return PlaceQaOut(
+                answer="现有已核实文献暂未记载该问题相关史实。",
+                citations=[],
+                grounded=False,
+                degraded=False,
+            )
+
+        fact_map = {str(fact.id): fact for fact in trusted_facts}
+        context_lines = [
+            f"地点：{place.name}（{place.district or '长沙市'}）",
+            f"简介：{place.summary or '暂无'}",
+            "已核实史料白名单（仅允许引用下列编号）：",
+        ]
+        for fact in trusted_facts:
+            src_title = fact.source.title if fact.source is not None else "未知来源"
+            publisher = (
+                f"/{fact.source.publisher}"
+                if fact.source is not None and fact.source.publisher
+                else ""
+            )
+            context_lines.append(
+                f"- id={fact.id} [{fact.confidence.value}] "
+                f"{fact.claim}（来源：{src_title}{publisher}）"
+            )
+        system_prompt = (
+            "你是严谨的地方史考据导览助手。只能依据用户提供的「已核实史料白名单」回答问题，"
+            "严禁编造或引入外部未核实信息。若白名单不足以回答，必须将 grounded 设为 false，"
+            "answer 写「现有已核实文献暂未记载该问题相关史实。」且 cited_fact_ids 为 []。"
+            "仅输出裸 JSON 对象（不要使用 Markdown 代码块）："
+            '{"answer":"...","cited_fact_ids":["..."],"grounded":true}'
+        )
+        user_prompt = "\n".join(context_lines) + f"\n\n游客提问：{cleaned_question}"
+
+        client = llm or build_llm()
+        result = client.complete(user_prompt, system=system_prompt)
+        parsed = _parse_qa_json(result.text)
+        if result.degraded or result.provider == "fake" or parsed is None:
+            return _fallback_qa_answer(trusted_facts, cleaned_question)
+
+        raw_answer = parsed.get("answer")
+        answer = raw_answer.strip() if isinstance(raw_answer, str) else ""
+        if not answer:
+            return _fallback_qa_answer(trusted_facts, cleaned_question)
+
+        raw_grounded = bool(parsed.get("grounded", False))
+        raw_ids = parsed.get("cited_fact_ids")
+        cited: list[PlaceFactOut] = []
+        seen: set[str] = set()
+        if isinstance(raw_ids, list):
+            for raw_id in raw_ids:
+                fid = str(raw_id)
+                if fid in fact_map and fid not in seen:
+                    seen.add(fid)
+                    cited.append(_fact_out(fact_map[fid]))
+
+        if not raw_grounded or not cited:
+            return PlaceQaOut(
+                answer=answer if not raw_grounded else "现有已核实文献暂未记载该问题相关史实。",
+                citations=[],
+                grounded=False,
+                degraded=False,
+            )
+
+        return PlaceQaOut(
+            answer=answer,
+            citations=cited,
+            grounded=True,
+            degraded=False,
+        )
+
     def _load_fact_audit_context(
         self, fact_ids: list[str]
     ) -> tuple[dict[str, str], dict[str, tuple[str | None, datetime]]]:
@@ -905,6 +1000,49 @@ def _matches_keyword(item: PendingPlaceFactOut, needle: str) -> bool:
         item.reject_reason or "",
     ]
     return any(needle in text.lower() for text in haystacks)
+
+
+def _parse_qa_json(raw: str | None) -> dict[str, Any] | None:
+    """容错解析 LLM JSON（剥离偶发的 Markdown 代码围栏），校验核心字段存在。"""
+    if not raw:
+        return None
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            text = "\n".join(lines[1:-1]).strip()
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict) or "answer" not in parsed:
+        return None
+    return parsed
+
+
+def _fallback_qa_answer(trusted_facts: list[PlaceFact], question: str) -> PlaceQaOut:
+    """LLM 不可用/降级时基于关键词匹配核实史料生成有据兜底回复，诚实标 degraded=True。"""
+    tokens = {
+        question[i : i + 2]
+        for i in range(max(0, len(question) - 1))
+        if question[i : i + 2].strip() and len(question[i : i + 2].strip()) == 2
+    }
+    scored = sorted(
+        trusted_facts,
+        key=lambda fact: (
+            -sum(1 for tok in tokens if tok in fact.claim),
+            0 if fact.confidence == FactConfidence.VERIFIED else 1,
+        ),
+    )
+    matched = [f for f in scored if sum(1 for tok in tokens if tok in f.claim) > 0]
+    picked = (matched or scored)[:3]
+    summary = "；".join(f.claim for f in picked)
+    return PlaceQaOut(
+        answer=f"（离线史料摘录）根据已核实文献：{summary}",
+        citations=[_fact_out(f) for f in picked],
+        grounded=True,
+        degraded=True,
+    )
 
 
 def _fact_out(fact: PlaceFact) -> PlaceFactOut:

@@ -265,3 +265,28 @@ class PlaceFactModerationIn(BaseModel):
     target_confidence: Literal["verified", "likely"] = "verified"
     verify_note: str | None = Field(default=None, max_length=200)
     reject_reason: str | None = Field(default=None, max_length=200)
+
+
+class PlaceQaIn(BaseModel):
+    """POST /places/{place_id}/qa 请求体。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=2, max_length=120)
+
+    @field_validator("question")
+    @classmethod
+    def _clean_question(cls, value: str) -> str:
+        text = value.strip()
+        if len(text) < 2:
+            raise ValueError("问题至少需要 2 个字符")
+        return text
+
+
+class PlaceQaOut(BaseModel):
+    """POST /places/{place_id}/qa 响应体（契约 PlaceQaOutput）。"""
+
+    answer: str
+    citations: list[PlaceFactOut] = Field(default_factory=list)
+    grounded: bool
+    degraded: bool
