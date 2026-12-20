@@ -17,6 +17,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -68,6 +69,71 @@ def _stored_enum(py_enum: type[StrEnum], *, length: int) -> Enum:
         create_constraint=True,
         validate_strings=True,
         values_callable=_enum_values,
+    )
+
+
+class RouteStatus(StrEnum):
+    """稳定主表 routes 的状态（docs/02 §2.3）。
+
+    它不是独立状态机：由发布记录（publications）派生，只作读取缓存，
+    避免公开列表每次都要 join 发布表才能判断一条路线「现在挂没挂出去」。
+    """
+
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    UNPUBLISHED = "unpublished"
+    ARCHIVED = "archived"
+
+
+class Route(Base):
+    """一条路线的稳定身份：换多少版本、下线重发，route_id 都不变。
+
+    迁 0024_route_stable_table 建表并从历史 publications 回填；后续
+    #211（发布/切版/下线）、#212（Fork）、#214/#215（Discovery）都以这张表
+    为入口。历史数据里若作者无法回溯（孤儿发布记录），author_id 允许为空，
+    新写入路径由 service 保证非空。
+    """
+
+    __tablename__ = "routes"
+    __table_args__ = (
+        UniqueConstraint("slug", name="uq_routes_slug"),
+        # docs/02 §5：公开列表按 (status, channel) 过滤。
+        Index("ix_routes_status_channel", "status", "channel"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # 短链名；历史回填按 route_id 确定性生成 route-<32位hex>，未来编辑可改。
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    # users 属于 identity 模块：跨模块只存裸 ID，不建物理外键。
+    author_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, index=True
+    )
+    channel: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="user", server_default="user"
+    )
+    title: Mapped[str] = mapped_column(String(60), nullable=False)
+    summary: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    cover_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    theme_tags: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    budget_range: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
+    status: Mapped[RouteStatus] = mapped_column(
+        _stored_enum(RouteStatus, length=16), nullable=False, default=RouteStatus.DRAFT
+    )
+    # 当前线上版本指针：只有 status=published 时有值；下线后清空但保留历史版本。
+    current_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
 
 
