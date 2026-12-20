@@ -1,9 +1,9 @@
-"""CD-12 验收测试：三系统（Baseline A / B / Ours）50 例量化对比评测器与 6 维纯函数指标（#248）。
+"""CD-12 验收测试：三系统（Baseline A / B / Ours）50 例量化对比评测器与 8 维纯函数指标（#248）。
 
 全部用例 100% 离线确定性执行，不联网、不依赖外部密钥：
 - 覆盖 `hallucination_rate`、`detour_ratio`（含跨湘江次数）、`budget_compliance_rate`（±10% 边界）、
-  `preference_satisfaction_rate`（避雷零命中 + 主题契合）、`source_grounding_rate`、
-  `p50_latency_ms` / `p95_latency_ms` 全边界计算；
+  `preference_satisfaction_rate`（避雷零命中 + 主题契合）、`avoid_violation_rate`、
+  `category_diversity_score`、`source_grounding_rate`、`p50/p95_latency_ms` 全边界计算；
 - 覆盖 50 组长沙多维场景合法性（避雷词不与目标主题自相矛盾）与 `--offline` 三系统端到端报告生成；
 - 覆盖 `--live` 缺密钥安全拦截与注入假 `LLMClient` 的在线 JSON 解析交叉核验链路。
 """
@@ -281,6 +281,90 @@ def test_preference_satisfaction_rate_avoid_and_theme_boundaries() -> None:
     assert rate == pytest.approx(2 / 6)
 
 
+def test_avoid_violation_rate_boundaries() -> None:
+    # 无场景或全无避雷约束 -> 0.0
+    assert ev.avoid_violation_rate([]) == 0.0
+    no_constraint = (
+        _scenario(case_id="AV0", avoid_keywords=()),
+        [ev.EvalStop(day_index=1, order=1, place_id="p1", name="开福寺", culture_tags=("宗教",))],
+    )
+    assert ev.avoid_violation_rate([no_constraint]) == 0.0
+
+    # 仅 3 条含避雷约束的场景计入分母：1 违规 + 1 合规 + 1 空行程 -> 1/3
+    violated_case = (
+        _scenario(case_id="AV1", avoid_keywords=("寺", "宗教")),
+        [
+            ev.EvalStop(day_index=1, order=1, place_id="p1", name="天心阁", culture_tags=("历史",)),
+            ev.EvalStop(day_index=1, order=2, place_id="p2", name="开福寺", culture_tags=("宗教",)),
+        ],
+    )
+    clean_case = (
+        _scenario(case_id="AV2", avoid_keywords=("岳麓区",)),
+        [
+            ev.EvalStop(
+                day_index=1,
+                order=1,
+                place_id="p3",
+                name="杜甫江阁",
+                culture_tags=("文学",),
+                district="天心区",
+            )
+        ],
+    )
+    empty_constrained: tuple[object, list[object]] = (
+        _scenario(case_id="AV3", avoid_keywords=("红色",)),
+        [],
+    )
+    rate = ev.avoid_violation_rate([no_constraint, violated_case, clean_case, empty_constrained])
+    assert rate == pytest.approx(1 / 3)
+
+
+def test_category_diversity_score_boundaries() -> None:
+    assert ev.category_diversity_score([]) == 0.0
+
+    single_day = [
+        ev.EvalStop(day_index=1, order=1, place_id="p1", name="岳麓书院", culture_tags=("教育",))
+    ]
+    assert ev.category_diversity_score(single_day) == pytest.approx(1.0)
+
+    all_same = [
+        ev.EvalStop(day_index=1, order=1, place_id="p1", name="馆A", culture_tags=("历史",)),
+        ev.EvalStop(day_index=1, order=2, place_id="p2", name="馆B", culture_tags=("历史",)),
+        ev.EvalStop(day_index=1, order=3, place_id="p3", name="馆C", culture_tags=("历史",)),
+    ]
+    assert ev.category_diversity_score(all_same) == pytest.approx(0.0)
+
+    all_distinct = [
+        ev.EvalStop(day_index=1, order=1, place_id="p1", name="书院", culture_tags=("教育",)),
+        ev.EvalStop(day_index=1, order=2, place_id="p2", name="老街", culture_tags=("民俗",)),
+        ev.EvalStop(day_index=1, order=3, place_id="p3", name="江阁", culture_tags=("文学",)),
+    ]
+    assert ev.category_diversity_score(all_distinct) == pytest.approx(1.0)
+
+    # [A, B, A] 交替排列（0.75）严格优于 [A, A, B] 连续撞车（0.50）
+    alternating = [
+        ev.EvalStop(day_index=1, order=1, place_id="p1", name="点1", culture_tags=("历史",)),
+        ev.EvalStop(day_index=1, order=2, place_id="p2", name="点2", culture_tags=("民俗",)),
+        ev.EvalStop(day_index=1, order=3, place_id="p3", name="点3", culture_tags=("历史",)),
+    ]
+    clustered = [
+        ev.EvalStop(day_index=1, order=1, place_id="p1", name="点1", culture_tags=("历史",)),
+        ev.EvalStop(day_index=1, order=2, place_id="p2", name="点2", culture_tags=("历史",)),
+        ev.EvalStop(day_index=1, order=3, place_id="p3", name="点3", culture_tags=("民俗",)),
+    ]
+    assert ev.category_diversity_score(alternating) == pytest.approx(0.75)
+    assert ev.category_diversity_score(clustered) == pytest.approx(0.50)
+
+    # 多日取均值：Day 1 全异（1.0）+ Day 2 全同（0.0） -> 0.5
+    two_days = [
+        ev.EvalStop(day_index=1, order=1, place_id="p1", name="书院", culture_tags=("教育",)),
+        ev.EvalStop(day_index=1, order=2, place_id="p2", name="老街", culture_tags=("民俗",)),
+        ev.EvalStop(day_index=2, order=1, place_id="p3", name="馆A", culture_tags=("红色",)),
+        ev.EvalStop(day_index=2, order=2, place_id="p4", name="馆B", culture_tags=("红色",)),
+    ]
+    assert ev.category_diversity_score(two_days) == pytest.approx(0.5)
+
+
 def test_source_grounding_rate_boundaries() -> None:
     assert ev.source_grounding_rate([]) == 0.0
 
@@ -326,6 +410,8 @@ def test_offline_50_case_three_system_benchmark_end_to_end_and_cli_report(
         "detour_ratio",
         "budget_compliance_rate",
         "preference_satisfaction_rate",
+        "avoid_violation_rate",
+        "category_diversity_score",
         "source_grounding_rate",
         "p50_latency_ms",
         "p95_latency_ms",
@@ -369,6 +455,10 @@ def test_offline_50_case_three_system_benchmark_end_to_end_and_cli_report(
     assert m_o.detour_ratio >= 1.0
     assert m_o.total_river_crossings >= 0
     assert 0.0 <= m_o.preference_satisfaction_rate <= 1.0
+    assert 0.0 <= m_o.avoid_violation_rate <= 1.0
+    assert 0.0 <= m_o.category_diversity_score <= 1.0
+    assert 0.0 <= m_a.avoid_violation_rate <= 1.0
+    assert 0.0 <= m_b.category_diversity_score <= 1.0
     assert m_o.p50_latency_ms <= m_o.p95_latency_ms
     assert m_o.hallucination_rate < m_a.hallucination_rate
     assert m_o.source_grounding_rate > m_a.source_grounding_rate

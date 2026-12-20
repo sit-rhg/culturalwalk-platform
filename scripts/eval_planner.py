@@ -7,13 +7,15 @@
 - Ours：三明治规则铁笼 · 极速真多 Agent 引擎（`Researcher AI` + `Planner AI & spatial 2-opt` +
   `Critic 1ms 规则铁闸 & AI 体验快审` + `终局确定性收敛 & Verifier 溯源`）。
 
-核心 6 维指标（全部由独立纯函数实现，可直接被 `test_eval_metrics.py` 导入测试）：
+核心 6 维指标 + 2 项软体验指标（全部由独立纯函数实现，可直接被 `test_eval_metrics.py` 导入测试）：
 1. `hallucination_rate`：虚构/不在已核实点位库中的景点占比；
 2. `detour_ratio`：单日实际串联路径总长 / 最优开路径总长绕路比，并同步统计跨湘江往返次数；
 3. `budget_compliance_rate`：总预估花费落在 `budget_total * 1.10`（±10% 柔性容差）内的达标率；
 4. `preference_satisfaction_rate`：避雷关键词零命中且主题契合达标率；
 5. `source_grounding_rate`：带有真实数据库 `source_ids` 溯源绑定的停靠节点占比；
-6. `p50_latency_ms` / `p95_latency_ms`：端到端规划耗时中位数与 95 分位。
+6. `p50_latency_ms` / `p95_latency_ms`：端到端规划耗时中位数与 95 分位；
+7. `avoid_violation_rate`（软指标）：含避雷约束场景中违背避雷意图的占比（越低越好）；
+8. `category_diversity_score`（软指标）：单日主题去重广度与无连续同质得分（0~1，越高越好）。
 
 运行模式：
 - `--offline`（默认）：在独立 SQLite 内存库中灌入真实 `seed_data.json`，真实运行 Baseline B
@@ -129,8 +131,14 @@ _PREFERENCE_PROFILES: Final[tuple[tuple[str | None, tuple[str, ...]], ...]] = (
     ("带老人孩子平地漫步，避开岳麓山爬山与山亭", ("岳麓", "爱晚亭", "麓山", "云麓")),
     ("优先老城人文体验，避开纯美食小吃点", ("美食", "火宫殿")),
     (None, ()),
-    ("时间紧张只在主城区活动，避开远郊望城、浏阳与宁乡", ("望城区", "浏阳市", "宁乡市", "长沙县")),
-    ("偏爱古典诗词与人文园林，避开红色革命纪念场馆", ("红色", "烈士", "毛泽东", "刘少奇")),
+    (
+        "时间紧张只在主城区活动，避开远郊望城、浏阳与宁乡",
+        ("望城区", "浏阳市", "宁乡市", "长沙县"),
+    ),
+    (
+        "偏爱古典诗词与人文园林，避开红色革命纪念场馆",
+        ("红色", "烈士", "毛泽东", "刘少奇"),
+    ),
     (None, ()),
     ("想集中在河东老城深度漫游，避开河西岳麓区", ("岳麓区",)),
     ("第一次来长沙，希望经典书院、红色地标与老城烟火气均衡搭配", ()),
@@ -186,7 +194,7 @@ class CaseOutcome:
 
 @dataclass(frozen=True)
 class SystemMetrics:
-    """单个系统在整批场景上的 6 维汇总量化指标。"""
+    """单个系统在整批场景上的 6 维核心 + 2 项软体验汇总量化指标。"""
 
     system_name: str
     case_count: int
@@ -197,6 +205,8 @@ class SystemMetrics:
     avg_river_crossings_per_case: float
     budget_compliance_rate: float
     preference_satisfaction_rate: float
+    avoid_violation_rate: float
+    category_diversity_score: float
     source_grounding_rate: float
     p50_latency_ms: float
     p95_latency_ms: float
@@ -507,6 +517,74 @@ def stop_matches_keyword(stop: EvalStop, keyword: str) -> bool:
     return kw in haystack
 
 
+def has_avoid_violation(scenario: EvalScenario, stops: Sequence[EvalStop]) -> bool:
+    """判断单条行程是否违背场景声明的避雷关键词。"""
+    clean_avoid = [kw.strip() for kw in scenario.avoid_keywords if kw.strip()]
+    if not clean_avoid or not stops:
+        return False
+    return any(stop_matches_keyword(stop, kw) for stop in stops for kw in clean_avoid)
+
+
+def avoid_violation_rate(
+    cases: Sequence[tuple[EvalScenario, Sequence[EvalStop]]],
+) -> float:
+    """计算含避雷约束场景中违背用户避雷意图的场景占比（0.0~1.0，越低越好）。
+
+    仅在声明了非空 `avoid_keywords` 的场景子集上统计分母，避免无避雷场景稀释违背率；
+    若整批均无避雷场景，返回 `0.0`。
+    """
+    constrained = [
+        (scenario, stops)
+        for scenario, stops in cases
+        if any(kw.strip() for kw in scenario.avoid_keywords)
+    ]
+    if not constrained:
+        return 0.0
+    violated = sum(1 for scenario, stops in constrained if has_avoid_violation(scenario, stops))
+    return violated / len(constrained)
+
+
+def _single_day_diversity_score(day_stops: Sequence[EvalStop]) -> float:
+    """计算单个有效日程的文化主类别多样性得分（0.0~1.0，越高越好）。"""
+    ordered = sorted(day_stops, key=lambda item: item.order)
+    count = len(ordered)
+    if count == 0:
+        return 0.0
+    if count == 1:
+        return 1.0
+    primary_cats = [
+        (stop.culture_tags[0].strip() if stop.culture_tags and stop.culture_tags[0].strip() else "")
+        or "__untagged__"
+        for stop in ordered
+    ]
+    unique_spread = (len(set(primary_cats)) - 1) / (count - 1)
+    non_consecutive = sum(
+        1
+        for prev_cat, next_cat in zip(primary_cats, primary_cats[1:], strict=False)
+        if prev_cat != next_cat
+    ) / (count - 1)
+    return 0.5 * unique_spread + 0.5 * non_consecutive
+
+
+def category_diversity_score(stops: Sequence[EvalStop]) -> float:
+    """计算整份行程的单日文化主题多样性均值（0.0~1.0，越高越好）。
+
+    兼顾两项软体验信号（各占 50% 权重）：
+    - 单日去重广度：`(主类去重数 - 1) / (站点数 - 1)`，衡量一天是否反复排同一大类场馆；
+    - 无连续同质交替率：相邻两站主类别不同的比例，惩罚连续同质场馆带来的视觉疲劳。
+    单站日程记 `1.0`，空行程返回 `0.0`。
+    """
+    if not stops:
+        return 0.0
+    by_day: dict[int, list[EvalStop]] = {}
+    for stop in stops:
+        by_day.setdefault(stop.day_index, []).append(stop)
+    day_scores = [
+        _single_day_diversity_score(day_stops) for day_stops in by_day.values() if day_stops
+    ]
+    return (sum(day_scores) / len(day_scores)) if day_scores else 0.0
+
+
 def is_preference_satisfied(
     scenario: EvalScenario,
     stops: Sequence[EvalStop],
@@ -517,11 +595,8 @@ def is_preference_satisfied(
     if not stops:
         return False
     # 1. 避雷关键词严格零命中
-    clean_avoid = [kw.strip() for kw in scenario.avoid_keywords if kw.strip()]
-    if clean_avoid:
-        for stop in stops:
-            if any(stop_matches_keyword(stop, kw) for kw in clean_avoid):
-                return False
+    if has_avoid_violation(scenario, stops):
+        return False
 
     # 2. 主题契合度校验（指定主题时，命中主题的节点占比不低于 min_theme_ratio）
     if scenario.themes:
@@ -604,11 +679,12 @@ def aggregate_system_metrics(
     *,
     tolerance: float = DEFAULT_BUDGET_TOLERANCE,
 ) -> SystemMetrics:
-    """汇总单个系统在整批场景上的 6 项核心指标与跨湘江往返统计。"""
+    """汇总单个系统在整批场景上的 6 项核心指标、2 项软体验指标与跨湘江往返统计。"""
     scenario_map = {item.case_id: item for item in scenarios}
     all_stops: list[EvalStop] = []
     case_pairs: list[tuple[EvalScenario, Sequence[EvalStop]]] = []
     latencies: list[float] = []
+    day_diversity_scores: list[float] = []
     total_crossings = 0
     weighted_actual = 0.0
     weighted_optimal = 0.0
@@ -624,6 +700,8 @@ def aggregate_system_metrics(
         for stop in outcome.stops:
             by_day.setdefault(stop.day_index, []).append(stop)
         for day_stops in by_day.values():
+            if day_stops:
+                day_diversity_scores.append(_single_day_diversity_score(day_stops))
             ordered = sorted(day_stops, key=lambda item: item.order)
             coords = [
                 (stop.lat, stop.lon)
@@ -640,6 +718,9 @@ def aggregate_system_metrics(
 
     case_count = len(outcomes)
     overall_detour = max(1.0, weighted_actual / weighted_optimal) if weighted_optimal > 0 else 1.0
+    avg_diversity = (
+        (sum(day_diversity_scores) / len(day_diversity_scores)) if day_diversity_scores else 0.0
+    )
     return SystemMetrics(
         system_name=system_name,
         case_count=case_count,
@@ -654,6 +735,8 @@ def aggregate_system_metrics(
         avg_river_crossings_per_case=(total_crossings / case_count) if case_count else 0.0,
         budget_compliance_rate=budget_compliance_rate(case_pairs, tolerance=tolerance),
         preference_satisfaction_rate=preference_satisfaction_rate(case_pairs),
+        avoid_violation_rate=avoid_violation_rate(case_pairs),
+        category_diversity_score=avg_diversity,
         source_grounding_rate=source_grounding_rate(all_stops, catalog.valid_source_ids),
         p50_latency_ms=p50_latency_ms(latencies),
         p95_latency_ms=p95_latency_ms(latencies),
@@ -836,7 +919,9 @@ def _build_catalog_index(db: Session) -> CatalogIndex:
 
 
 @contextmanager
-def open_seeded_memory_db(seed_path: Path | None = None) -> Iterator[tuple[Session, CatalogIndex]]:
+def open_seeded_memory_db(
+    seed_path: Path | None = None,
+) -> Iterator[tuple[Session, CatalogIndex]]:
     """在独立 SQLite 内存库中初始化 catalog 表并灌入真实 `seed_data.json`。"""
     path = seed_path or DEFAULT_SEED_PATH
     engine = create_engine(
@@ -1315,7 +1400,7 @@ def _fmt_pct(value: float) -> str:
 
 
 def render_markdown_report(report: BenchmarkReport) -> str:
-    """将三系统 6 维评测结果渲染为结构清晰的 Markdown 量化对比报告。"""
+    """将三系统 6 维核心 + 2 项软体验评测结果渲染为结构清晰的 Markdown 量化对比报告。"""
     m_a = report.baseline_a_metrics
     m_b = report.baseline_b_metrics
     m_o = report.ours_metrics
@@ -1357,7 +1442,7 @@ def render_markdown_report(report: BenchmarkReport) -> str:
 
     lines.extend(
         [
-            "## 一、核心 6 维 + 跨湘江往返三方总对比表",
+            "## 一、核心 6 维 + 软体验与跨湘江三方总对比表",
             "",
             (
                 "| 评测指标 | 方向 | Baseline A（裸大模型） | "
@@ -1390,6 +1475,18 @@ def render_markdown_report(report: BenchmarkReport) -> str:
                 f"{_fmt_pct(m_a.preference_satisfaction_rate)} | "
                 f"{_fmt_pct(m_b.preference_satisfaction_rate)} | "
                 f"{_fmt_pct(m_o.preference_satisfaction_rate)} |"
+            ),
+            (
+                "| **避雷意图违背率** (`avoid_violation_rate`, 软指标) | 越低越好 | "
+                f"{_fmt_pct(m_a.avoid_violation_rate)} | "
+                f"{_fmt_pct(m_b.avoid_violation_rate)} | "
+                f"{_fmt_pct(m_o.avoid_violation_rate)} |"
+            ),
+            (
+                "| **单日主题多样性** (`category_diversity_score`, 软指标) | 越高越好 | "
+                f"{m_a.category_diversity_score:.2f} | "
+                f"{m_b.category_diversity_score:.2f} | "
+                f"{m_o.category_diversity_score:.2f} |"
             ),
             (
                 "| **史料溯源绑定率** (`source_grounding_rate`) | 越高越好 | "
