@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,13 @@ from app.core.deps import create_access_token
 from app.main import create_app
 from app.modules.audit.models import AuditLog
 from app.modules.planner.agents.base import Candidate, PlanContext
-from app.modules.planner.models import AgentName, AgentStep, AgentStepStatus, PlanState
+from app.modules.planner.models import (
+    AgentName,
+    AgentStep,
+    AgentStepStatus,
+    PlannerIdempotencyResponse,
+    PlanState,
+)
 from app.modules.planner.orchestrator import Orchestrator
 from app.modules.planner.service import PlannerService
 from app.modules.planner.worker import claim_and_run
@@ -242,3 +249,76 @@ def test_run_agents_persists_failed_tail_step_without_breaking_outer_tx(
     with session_factory() as observer_db:
         assert list(observer_db.scalars(select(AgentStep))) == []
         _ = Orchestrator  # 仅保引用清晰
+
+
+def test_share_plan_idempotency_replay_conflict_and_ttl_purge(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """PR #203 跟进 #2/#3/#5：share 绑定幂等键（同键重放/换行程 409/24h 过期清理/纯空白 422）。"""
+    owner_headers = _headers()
+    with _client(session_factory) as client:
+        plan_a = _create_plan(client, owner_headers)["id"]
+        plan_b = _create_plan(client, owner_headers)["id"]
+
+        # 两个行程均进入 READY
+        with session_factory() as worker_db:
+            assert claim_and_run(worker_db, place_source=_candidates)
+            assert claim_and_run(worker_db, place_source=_candidates)
+
+        # 纯空白 Idempotency-Key -> 422
+        blank = client.post(
+            f"{API}/{plan_a}/share",
+            headers={**owner_headers, "Idempotency-Key": "        "},
+        )
+        assert blank.status_code == 422
+        assert blank.json()["error"]["details"][0]["field"] == "Idempotency-Key"
+
+        shared_key = str(uuid.uuid4())
+        first = client.post(
+            f"{API}/{plan_a}/share",
+            headers={**owner_headers, "Idempotency-Key": shared_key},
+        )
+        assert first.status_code == 200, first.text
+
+        # 同 key 同行程重放 -> 200 原样返回且不增审计
+        replay = client.post(
+            f"{API}/{plan_a}/share",
+            headers={**owner_headers, "Idempotency-Key": shared_key},
+        )
+        assert replay.status_code == 200
+        assert replay.json() == first.json()
+
+        # 同 key 换另一个行程 -> 409 IDEMPOTENCY_KEY_REUSED
+        conflict = client.post(
+            f"{API}/{plan_b}/share",
+            headers={**owner_headers, "Idempotency-Key": shared_key},
+        )
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+        # 校验 created_at 索引存在，并将记录调老至 25 小时前验证 TTL 清理与过期后可重用
+        index_names = {idx.name for idx in PlannerIdempotencyResponse.__table__.indexes}
+        assert "ix_planner_idempotency_created_at" in index_names
+
+        with session_factory() as db:
+            row = db.scalars(
+                select(PlannerIdempotencyResponse).where(
+                    PlannerIdempotencyResponse.key == shared_key
+                )
+            ).one()
+            row.created_at = datetime.now(UTC) - timedelta(hours=25)
+            db.commit()
+
+        # 过期记录在批量清理中应被删除
+        with session_factory() as db:
+            purged = PlannerService(db).purge_expired_idempotency_responses(ttl_hours=24)
+            db.commit()
+            assert purged == 1
+
+        # 清理后同一个 key 可干净用于 plan_b
+        reused_after_ttl = client.post(
+            f"{API}/{plan_b}/share",
+            headers={**owner_headers, "Idempotency-Key": shared_key},
+        )
+        assert reused_after_ttl.status_code == 200, reused_after_ttl.text
+        assert reused_after_ttl.json()["share_token"] != first.json()["share_token"]

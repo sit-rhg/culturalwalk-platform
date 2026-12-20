@@ -161,6 +161,7 @@ jobs:
           path: |
             apps/web/test-results
             /tmp/api.log
+            /tmp/worker.log
           if-no-files-found: ignore
 
   contract:

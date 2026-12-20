@@ -17,7 +17,7 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUser, CurrentUserDep, OptionalUserDep
+from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey, OptionalUserDep
 from app.core.errors import Unauthorized
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.community.schemas import (
@@ -37,16 +37,6 @@ _comments_router = APIRouter(prefix="/comments", tags=["community"])
 router = APIRouter(tags=["community"])
 router.include_router(_routes_router)
 router.include_router(_comments_router)
-
-IdempotencyKey = Annotated[
-    str,
-    Header(
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=64,
-        description="同一请求重试时带上同一个 key，服务端返回首次结果",
-    ),
-]
 
 
 def _user_id_of(user: CurrentUser | None) -> uuid.UUID | None:

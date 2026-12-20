@@ -9,21 +9,16 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import CurrentUser, CurrentUserDep
+from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey
 from app.core.errors import Unauthorized
 from app.modules.notifications.schemas import NotificationListOut, NotificationOut
 from app.modules.notifications.service import DEFAULT_LIMIT, MAX_LIMIT, NotificationsService
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
-
-IdempotencyKey = Annotated[
-    str,
-    Header(alias="Idempotency-Key", min_length=8, max_length=64, description="幂等键"),
-]
 
 
 def _user_id_of(user: CurrentUser) -> uuid.UUID:

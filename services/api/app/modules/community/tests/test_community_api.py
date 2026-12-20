@@ -16,8 +16,9 @@ from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditLog
 from app.modules.catalog.models import FactConfidence, Place, PlaceFact, PlaceSource, PlaceStatus
-from app.modules.community.models import Comment, Favorite
+from app.modules.community.models import Comment, CommunityIdempotencyResponse, Favorite
 from app.modules.community.repository import CommunityRepository
+from app.modules.community.service import CommunityService
 from app.modules.moderation.models import Publication, PublicationState
 from app.modules.routes.models import RouteDraft, RouteVersion
 
@@ -868,3 +869,104 @@ def test_route_detail_aggregates_confidence_and_echoes_note_and_sources(
         client.get(f"{ROUTES_API}/{r_likely}").json()["days"][0]["items"][0]["confidence"]
         == "likely"
     )
+
+    # 5. 显式绑定无效/不存在的 source_id -> 即使地点存在 verified 事实，也必须严格判 unverified
+    r_missing_src = _published_route(
+        db_session,
+        title="绑定不存在来源",
+        place_id=place_id,
+        source_ids=[str(uuid.uuid4())],
+    )
+    assert (
+        client.get(f"{ROUTES_API}/{r_missing_src}").json()["days"][0]["items"][0]["confidence"]
+        == "unverified"
+    )
+
+    # 6. source_ids 为空但地点仅有无来源事实 -> 必须严格返回 unverified
+    place_unsourced = Place(
+        id=uuid.uuid4(),
+        name="无来源点位",
+        district="开福区",
+        lat=28.201,
+        lon=112.989,
+        culture_tags=["历史"],
+        status=PlaceStatus.VERIFIED,
+    )
+    db_session.add(place_unsourced)
+    db_session.flush()
+    db_session.add(
+        PlaceFact(
+            place_id=place_unsourced.id,
+            claim="未附来源的口耳相传",
+            confidence=FactConfidence.LIKELY,
+            source_id=None,
+        )
+    )
+    db_session.commit()
+    r_unsourced = _published_route(
+        db_session, title="无来源回退", place_id=place_unsourced.id, source_ids=[]
+    )
+    assert (
+        client.get(f"{ROUTES_API}/{r_unsourced}").json()["days"][0]["items"][0]["confidence"]
+        == "unverified"
+    )
+
+
+def test_community_idempotency_ttl_purge_and_whitespace_key_rejected(
+    client: TestClient,
+    db_session: Session,
+    user_headers: dict[str, str],
+) -> None:
+    """PR #203 跟进 #3/#5：created_at 索引、24h TTL 过期自动失效与批量清理、纯空白 key 422。"""
+    index_names = {idx.name for idx in CommunityIdempotencyResponse.__table__.indexes}
+    assert "ix_community_idempotency_created_at" in index_names
+
+    route_a = _published_route(db_session, title="线路 A")
+    route_b = _published_route(db_session, title="线路 B")
+
+    # 8 个空格的纯空白幂等键必须被统一依赖拦截返回 422
+    blank_resp = client.post(
+        f"{ROUTES_API}/{route_a}/favorite",
+        headers={**user_headers, "Idempotency-Key": "        "},
+    )
+    assert blank_resp.status_code == 422
+    assert blank_resp.json()["error"]["details"][0]["field"] == "Idempotency-Key"
+
+    key = _key()
+    ok = client.post(
+        f"{ROUTES_API}/{route_a}/favorite",
+        headers={**user_headers, "Idempotency-Key": key},
+    )
+    assert ok.status_code == 204
+
+    # 24h 内同 key 换另一条路线必须 409
+    conflict = client.post(
+        f"{ROUTES_API}/{route_b}/favorite",
+        headers={**user_headers, "Idempotency-Key": key},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    # 模拟超过 24h 后，读路径自动视作过期清理，允许同一 key 重新用于 route_b
+    row = db_session.scalars(
+        select(CommunityIdempotencyResponse).where(CommunityIdempotencyResponse.key == key)
+    ).one()
+    row.created_at = datetime.now(UTC) - timedelta(hours=25)
+    db_session.commit()
+
+    after_ttl = client.post(
+        f"{ROUTES_API}/{route_b}/favorite",
+        headers={**user_headers, "Idempotency-Key": key},
+    )
+    assert after_ttl.status_code == 204
+
+    # 再次调老并验证运维批量清理入口 purge_expired_idempotency_responses
+    row2 = db_session.scalars(
+        select(CommunityIdempotencyResponse).where(CommunityIdempotencyResponse.key == key)
+    ).one()
+    row2.created_at = datetime.now(UTC) - timedelta(hours=26)
+    db_session.commit()
+
+    purged = CommunityService(db_session).purge_expired_idempotency_responses(ttl_hours=24)
+    db_session.commit()
+    assert purged == 1

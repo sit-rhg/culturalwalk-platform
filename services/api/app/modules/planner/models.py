@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Any, Final
 
@@ -28,6 +28,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -329,3 +330,35 @@ class PlanJob(Base):
 
     run: Mapped[PlanRun] = relationship()
     itinerary: Mapped[Itinerary] = relationship()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class PlannerIdempotencyResponse(Base):
+    """行程规划写操作（如 POST /plans/{id}/share）的首次响应快照。
+
+    按 (actor_id, scope, key) 唯一保存 24h 内重放记录与参数指纹，保证同 key
+    同目标原样重放、同 key 跨行程或异参明确返回 409。
+    """
+
+    __tablename__ = "planner_idempotency_responses"
+    __table_args__ = (
+        UniqueConstraint("actor_id", "scope", "key", name="uq_planner_idempotency_actor_scope_key"),
+        Index("ix_planner_idempotency_actor_id", "actor_id"),
+        Index("ix_planner_idempotency_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    actor_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_body: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )

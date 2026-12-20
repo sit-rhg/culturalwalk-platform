@@ -27,13 +27,26 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 import uuid
 
 PASSWORD = "Demo12345!"
+PYPROJECT_PATH = pathlib.Path(__file__).resolve().parents[1] / "services" / "api" / "pyproject.toml"
+
+
+def _expected_api_version() -> str:
+    """从 services/api/pyproject.toml 动态读取期望版本号，避免发版时漏改脚本硬编码。"""
+    with PYPROJECT_PATH.open("rb") as fh:
+        data = tomllib.load(fh)
+    version = str(data.get("project", {}).get("version", "")).strip()
+    if not version:
+        raise RuntimeError(f"无法从 {PYPROJECT_PATH} 读取 project.version")
+    return version
 
 
 def main() -> int:
@@ -85,9 +98,12 @@ def main() -> int:
         return result
 
     def check_health() -> str:
+        expected_version = _expected_api_version()
         status, data = call("GET", "/health", raw_root=True)
         assert status == 200, (status, data)
-        assert data.get("version") == "1.0.2", f"版本号应为 1.0.2，实际 {data}"
+        assert data.get("version") == expected_version, (
+            f"版本号应为 {expected_version}，实际 {data}"
+        )
         return f"version={data['version']}"
 
     step("健康检查与版本号", check_health)
