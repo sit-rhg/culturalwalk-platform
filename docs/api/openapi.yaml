@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.1
+  version: 2.1.2
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -390,6 +390,34 @@ paths:
           $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/Validation"
+
+  /places/{place_id}/qa:
+    post:
+      tags: [places]
+      summary: 站点级受控史料 AI 考据问答（允许访客）
+      description: |
+        仅基于目标已核验地点 `confidence in (verified, likely)` 且具来源的史料作答，
+        严禁混入 `unverified` 未核实线索。允许未登录游客与登录用户提问，按用户或 IP 令牌桶限流。
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PlaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaceQaInput" }
+      responses:
+        "200":
+          description: 史料问答结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlaceQaOutput" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Validation"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /route-drafts:
     get:
@@ -1405,6 +1433,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequests:
+      description: 请求过于频繁，触发限流
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
     Error:
@@ -1596,6 +1629,24 @@ components:
       properties:
         claim: { type: string, minLength: 1, maxLength: 2000 }
         source: { $ref: "#/components/schemas/ContributionSourceInput" }
+
+    PlaceQaInput:
+      type: object
+      required: [question]
+      additionalProperties: false
+      properties:
+        question: { type: string, minLength: 2, maxLength: 120 }
+
+    PlaceQaOutput:
+      type: object
+      required: [answer, citations, grounded, degraded]
+      properties:
+        answer: { type: string }
+        citations:
+          type: array
+          items: { $ref: "#/components/schemas/PlaceFact" }
+        grounded: { type: boolean }
+        degraded: { type: boolean }
 
     Source:
       type: object
