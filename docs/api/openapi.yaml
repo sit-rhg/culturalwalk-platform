@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.4
+  version: 2.1.5
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -1167,6 +1167,42 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /plans/{plan_id}/days/{day_index}:
+    patch:
+      tags: [plans]
+      summary: 单日行程快通道调序与删点（零 LLM）
+      description: |
+        纯算法同步更新指定日期的站点顺序并重算该日相邻站点 `leg_from_prev` 及全行程费用区间，
+        严禁调用大模型，响应 `< 200ms`。复用 `Idempotency-Key` 实现 24h 幂等重放与异参 409。
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+        - name: day_index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 7 }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanDayReorderInput" }
+      responses:
+        "200":
+          description: 更新后的行程详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanDetail" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
+
   /plans/{plan_id}/share:
     post:
       tags: [plans]
@@ -2060,6 +2096,17 @@ components:
                           anyOf:
                             - $ref: "#/components/schemas/RouteLeg"
                             - type: "null"
+
+    PlanDayReorderInput:
+      type: object
+      required: [place_ids]
+      additionalProperties: false
+      properties:
+        place_ids:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items: { type: string, format: uuid }
 
     PlanShare:
       type: object

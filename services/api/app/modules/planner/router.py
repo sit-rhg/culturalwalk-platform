@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
@@ -17,6 +17,7 @@ from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey
 from app.core.errors import Unauthorized
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.planner.schemas import (
+    PlanDayReorderIn,
     PlanDetailOut,
     PlanIn,
     PlanOut,
@@ -141,6 +142,31 @@ def plan_to_draft(
         idempotency_key=idempotency_key,
     )
     return ToDraftOut(draft_id=draft_id)
+
+
+@router.patch(
+    "/{plan_id}/days/{day_index}",
+    response_model=PlanDetailOut,
+    summary="单日行程快通道调序与删点（零 LLM）",
+)
+def reorder_plan_day(
+    plan_id: uuid.UUID,
+    day_index: Annotated[int, Path(ge=1, le=7)],
+    payload: PlanDayReorderIn,
+    user: CurrentUserDep,
+    idempotency_key: IdempotencyKey,
+    db: Annotated[Session, Depends(get_db)],
+    request: Request,
+) -> PlanDetailOut:
+    return PlannerService(db).reorder_day(
+        user_id=_user_uuid(user),
+        plan_id=plan_id,
+        day_index=day_index,
+        payload=payload,
+        idempotency_key=idempotency_key,
+        actor=user,
+        request_id=_request_id(request),
+    )
 
 
 @router.post(

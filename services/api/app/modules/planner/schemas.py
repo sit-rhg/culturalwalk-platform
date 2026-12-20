@@ -277,6 +277,14 @@ class ToDraftOut(BaseModel):
     draft_id: uuid.UUID
 
 
+class PlanDayReorderIn(BaseModel):
+    """PATCH /plans/{plan_id}/days/{day_index} 请求体。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    place_ids: list[uuid.UUID] = Field(min_length=1, max_length=6)
+
+
 class PlanShareOut(BaseModel):
     """POST /plans/{plan_id}/share 的响应（契约 PlanShare）。"""
 

@@ -20,12 +20,20 @@ from typing import Any, Final
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.adapters.geo import GeoPoint, MapProvider, get_resilient_map_provider, haversine_meters
 from app.core.deps import CurrentUser, normalize_idempotency_key
-from app.core.errors import Conflict, Forbidden, NotFound
+from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT, decode_cursor, encode_cursor
 from app.modules.audit import service as audit
 from app.modules.catalog.service import CatalogService
-from app.modules.planner.agents.base import PlaceSource, PlanContext
+from app.modules.planner.agents.base import PlaceSource, PlanContext, selected_transports
+from app.modules.planner.agents.planner import (
+    DEFAULT_DAY_PARTS,
+    SLOT_START,
+    _day_parts,
+    _start_point_with_label,
+    _wants_lodging,
+)
 from app.modules.planner.candidates import catalog_candidate_source
 from app.modules.planner.draft import (
     RouteDraftPort,
@@ -72,6 +80,7 @@ from app.modules.planner.schemas import (
     CostSummaryOut,
     PlaceBriefOut,
     PlanDayOut,
+    PlanDayReorderIn,
     PlanDetailOut,
     PlanIn,
     PlanItemOut,
@@ -82,6 +91,7 @@ from app.modules.planner.schemas import (
     RouteLegOut,
     SharedPlanDetailOut,
 )
+from app.modules.planner.spatial import choose_leg_mode
 
 logger = logging.getLogger(__name__)
 
@@ -891,6 +901,7 @@ class PlannerService:
     # ----- 行程公开分享（REQ-09） -------------------------------------------
 
     _IDEMPOTENCY_SCOPE_SHARE: Final[str] = "plan.share"
+    _IDEMPOTENCY_SCOPE_REORDER: Final[str] = "plan.day.reorder"
     _IDEMPOTENCY_TTL: Final[timedelta] = timedelta(hours=24)
 
     @staticmethod
@@ -1066,6 +1077,204 @@ class PlannerService:
             if isinstance(plan_meta.get("degraded_reason"), str)
             else None,
         )
+
+    # ----- 单日快通道调序与删点（CD-11 · 零 LLM） ---------------------------
+
+    def reorder_day(
+        self,
+        *,
+        user_id: uuid.UUID,
+        plan_id: uuid.UUID,
+        day_index: int,
+        payload: PlanDayReorderIn,
+        idempotency_key: str,
+        actor: CurrentUser | None = None,
+        request_id: str | None = None,
+        places: PlaceFactsSource | None = None,
+        map_provider: MapProvider | None = None,
+    ) -> PlanDetailOut:
+        """纯算法同步重排指定日期节点顺序并重算该日 RouteLeg 与整单费用（零 LLM）。"""
+        key = normalize_idempotency_key(idempotency_key)
+        request_hash = hashlib.sha256(
+            json.dumps(
+                {
+                    "plan_id": str(plan_id),
+                    "day_index": day_index,
+                    "place_ids": [str(pid) for pid in payload.place_ids],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+
+        replayed = self._check_idempotent_replay(
+            actor_id=user_id,
+            scope=self._IDEMPOTENCY_SCOPE_REORDER,
+            key=key,
+            request_hash=request_hash,
+        )
+        if replayed is not None:
+            return PlanDetailOut.model_validate(replayed.response_body)
+
+        itinerary = self.repo.get_itinerary(plan_id)
+        if itinerary is None:
+            raise NotFound("行程不存在")
+        if itinerary.user_id != user_id:
+            raise Forbidden("这不是你的行程")
+        if itinerary.state != PlanState.READY:
+            raise Conflict(
+                "这份行程还没生成完，暂时不能微调",
+                code="PLAN_NOT_READY",
+                details=[{"field": "state", "reason": itinerary.state.value}],
+            )
+        if not 1 <= day_index <= itinerary.days:
+            raise NotFound("指定日期不存在", code="DAY_NOT_FOUND")
+
+        if len(set(payload.place_ids)) != len(payload.place_ids):
+            raise ValidationFailed(
+                "同一天不能重复安排相同景点",
+                details=[{"field": "place_ids", "reason": "存在重复 place_id"}],
+            )
+
+        days = self.repo.days_for_itinerary(itinerary.id)
+        target_day = next((day for day in days if day.day_index == day_index), None)
+        if target_day is None:
+            raise NotFound("指定日期不存在", code="DAY_NOT_FOUND")
+
+        lookup = places or catalog_place_source(self.db)
+        resolved_views: dict[uuid.UUID, PlaceView] = {}
+        for pid in payload.place_ids:
+            view = lookup(pid)
+            if view is None or str(view.status) != "verified":
+                raise ValidationFailed(
+                    "包含不存在或尚未核验的景点",
+                    details=[{"field": "place_ids", "reason": f"非法点位: {pid}"}],
+                )
+            resolved_views[pid] = view
+
+        existing_by_place = {
+            item.place_id: item for item in target_day.items if item.place_id is not None
+        }
+        base_prefs = dict(itinerary.preferences or {})
+        transports = selected_transports(base_prefs) or ("walk",)
+        parts = _day_parts(base_prefs.get("day_parts"), lodging=_wants_lodging(base_prefs))
+        if not parts:
+            parts = DEFAULT_DAY_PARTS
+        start_with_label = _start_point_with_label(base_prefs) if day_index == 1 else None
+        provider = map_provider or get_resilient_map_provider()
+
+        prev_pt: GeoPoint | None = (
+            GeoPoint(lat=start_with_label[0], lon=start_with_label[1])
+            if start_with_label is not None
+            else None
+        )
+        prev_name: str | None = start_with_label[2] if start_with_label is not None else None
+
+        new_items: list[ItineraryItem] = []
+        new_day_legs: dict[str, dict[str, Any]] = {}
+        for order, pid in enumerate(payload.place_ids, start=1):
+            view = resolved_views[pid]
+            old_item = existing_by_place.get(pid)
+            curr_pt = (
+                GeoPoint(lat=float(view.lat), lon=float(view.lon))
+                if view.lat is not None and view.lon is not None
+                else None
+            )
+            leg = None
+            if prev_pt is not None and curr_pt is not None and prev_name is not None:
+                mode = choose_leg_mode(
+                    haversine_meters(prev_pt.lat, prev_pt.lon, curr_pt.lat, curr_pt.lon),
+                    transports,
+                )
+                leg = provider.route_leg(
+                    prev_pt,
+                    curr_pt,
+                    origin_name=prev_name,
+                    destination_name=view.name,
+                    mode=mode,
+                )
+                new_day_legs[f"{day_index}:{order}"] = leg.model_dump(mode="json")
+
+            part = parts[min(order - 1, len(parts) - 1)]
+            if old_item is not None:
+                stay_minutes = old_item.stay_minutes
+                price_min = old_item.price_min
+                price_max = old_item.price_max
+                confidence = old_item.confidence
+                source_ids = list(old_item.source_ids or [])
+                note = old_item.note
+            else:
+                quote = quote_from_claims(view.claims)
+                stay_minutes = 90
+                price_min = quote.min_cents
+                price_max = quote.max_cents
+                confidence = quote.confidence
+                source_ids = list(quote.source_ids)
+                note = quote.reason
+
+            new_items.append(
+                ItineraryItem(
+                    day_id=target_day.id,
+                    order=order,
+                    place_id=pid,
+                    start_time=_as_time(SLOT_START[part]),
+                    stay_minutes=stay_minutes,
+                    transport=leg.mode if leg is not None else transports[0],
+                    price_min=price_min,
+                    price_max=price_max,
+                    confidence=confidence,
+                    source_ids=source_ids,
+                    note=note,
+                )
+            )
+            if curr_pt is not None:
+                prev_pt = curr_pt
+                prev_name = view.name
+
+        target_day.items.clear()
+        self.db.flush()
+        target_day.items.extend(new_items)
+
+        # 仅替换当天 legs 缓存，其余天数原封不动；赋新字典确保 SQLAlchemy 脏写。
+        existing_meta = (
+            dict(base_prefs["_plan_meta"]) if isinstance(base_prefs.get("_plan_meta"), dict) else {}
+        )
+        old_legs = (
+            dict(existing_meta["legs"]) if isinstance(existing_meta.get("legs"), dict) else {}
+        )
+        prefix = f"{day_index}:"
+        merged_legs = {k: v for k, v in old_legs.items() if not k.startswith(prefix)}
+        merged_legs.update(new_day_legs)
+        existing_meta["legs"] = merged_legs
+        itinerary.preferences = {**base_prefs, "_plan_meta": existing_meta}
+
+        if actor is not None:
+            audit.write(
+                self.db,
+                action="plan.day.reorder",
+                object_type="itinerary",
+                object_id=str(itinerary.id),
+                actor_id=actor.id,
+                actor_username=actor.username,
+                after_hash=audit.AuditService.digest(
+                    {"day_index": day_index, "place_ids": [str(p) for p in payload.place_ids]}
+                ),
+                request_id=request_id,
+            )
+        self.db.flush()
+
+        detail = self.detail(user_id=user_id, plan_id=plan_id, places=lookup)
+        winner = self._remember_idempotent_response(
+            actor_id=user_id,
+            scope=self._IDEMPOTENCY_SCOPE_REORDER,
+            key=key,
+            request_hash=request_hash,
+            status_code=200,
+            body=detail.model_dump(mode="json"),
+        )
+        if winner is not None:
+            return PlanDetailOut.model_validate(winner.response_body)
+        return detail
 
     # ----- 转路线草稿（PL-07） -----------------------------------------------
 
