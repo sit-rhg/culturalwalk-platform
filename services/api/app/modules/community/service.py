@@ -15,14 +15,14 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.costing import summarize_cost
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, normalize_idempotency_key
 from app.core.errors import (
     AppError,
     Conflict,
@@ -138,14 +138,11 @@ def _actor_id(user: CurrentUser) -> uuid.UUID:
         raise Unauthorized("登录已失效，请重新登录") from exc
 
 
+_IDEMPOTENCY_TTL = timedelta(hours=24)
+
+
 def _normalize_idempotency_key(raw: str) -> str:
-    key = raw.strip()
-    if not 8 <= len(key) <= 64:
-        raise ValidationFailed(
-            "Idempotency-Key 长度必须是 8-64 个字符",
-            details=[{"field": "Idempotency-Key", "reason": "长度必须是 8-64"}],
-        )
-    return key
+    return normalize_idempotency_key(raw)
 
 
 def _parse_source_ids(raw: object) -> list[uuid.UUID]:
@@ -167,7 +164,13 @@ def _parse_source_ids(raw: object) -> list[uuid.UUID]:
 def _resolve_node_confidence(
     place: PlaceDetailOut | None, node_source_ids: list[uuid.UUID]
 ) -> Literal["verified", "likely", "unverified"]:
-    """根据节点绑定来源与地点事实聚合计算真实可信度，不再恒返 None。"""
+    """根据节点绑定来源与地点事实聚合计算真实可信度（口径见 docs/03 §1.8）。
+
+    1. 节点显式绑定了 source_ids：仅在该绑定集合内匹配带来源事实；绑定无效或无匹配
+       一律判 unverified，绝不越权继承该地点其他已核实事实。
+    2. 节点 source_ids 为空：兼容 #187 前的历史草稿与种子路线，回退到该地点全部
+       带可追溯来源（fact.sources 非空）的事实；若地点无任何带来源事实仍判 unverified。
+    """
     if place is None:
         return "unverified"
     sourced_facts = [fact for fact in place.facts if fact.sources]
@@ -494,6 +497,9 @@ class CommunityService:
         record = self.repo.get_idempotency_response(actor_id=actor_id, scope=scope, key=key)
         if record is None:
             return None
+        if _as_utc(record.created_at) < datetime.now(UTC) - _IDEMPOTENCY_TTL:
+            self.repo.delete_idempotency_response(record)
+            return None
         if record.request_hash != request_hash:
             raise Conflict(
                 "这个 Idempotency-Key 已经用于其他请求，请换一个新的 key",
@@ -506,6 +512,11 @@ class CommunityService:
                 ],
             )
         return record
+
+    def purge_expired_idempotency_responses(self, *, ttl_hours: int = 24) -> int:
+        """清理早于 ttl_hours 小时的社区幂等快照（默认 24h，与 docs/03 §1.2 对齐）。"""
+        cutoff = datetime.now(UTC) - timedelta(hours=max(1, ttl_hours))
+        return self.repo.purge_expired_idempotency_responses(cutoff=cutoff)
 
     def _remember_idempotent_response(
         self,

@@ -15,7 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Request, status
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUserDep, EditorDep
+from app.core.deps import CurrentUserDep, EditorDep, IdempotencyKey
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.moderation.models import PublicationState, ReviewTaskState
 from app.modules.moderation.schemas import (
@@ -39,16 +39,6 @@ from app.modules.routes.schemas import RouteDraftOut
 # docs/00 §2 编辑「可审核、发布精选」，docs/03 §2.4 图例 ✍️ 也是这个口径。
 ReviewerDep = EditorDep
 PublisherDep = EditorDep
-
-IdempotencyKey = Annotated[
-    str,
-    Header(
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=64,
-        description="同一请求重试时带上同一个 key，服务端返回首次结果",
-    ),
-]
 
 # 契约的 8 个端点都没有声明 If-Match（只有 PATCH 草稿和整表替换节点有），
 # 所以这里做成可选头：客户端传了就按草稿 lock_version 做 CAS，冲突返回 412；

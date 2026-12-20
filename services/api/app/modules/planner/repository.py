@@ -17,6 +17,7 @@ from app.modules.planner.models import (
     ItineraryItem,
     JobState,
     PlanJob,
+    PlannerIdempotencyResponse,
     PlanRun,
     PlanState,
 )
@@ -279,3 +280,33 @@ class PlannerRepository:
         # （SQLite/PostgreSQL 都一样，行还在 PENDING 之前），回收等于没做。
         self.db.flush()
         return failed
+
+    # ---------- 写操作幂等响应 ----------
+
+    def get_idempotency_response(
+        self, *, actor_id: uuid.UUID, scope: str, key: str
+    ) -> PlannerIdempotencyResponse | None:
+        stmt = select(PlannerIdempotencyResponse).where(
+            PlannerIdempotencyResponse.actor_id == actor_id,
+            PlannerIdempotencyResponse.scope == scope,
+            PlannerIdempotencyResponse.key == key,
+        )
+        return self.db.scalars(stmt).first()
+
+    def add_idempotency_response(
+        self, record: PlannerIdempotencyResponse
+    ) -> PlannerIdempotencyResponse:
+        self.db.add(record)
+        self.db.flush()
+        return record
+
+    def delete_idempotency_response(self, record: PlannerIdempotencyResponse) -> None:
+        self.db.delete(record)
+        self.db.flush()
+
+    def purge_expired_idempotency_responses(self, *, cutoff: datetime) -> int:
+        """按 created_at 索引批量清理超过 TTL 的规划幂等快照。"""
+        result = self.db.execute(
+            delete(PlannerIdempotencyResponse).where(PlannerIdempotencyResponse.created_at < cutoff)
+        )
+        return int(getattr(result, "rowcount", 0) or 0)

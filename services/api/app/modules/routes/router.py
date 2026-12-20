@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Response, status
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUser, CurrentUserDep
+from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey
 from app.core.errors import Unauthorized
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.modules.routes.schemas import (
@@ -26,16 +26,6 @@ from app.modules.routes.schemas import (
 from app.modules.routes.service import RoutesService
 
 router = APIRouter(prefix="/route-drafts", tags=["drafts"])
-
-IdempotencyKey = Annotated[
-    str,
-    Header(
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=64,
-        description="同一请求重试时带上同一个 key，服务端返回首次结果",
-    ),
-]
 
 
 def _user_id_of(user: CurrentUser) -> uuid.UUID:

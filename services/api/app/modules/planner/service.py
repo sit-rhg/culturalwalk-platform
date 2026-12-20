@@ -20,7 +20,7 @@ from typing import Any, Final
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, normalize_idempotency_key
 from app.core.errors import Conflict, Forbidden, NotFound
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT, decode_cursor, encode_cursor
 from app.modules.audit import service as audit
@@ -41,6 +41,7 @@ from app.modules.planner.models import (
     ItineraryItem,
     JobState,
     PlanJob,
+    PlannerIdempotencyResponse,
     PlanRun,
     PlanState,
 )
@@ -794,6 +795,75 @@ class PlannerService:
 
     # ----- 行程公开分享（REQ-09） -------------------------------------------
 
+    _IDEMPOTENCY_SCOPE_SHARE: Final[str] = "plan.share"
+    _IDEMPOTENCY_TTL: Final[timedelta] = timedelta(hours=24)
+
+    @staticmethod
+    def _as_utc(dt: datetime) -> datetime:
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+    def _check_idempotent_replay(
+        self,
+        *,
+        actor_id: uuid.UUID,
+        scope: str,
+        key: str,
+        request_hash: str,
+    ) -> PlannerIdempotencyResponse | None:
+        record = self.repo.get_idempotency_response(actor_id=actor_id, scope=scope, key=key)
+        if record is None:
+            return None
+        if self._as_utc(record.created_at) < datetime.now(UTC) - self._IDEMPOTENCY_TTL:
+            self.repo.delete_idempotency_response(record)
+            return None
+        if record.request_hash != request_hash:
+            raise Conflict(
+                "这个 Idempotency-Key 已经用于另一份行程的分享请求，请换一个新的 key",
+                code="IDEMPOTENCY_KEY_REUSED",
+                details=[
+                    {
+                        "field": "Idempotency-Key",
+                        "reason": "already_used_with_different_request",
+                    }
+                ],
+            )
+        return record
+
+    def _remember_idempotent_response(
+        self,
+        *,
+        actor_id: uuid.UUID,
+        scope: str,
+        key: str,
+        request_hash: str,
+        status_code: int,
+        body: dict[str, Any] | None,
+    ) -> PlannerIdempotencyResponse | None:
+        record = PlannerIdempotencyResponse(
+            actor_id=actor_id,
+            scope=scope,
+            key=key,
+            request_hash=request_hash,
+            response_status=status_code,
+            response_body=body,
+        )
+        try:
+            with self.db.begin_nested():
+                self.repo.add_idempotency_response(record)
+        except IntegrityError:
+            winner = self._check_idempotent_replay(
+                actor_id=actor_id, scope=scope, key=key, request_hash=request_hash
+            )
+            if winner is None:
+                raise
+            return winner
+        return None
+
+    def purge_expired_idempotency_responses(self, *, ttl_hours: int = 24) -> int:
+        """清理早于 ttl_hours 小时的规划幂等快照（默认 24h）。"""
+        cutoff = datetime.now(UTC) - timedelta(hours=max(1, ttl_hours))
+        return self.repo.purge_expired_idempotency_responses(cutoff=cutoff)
+
     def share_plan(
         self,
         *,
@@ -803,8 +873,22 @@ class PlannerService:
         idempotency_key: str,
         request_id: str | None = None,
     ) -> PlanShareOut:
-        """幂等签发行程公开分享链接：仅本人且 READY 行程允许分享。"""
-        _ = idempotency_key  # 由 router 做长度校验；业务上对同一份行程天然幂等返回同一令牌
+        """幂等签发行程公开分享链接：仅本人且 READY 行程允许分享。
+
+        显式绑定 Idempotency-Key（24h 内同 key 同行程重放首次结果；
+        同 key 换另一份行程返回 409 IDEMPOTENCY_KEY_REUSED）。
+        """
+        key = normalize_idempotency_key(idempotency_key)
+        request_hash = hashlib.sha256(f"plan.share:{plan_id}".encode()).hexdigest()
+        replayed = self._check_idempotent_replay(
+            actor_id=user_id,
+            scope=self._IDEMPOTENCY_SCOPE_SHARE,
+            key=key,
+            request_hash=request_hash,
+        )
+        if replayed is not None:
+            return PlanShareOut.model_validate(replayed.response_body)
+
         itinerary = self.repo.get_itinerary(plan_id)
         if itinerary is None:
             raise NotFound("行程不存在")
@@ -817,32 +901,47 @@ class PlannerService:
                 details=[{"field": "state", "reason": itinerary.state.value}],
             )
         if itinerary.share_token and itinerary.visibility == VISIBILITY_LINK_SHARED:
-            return PlanShareOut(
+            out = PlanShareOut(
                 share_token=itinerary.share_token,
                 share_path=f"/plans/shared/{itinerary.share_token}",
             )
-        token = secrets.token_urlsafe(24)
-        updated = self.repo.set_share_token_cas(itinerary_id=itinerary.id, share_token=token)
-        if updated == 0:
-            self.db.refresh(itinerary)
-            if itinerary.share_token and itinerary.visibility == VISIBILITY_LINK_SHARED:
-                return PlanShareOut(
-                    share_token=itinerary.share_token,
-                    share_path=f"/plans/shared/{itinerary.share_token}",
+        else:
+            token = secrets.token_urlsafe(24)
+            updated = self.repo.set_share_token_cas(itinerary_id=itinerary.id, share_token=token)
+            if updated == 0:
+                self.db.refresh(itinerary)
+                if itinerary.share_token and itinerary.visibility == VISIBILITY_LINK_SHARED:
+                    out = PlanShareOut(
+                        share_token=itinerary.share_token,
+                        share_path=f"/plans/shared/{itinerary.share_token}",
+                    )
+                else:
+                    raise Conflict("这份行程状态已变化，请刷新后重试", code="PLAN_NOT_READY")
+            else:
+                self.db.refresh(itinerary)
+                audit.write(
+                    self.db,
+                    action="plan.share",
+                    object_type="itinerary",
+                    object_id=str(itinerary.id),
+                    actor_id=actor.id,
+                    actor_username=actor.username,
+                    after_hash=audit.AuditService.digest({"visibility": VISIBILITY_LINK_SHARED}),
+                    request_id=request_id,
                 )
-            raise Conflict("这份行程状态已变化，请刷新后重试", code="PLAN_NOT_READY")
-        self.db.refresh(itinerary)
-        audit.write(
-            self.db,
-            action="plan.share",
-            object_type="itinerary",
-            object_id=str(itinerary.id),
-            actor_id=actor.id,
-            actor_username=actor.username,
-            after_hash=audit.AuditService.digest({"visibility": VISIBILITY_LINK_SHARED}),
-            request_id=request_id,
+                out = PlanShareOut(share_token=token, share_path=f"/plans/shared/{token}")
+
+        winner = self._remember_idempotent_response(
+            actor_id=user_id,
+            scope=self._IDEMPOTENCY_SCOPE_SHARE,
+            key=key,
+            request_hash=request_hash,
+            status_code=200,
+            body=out.model_dump(mode="json"),
         )
-        return PlanShareOut(share_token=token, share_path=f"/plans/shared/{token}")
+        if winner is not None:
+            return PlanShareOut.model_validate(winner.response_body)
+        return out
 
     def get_shared_plan(
         self,

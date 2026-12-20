@@ -7,12 +7,11 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Header, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 
 from app.core.db import DbDep
-from app.core.deps import CurrentUser, CurrentUserDep, LogoutUserDep
+from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey, LogoutUserDep
 from app.core.errors import NotFound, Unauthorized
 from app.modules.identity.schemas import (
     LoginIn,
@@ -33,13 +32,6 @@ users_router = APIRouter(prefix="/users", tags=["users"])
 router = APIRouter()
 router.include_router(auth_router)
 router.include_router(users_router)
-
-# 契约把 IdempotencyKey 声明成 logout 的必填头；退出本身也是写操作，
-# 和其他写端点保持同一个口径（8..64 字符，不打 uuid 的 format 擦边球）。
-IdempotencyKey = Annotated[
-    str,
-    Header(alias="Idempotency-Key", min_length=8, max_length=64, description="幂等键"),
-]
 
 
 def _tokens_out(issued: IssuedTokens) -> TokenPairOut:
