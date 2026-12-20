@@ -1,6 +1,6 @@
 """idempotency: 社区幂等表补 created_at 索引，并建规划分享幂等响应表
 
-Revision ID: 0023_idempotency_ttl_and_planner_share
+Revision ID: 0023_idempotency_ttl_share
 Revises: 0022_community_idempotency
 Create Date: 2026-12-20
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision: str = "0023_idempotency_ttl_and_planner_share"
+revision: str = "0023_idempotency_ttl_share"
 down_revision: str | Sequence[str] | None = "0022_community_idempotency"
 branch_labels: Sequence[str] | None = None
 depends_on: Sequence[str] | None = None

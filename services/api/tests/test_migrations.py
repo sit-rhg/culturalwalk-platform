@@ -42,6 +42,7 @@ _PLANNER_TABLES = {
     "plan_runs",
     "agent_steps",
     "plan_jobs",
+    "planner_idempotency_responses",
 }
 
 
@@ -133,3 +134,10 @@ def test_seeded_plan_job_survives_roundtrip(upgraded_engine: Engine) -> None:
         assert job.state is JobState.PENDING
         assert job.attempts == 0
         assert job.created_at is not None
+
+
+def test_all_migration_revision_ids_fit_pg_varchar32() -> None:
+    """PostgreSQL 默认 alembic_version.version_num 为 VARCHAR(32)，SQLite 不拦，这里兜底。"""
+    directory = ScriptDirectory.from_config(_config("sqlite://"))
+    too_long = [rev.revision for rev in directory.walk_revisions() if len(rev.revision) > 32]
+    assert too_long == [], f"迁移号超过 PostgreSQL VARCHAR(32) 上限：{too_long}"
