@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     review_lease_minutes: int = 30
     public_cache_seconds: int = 60
 
+    # AI 与高成本接口限流（内存令牌桶，单位：每分钟请求数 RPM）
+    rate_limit_enabled: bool = True
+    ai_plan_rpm: int = 10
+    ai_ask_rpm: int = 20
+
     # 打包运行时：构建好的前端目录（存在就由后端托管，省掉 vite dev server）
     web_dist: Path | None = None
 
