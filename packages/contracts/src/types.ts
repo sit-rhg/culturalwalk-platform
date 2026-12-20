@@ -2800,11 +2800,25 @@ export interface components {
             transport?: ("walk" | "metro" | "bus" | "taxi" | "bike")[];
             /** @enum {string} */
             pace?: "relaxed" | "normal" | "packed";
+            /** @description 用户一句话自然语言文化偏好或避雷要求 */
+            preference_text?: string | null;
             start_point?: {
                 lat?: number;
                 lon?: number;
                 label?: string;
             };
+        };
+        RouteLeg: {
+            from_name: string;
+            to_name: string;
+            /** @enum {string} */
+            mode: "walk" | "metro" | "bus" | "taxi" | "bike";
+            distance_m: number;
+            duration_minutes: number;
+            instruction: string;
+            polyline: number[][];
+            /** @default false */
+            degraded: boolean;
         };
         Plan: {
             /** Format: uuid */
@@ -2836,6 +2850,7 @@ export interface components {
             cost?: components["schemas"]["CostSummary"];
             days_plan?: {
                 day_index?: number;
+                intro?: string | null;
                 items?: {
                     order?: number;
                     /** @description 点位资料查不到、或地点被删/下线时为 null，此时 place_missing 为 true。 */
@@ -2849,6 +2864,7 @@ export interface components {
                     /** @enum {string} */
                     confidence?: "verified" | "likely" | "unverified";
                     reason?: string;
+                    leg_from_prev?: components["schemas"]["RouteLeg"] | null;
                 }[];
             }[];
         };
@@ -2865,6 +2881,7 @@ export interface components {
             cost: components["schemas"]["CostSummary"];
             days_plan: {
                 day_index?: number;
+                intro?: string | null;
                 items?: {
                     order?: number;
                     place?: components["schemas"]["Place"] | null;
@@ -2877,6 +2894,7 @@ export interface components {
                     /** @enum {string} */
                     confidence?: "verified" | "likely" | "unverified";
                     reason?: string;
+                    leg_from_prev?: components["schemas"]["RouteLeg"] | null;
                 }[];
             }[];
             /** Format: date-time */

@@ -148,9 +148,11 @@ def test_start_point_orders_first_day_by_distance() -> None:
 
 
 def test_without_start_point_keeps_candidate_order() -> None:
-    """没给起点时保持原顺序：确定性优先，别让"附近"变成一个随机排序。"""
-    ctx = PlannerAgent().run(_context())
-    assert [entry["name"] for entry in ctx.schedule] == ["远山", "中站", "近巷"]
+    """没给起点时按 spatial.py 确定性 2-opt 最短开路径排序，两次调用结果 100% 一致。"""
+    first = [entry["name"] for entry in PlannerAgent().run(_context()).schedule]
+    second = [entry["name"] for entry in PlannerAgent().run(_context()).schedule]
+    assert first == second
+    assert first in (["近巷", "中站", "远山"], ["远山", "中站", "近巷"])
 
 
 def test_include_lodging_drops_evening_slot() -> None:

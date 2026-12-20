@@ -79,6 +79,7 @@ from app.modules.planner.schemas import (
     PlanShareOut,
     PlansPageOut,
     PlanStepOut,
+    RouteLegOut,
     SharedPlanDetailOut,
 )
 
@@ -687,24 +688,36 @@ class PlannerService:
         verified = _verified_by_place(context.verified)
 
         days: dict[int, ItineraryDay] = {}
+        legs_meta: dict[str, dict[str, Any]] = {}
         for entry in context.schedule or []:
             day_index = _as_int(entry.get("day_index"), default=1)
             day = days.get(day_index)
             if day is None:
+                custom_intro = (context.day_intros or {}).get(day_index)
                 day = ItineraryDay(
                     itinerary_id=itinerary.id,
                     day_index=day_index,
-                    summary=_day_summary(day_index, context.preferences),
+                    summary=custom_intro or _day_summary(day_index, context.preferences),
                 )
                 self.db.add(day)
                 days[day_index] = day
 
+            order = _as_int(entry.get("order"), default=len(day.items) + 1)
             place_id = _as_uuid(entry.get("place_id"))
             quote = _quote_for(lookup, place_id)
             check = verified.get(str(place_id)) if place_id is not None else None
+            raw_reason = entry.get("reason")
+            reason_note = (
+                raw_reason.strip()
+                if isinstance(raw_reason, str) and raw_reason.strip()
+                else quote.reason
+            )
+            raw_leg = entry.get("leg_from_prev")
+            if isinstance(raw_leg, dict):
+                legs_meta[f"{day_index}:{order}"] = raw_leg
             day.items.append(
                 ItineraryItem(
-                    order=_as_int(entry.get("order"), default=len(day.items) + 1),
+                    order=order,
                     place_id=place_id,
                     start_time=_as_time(entry.get("start_time")),
                     stay_minutes=_as_int(entry.get("stay_minutes"), default=0),
@@ -713,9 +726,16 @@ class PlannerService:
                     price_max=quote.max_cents,
                     confidence=_item_confidence(check, quote),
                     source_ids=_item_source_ids(check, quote),
-                    note=quote.reason,
+                    note=reason_note,
                 )
             )
+        # SQLAlchemy JSON 列必须赋新字典才能触发脏写；_plan_meta 在 input_hash 计算后才落库。
+        base_prefs = dict(itinerary.preferences or {})
+        existing_meta = (
+            dict(base_prefs["_plan_meta"]) if isinstance(base_prefs.get("_plan_meta"), dict) else {}
+        )
+        existing_meta["legs"] = legs_meta
+        itinerary.preferences = {**base_prefs, "_plan_meta": existing_meta}
         self.db.flush()
 
     def cost_summary(self, itinerary: Itinerary) -> CostSummaryOut:
@@ -739,12 +759,25 @@ class PlannerService:
     ) -> tuple[list[PlanDayOut], CostSummaryOut]:
         lookup = places or catalog_place_source(self.db)
         days = self.repo.days_for_itinerary(itinerary.id)
+        plan_meta = (itinerary.preferences or {}).get("_plan_meta")
+        meta_legs = (
+            plan_meta.get("legs")
+            if isinstance(plan_meta, dict) and isinstance(plan_meta.get("legs"), dict)
+            else {}
+        )
 
         days_plan: list[PlanDayOut] = []
         for day in days:
             items = []
             for item in day.items:
                 brief = _maybe_brief(lookup(item.place_id)) if item.place_id else None
+                raw_leg = meta_legs.get(f"{day.day_index}:{item.order}")
+                leg_out = None
+                if isinstance(raw_leg, dict):
+                    try:
+                        leg_out = RouteLegOut.model_validate(raw_leg)
+                    except ValueError:
+                        leg_out = None
                 items.append(
                     PlanItemOut(
                         order=item.order,
@@ -756,9 +789,10 @@ class PlannerService:
                         price_max=item.price_max,
                         confidence=item.confidence or UNVERIFIED,
                         reason=item.note or REASON_UNKNOWN,
+                        leg_from_prev=leg_out,
                     )
                 )
-            days_plan.append(PlanDayOut(day_index=day.day_index, items=items))
+            days_plan.append(PlanDayOut(day_index=day.day_index, intro=day.summary, items=items))
 
         # 单价是每人票价：这里必须按全队人数乘，否则详情显示人均、闸门按总额，
         # 两处口径对不上（3 人票 100 元时详情写 100、预算却扣 300）。
