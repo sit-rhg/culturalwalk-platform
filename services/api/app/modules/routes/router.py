@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Response, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 
 from app.core.db import DbDep
 from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey
@@ -26,6 +26,8 @@ from app.modules.routes.schemas import (
 from app.modules.routes.service import RoutesService
 
 router = APIRouter(prefix="/route-drafts", tags=["drafts"])
+# 公开路线的写操作（目前只有 Fork）挂在 /routes 前缀下；GET /routes 由 community 提供。
+public_router = APIRouter(prefix="/routes", tags=["routes"])
 
 
 def _user_id_of(user: CurrentUser) -> uuid.UUID:
@@ -33,6 +35,33 @@ def _user_id_of(user: CurrentUser) -> uuid.UUID:
         return uuid.UUID(user.id)
     except ValueError as exc:  # token 里的 sub 不是 UUID，等同登录失效
         raise Unauthorized("登录已失效，请重新登录") from exc
+
+
+def _request_id(request: Request) -> str | None:
+    return getattr(request.state, "request_id", None)
+
+
+@public_router.post(
+    "/{route_id}/fork",
+    summary="Fork 已发布路线为新草稿",
+    response_model=RouteDraftOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def fork_route(
+    route_id: uuid.UUID,
+    user: CurrentUserDep,
+    db: DbDep,
+    idempotency_key: IdempotencyKey,
+    request: Request,
+) -> RouteDraftOut:
+    draft = RoutesService(db).fork(
+        route_id=route_id,
+        owner_id=_user_id_of(user),
+        idempotency_key=idempotency_key,
+        actor_username=user.username,
+        request_id=_request_id(request),
+    )
+    return RouteDraftOut.model_validate(draft)
 
 
 @router.get("", summary="我的草稿列表", response_model=RouteDraftListOut)

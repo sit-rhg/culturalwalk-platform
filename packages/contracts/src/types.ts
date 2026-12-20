@@ -1405,6 +1405,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/routes/{route_id}/fork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fork 已发布路线为新草稿
+         * @description 以当前线上版本的不可变快照为蓝本复制一份新草稿（EDITING）。
+         *     作者 fork 自己的路线时新草稿沿用原 route_id（发布后成为该路线的新版本）；
+         *     非作者 fork 公开路线时复制为自己的新路线，route_id 留空，原路线不受影响。
+         *     不存在、未发布或已下线的路线统一返回 404。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description 同一请求重试时带上同一个 key，服务端返回首次结果；8–64 字符。 */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    route_id: components["parameters"]["RouteId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 新草稿 */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RouteDraft"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/routes/{route_id}/versions": {
         parameters: {
             query?: never;

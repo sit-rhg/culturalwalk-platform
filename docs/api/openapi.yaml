@@ -814,6 +814,35 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /routes/{route_id}/fork:
+    post:
+      tags: [routes]
+      summary: Fork 已发布路线为新草稿
+      description: |
+        以当前线上版本的不可变快照为蓝本复制一份新草稿（EDITING）。
+        作者 fork 自己的路线时新草稿沿用原 route_id（发布后成为该路线的新版本）；
+        非作者 fork 公开路线时复制为自己的新路线，route_id 留空，原路线不受影响。
+        不存在、未发布或已下线的路线统一返回 404。
+      parameters:
+        - $ref: "#/components/parameters/RouteId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "201":
+          description: 新草稿
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteDraft" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Validation"
+
   /routes/{route_id}/versions:
     get:
       tags: [routes]
