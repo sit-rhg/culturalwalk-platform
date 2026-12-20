@@ -57,8 +57,25 @@ def _minimal_place(**overrides: object) -> dict[str, object]:
 
 
 def test_dataset_has_thirty_places(places: list[SeedPlace]) -> None:
-    assert len(places) >= 30
+    assert 100 <= len(places) <= 110
     assert len({p.slug for p in places}) == len(places), "slug 是幂等主键的来源，必须唯一"
+
+
+def test_cd05_coverage_and_audit_corrections(places: list[SeedPlace]) -> None:
+    """CD-05：全覆盖长沙 9 区县市、合法来源 URL、并落实勘误（剔除湘乡东山书院与重复楠木厅6号）。"""
+    by_slug = {p.slug: p for p in places}
+    assert {p.district for p in places} == DISTRICTS
+    assert "dongshan-academy" not in by_slug
+    assert "nanmuting-no6" not in by_slug
+    assert by_slug["li-jue-mansion"].district == "开福区"
+    assert by_slug["eighth-route-army-office"].district == "芙蓉区"
+    for p in places:
+        for f in p.facts:
+            assert f.source is not None, f"{p.slug} 存在无来源 fact"
+            if f.source.url is not None:
+                assert f.source.url.startswith(("http://", "https://")), (
+                    f"{p.slug} URL 非法：{f.source.url}"
+                )
 
 
 def test_districts_are_changsha_ones(places: list[SeedPlace]) -> None:
