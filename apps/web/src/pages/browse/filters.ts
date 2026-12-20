@@ -10,6 +10,8 @@ export type BrowseFilters = {
   audience: string
   duration: string
   channel: string
+  budget?: string
+  sort?: string
 }
 
 export const EMPTY_FILTERS: BrowseFilters = {
@@ -18,6 +20,8 @@ export const EMPTY_FILTERS: BrowseFilters = {
   audience: '',
   duration: '',
   channel: '',
+  budget: '',
+  sort: '',
 }
 
 /** 时长区间取值与接口契约一致：0-120 / 120-240 / 240- */
@@ -40,6 +44,21 @@ export const AUDIENCE_OPTIONS = [
   ...AUDIENCE_CHOICES.map((option) => ({ value: option.value as string, label: option.label })),
 ]
 
+/** 人均预算上限（单位：分），对应契约 budget_max */
+export const BUDGET_OPTIONS = [
+  { value: '', label: '全部预算' },
+  { value: '5000', label: '¥50 内' },
+  { value: '10000', label: '¥100 内' },
+  { value: '20000', label: '¥200 内' },
+] as const
+
+/** 排序口径对应契约 sort：默认空即 hot */
+export const SORT_OPTIONS = [
+  { value: '', label: '最热' },
+  { value: 'latest', label: '最新' },
+  { value: 'oldest', label: '最早' },
+] as const
+
 export const THEME_LIMIT = 10
 
 export function hasActiveFilter(filters: BrowseFilters): boolean {
@@ -48,7 +67,9 @@ export function hasActiveFilter(filters: BrowseFilters): boolean {
       filters.theme ||
       filters.audience ||
       filters.duration ||
-      filters.channel,
+      filters.channel ||
+      filters.budget ||
+      filters.sort,
   )
 }
 
@@ -65,6 +86,8 @@ export function buildRouteQuery(
   if (filters.audience) params.set('audience', filters.audience)
   if (filters.duration) params.set('duration', filters.duration)
   if (filters.channel) params.set('channel', filters.channel)
+  if (filters.budget) params.set('budget_max', filters.budget)
+  if (filters.sort) params.set('sort', filters.sort)
   if (cursor) params.set('cursor', cursor)
   params.set('limit', String(limit))
   return params.toString()

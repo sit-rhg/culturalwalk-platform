@@ -121,3 +121,45 @@ export function stepState(index: number, revealed: number): StepState {
   if (index < 0 || index >= revealed) return 'pending'
   return index === revealed - 1 ? 'running' : 'done'
 }
+
+export interface PlanPreset {
+  label: string
+  patch: Partial<PlannerForm>
+}
+
+export const PLAN_PRESETS: readonly PlanPreset[] = [
+  {
+    label: '周末两日历史初访',
+    patch: { days: 2, people: 2, budgetYuan: 800, themes: ['历史', '书院'], pace: 'normal' },
+  },
+  {
+    label: '一日老街市井美食',
+    patch: { days: 1, people: 2, budgetYuan: 300, themes: ['街巷', '市井'] },
+  },
+  {
+    label: '亲子江景轻松游',
+    patch: { days: 1, people: 3, budgetYuan: 500, themes: ['亲子', '江景'], pace: 'relaxed' },
+  },
+  {
+    label: '湘江夜游',
+    patch: {
+      days: 1,
+      people: 2,
+      budgetYuan: 300,
+      themes: ['夜景', '江景'],
+      dayParts: ['afternoon', 'evening'],
+    },
+  },
+]
+
+/** 将灵感预设应用到表单，返回新对象且不原地篡改数组字段 */
+export function applyPreset(form: PlannerForm, preset: PlanPreset): PlannerForm {
+  const { patch } = preset
+  return {
+    ...form,
+    ...patch,
+    dayParts: patch.dayParts ? [...patch.dayParts] : [...form.dayParts],
+    themes: patch.themes ? [...patch.themes] : [...form.themes],
+    transport: patch.transport ? [...patch.transport] : [...form.transport],
+  }
+}

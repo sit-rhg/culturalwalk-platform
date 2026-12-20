@@ -15,6 +15,7 @@ import {
 } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError, api } from '@/shared/api'
+import { resolveRouteCover } from '@/shared/demo-photos'
 import { relativeTime, shortDate } from '@/shared/format'
 import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
@@ -222,177 +223,223 @@ watch(isLoggedIn, (logged) => {
     <template v-else>
       <p v-if="errorText" class="error-text">{{ errorText }}</p>
 
-      <div class="card">
-        <div class="row">
-          <div class="avatar" aria-hidden="true">{{ avatarInitial(me?.username) }}</div>
-          <div class="who">
-            <div class="row who-head">
-              <strong class="name">{{ me?.username }}</strong>
-              <span class="badge">{{ roleLabel(me?.role) }}</span>
-              <button
-                v-if="!editingBio"
-                class="btn ghost small edit-bio-btn"
-                type="button"
-                @click="startEditBio"
-              >
-                编辑简介
-              </button>
-            </div>
-            <div v-if="editingBio" class="bio-editor">
-              <textarea
-                v-model="bioDraft"
-                class="bio-input"
-                aria-label="个人简介"
-                rows="3"
-                maxlength="200"
-                placeholder="介绍一下你喜欢漫步的城市和主题（0–200 字，留空可清空）"
-              ></textarea>
-              <div class="row bio-actions">
-                <span class="muted">{{ bioDraft.length }}/200</span>
-                <div class="row">
-                  <button
-                    class="btn small"
-                    type="button"
-                    :disabled="savingBio"
-                    @click="saveBio"
-                  >
-                    {{ savingBio ? '保存中…' : '保存' }}
-                  </button>
-                  <button
-                    class="btn ghost small"
-                    type="button"
-                    :disabled="savingBio"
-                    @click="cancelEditBio"
-                  >
-                    取消
-                  </button>
-                </div>
+      <div class="me-top-grid">
+        <div class="card profile-card">
+          <div class="row">
+            <div class="avatar" aria-hidden="true">{{ avatarInitial(me?.username) }}</div>
+            <div class="who">
+              <div class="row who-head">
+                <strong class="name">{{ me?.username }}</strong>
+                <span class="badge role-pill">{{ roleLabel(me?.role) }}</span>
+                <button
+                  v-if="!editingBio"
+                  class="btn ghost small edit-bio-btn"
+                  type="button"
+                  @click="startEditBio"
+                >
+                  编辑简介
+                </button>
               </div>
-              <p v-if="bioError" class="error-text">{{ bioError }}</p>
+              <div v-if="editingBio" class="bio-editor">
+                <textarea
+                  v-model="bioDraft"
+                  class="bio-input"
+                  aria-label="个人简介"
+                  rows="3"
+                  maxlength="200"
+                  placeholder="介绍一下你喜欢漫步的城市和主题（0–200 字，留空可清空）"
+                ></textarea>
+                <div class="row bio-actions">
+                  <span class="muted num">{{ bioDraft.length }}/200</span>
+                  <div class="row">
+                    <button
+                      class="btn small"
+                      type="button"
+                      :disabled="savingBio"
+                      @click="saveBio"
+                    >
+                      {{ savingBio ? '保存中…' : '保存' }}
+                    </button>
+                    <button
+                      class="btn ghost small"
+                      type="button"
+                      :disabled="savingBio"
+                      @click="cancelEditBio"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+                <p v-if="bioError" class="error-text">{{ bioError }}</p>
+              </div>
+              <p v-else class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
+              <p v-if="bioNotice" class="ok-text">{{ bioNotice }}</p>
             </div>
-            <p v-else class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
-            <p v-if="bioNotice" class="ok-text">{{ bioNotice }}</p>
+          </div>
+          <div class="row joined-row">
+            <p class="muted joined num">加入于 {{ shortDate(me?.created_at) }}</p>
+            <RouterLink v-if="me?.id" class="public-link" :to="`/users/${me.id}`">
+              查看我的公开主页 →
+            </RouterLink>
           </div>
         </div>
-        <div class="row joined-row">
-          <p class="muted joined">加入于 {{ shortDate(me?.created_at) }}</p>
-          <RouterLink v-if="me?.id" class="public-link" :to="`/users/${me.id}`">
-            查看我的公开主页 →
-          </RouterLink>
+
+        <div class="card stats num">
+          <div class="stat">
+            <strong>{{ stats.published }}</strong>
+            <span class="muted">已发布路线</span>
+          </div>
+          <div class="stat">
+            <strong>{{ stats.comments }}</strong>
+            <span class="muted">收到的评论</span>
+          </div>
         </div>
       </div>
 
-      <div class="card stats">
-        <div class="stat">
-          <strong>{{ stats.published }}</strong>
-          <span class="muted">已发布路线</span>
-        </div>
-        <div class="stat">
-          <strong>{{ stats.comments }}</strong>
-          <span class="muted">收到的评论</span>
-        </div>
-      </div>
-
-      <h3 class="section-title">
-        我的通知
-        <span v-if="unreadCount" class="badge">{{ unreadCount }} 条未读</span>
-      </h3>
-      <p v-if="actionError" class="error-text">{{ actionError }}</p>
-      <EmptyState v-if="!notifications.length" title="还没有通知" hint="审核结果会在这里提醒你" />
-      <ul v-else class="list">
-        <li
-          v-for="item in notifications"
-          :key="item.id"
-          class="card notice"
-          :class="{ unread: isUnread(item) }"
-        >
-          <div class="row notice-head">
-            <span v-if="isUnread(item)" class="dot" aria-label="未读" />
-            <strong>{{ notificationKindLabel(item.type) }}</strong>
-            <span class="muted">{{ relativeTime(item.created_at) }}</span>
-          </div>
-          <p v-if="payloadText(item.payload, 'title')" class="notice-title">
-            {{ payloadText(item.payload, 'title') }}
-          </p>
-          <p v-if="payloadText(item.payload, 'reason')" class="notice-reason">
-            理由：{{ payloadText(item.payload, 'reason') }}
-          </p>
-          <button
-            v-if="isUnread(item)"
-            class="btn ghost small"
-            type="button"
-            :disabled="markingId === item.id"
-            @click="markRead(item)"
-          >
-            {{ markingId === item.id ? '处理中…' : '标为已读' }}
-          </button>
-          <span v-else class="muted read-flag">已读</span>
-        </li>
-      </ul>
-
-      <h3 class="section-title">
-        我的行程
-        <RouterLink v-if="plans.length" class="section-more" to="/planner">全部</RouterLink>
-      </h3>
-      <EmptyState v-if="!plans.length" title="还没有规划行程" hint="让四位助手帮你排一版文化漫游">
-        <RouterLink class="btn small" to="/planner">去规划</RouterLink>
-      </EmptyState>
-      <ul v-else class="list">
-        <li v-for="item in plans" :key="item.id" class="card plan-card">
-          <div class="plan-main">
-            <div class="row plan-head">
-              <strong>{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
-              <span class="badge">{{ planStateLabel(item.state) }}</span>
-            </div>
-            <p class="muted plan-meta">
-              预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
-            </p>
-          </div>
-          <div class="row plan-actions">
-            <RouterLink class="btn ghost small" :to="`/planner?planId=${item.id}`">查看</RouterLink>
-            <button
-              class="btn ghost small"
-              type="button"
-              :disabled="deletingPlanId === item.id"
-              @click="removePlan(item.id)"
+      <div class="me-columns">
+        <div class="me-col">
+          <h3 class="section-title">
+            我的通知
+            <span v-if="unreadCount" class="badge unread-badge num">{{ unreadCount }} 条未读</span>
+          </h3>
+          <p v-if="actionError" class="error-text">{{ actionError }}</p>
+          <EmptyState v-if="!notifications.length" title="还没有通知" hint="审核结果会在这里提醒你" />
+          <ul v-else class="list">
+            <li
+              v-for="item in notifications"
+              :key="item.id"
+              class="card notice"
+              :class="{ unread: isUnread(item) }"
             >
-              {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
-            </button>
-          </div>
-        </li>
-      </ul>
+              <div class="row notice-head">
+                <span v-if="isUnread(item)" class="dot" aria-label="未读" />
+                <strong>{{ notificationKindLabel(item.type) }}</strong>
+                <span class="muted">{{ relativeTime(item.created_at) }}</span>
+              </div>
+              <p v-if="payloadText(item.payload, 'title')" class="notice-title">
+                {{ payloadText(item.payload, 'title') }}
+              </p>
+              <p v-if="payloadText(item.payload, 'reason')" class="notice-reason">
+                理由：{{ payloadText(item.payload, 'reason') }}
+              </p>
+              <button
+                v-if="isUnread(item)"
+                class="btn ghost small"
+                type="button"
+                :disabled="markingId === item.id"
+                @click="markRead(item)"
+              >
+                {{ markingId === item.id ? '处理中…' : '标为已读' }}
+              </button>
+              <span v-else class="muted read-flag">已读</span>
+            </li>
+          </ul>
+        </div>
 
-      <h3 class="section-title">已发布路线</h3>
-      <EmptyState
-        v-if="!routeCards.length"
-        :title="EMPTY_ROUTES"
-        hint="写一条路线，把走过的巷子留给别人"
-      >
-        <RouterLink class="btn small" to="/authoring">去创作</RouterLink>
-      </EmptyState>
-      <ul v-else class="list">
-        <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
-          <RouterLink class="route-link" :to="`/routes/${card.route.id}`">
-            <strong>{{ card.route.title }}</strong>
-            <p class="muted">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
-            <p class="muted">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
-          </RouterLink>
-        </li>
-      </ul>
+        <div class="me-col">
+          <h3 class="section-title">
+            我的行程
+            <RouterLink v-if="plans.length" class="section-more" to="/planner">全部</RouterLink>
+          </h3>
+          <EmptyState v-if="!plans.length" title="还没有规划行程" hint="让四位助手帮你排一版文化漫游">
+            <RouterLink class="btn small" to="/planner">去规划</RouterLink>
+          </EmptyState>
+          <ul v-else class="list">
+            <li v-for="item in plans" :key="item.id" class="card plan-card">
+              <div class="plan-main">
+                <div class="row plan-head">
+                  <strong class="num">{{ cityName(item.city) }} · {{ item.days }} 天 · {{ item.people }} 人</strong>
+                  <span class="badge">{{ planStateLabel(item.state) }}</span>
+                </div>
+                <p class="muted plan-meta num">
+                  预算 {{ budgetYuan(item.budget_total) }} · {{ relativeTime(item.created_at) }}
+                </p>
+              </div>
+              <div class="row plan-actions">
+                <RouterLink class="btn ghost small" :to="`/planner?planId=${item.id}`">查看</RouterLink>
+                <button
+                  class="btn ghost small"
+                  type="button"
+                  :disabled="deletingPlanId === item.id"
+                  @click="removePlan(item.id)"
+                >
+                  {{ deletingPlanId === item.id ? '删除中…' : '删除' }}
+                </button>
+              </div>
+            </li>
+          </ul>
 
-      <RouterLink v-if="showAdmin" class="btn ghost admin-entry" to="/admin">审核队列</RouterLink>
+          <h3 class="section-title">已发布路线</h3>
+          <EmptyState
+            v-if="!routeCards.length"
+            :title="EMPTY_ROUTES"
+            hint="写一条路线，把走过的巷子留给别人"
+          >
+            <RouterLink class="btn small" to="/authoring">去创作</RouterLink>
+          </EmptyState>
+          <ul v-else class="list">
+            <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
+              <RouterLink class="route-link route-media-row" :to="`/routes/${card.route.id}`">
+                <img
+                  :src="resolveRouteCover({ id: card.route.id, title: card.route.title, coverUrl: card.route.cover_url, tags: card.route.theme_tags ?? [] })"
+                  alt=""
+                  class="mini-route-cover"
+                  loading="lazy"
+                />
+                <div class="route-copy">
+                  <strong>{{ card.route.title }}</strong>
+                  <p class="muted num">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
+                  <p class="muted num">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
+                </div>
+              </RouterLink>
+            </li>
+          </ul>
+        </div>
+      </div>
 
-      <button class="btn ghost logout" type="button" :disabled="loggingOut" @click="handleLogout">
-        {{ loggingOut ? '退出中…' : '退出登录' }}
-      </button>
+      <div class="account-foot">
+        <RouterLink v-if="showAdmin" class="btn ghost admin-entry" to="/admin">审核队列</RouterLink>
+        <button class="btn ghost logout" type="button" :disabled="loggingOut" @click="handleLogout">
+          {{ loggingOut ? '退出中…' : '退出登录' }}
+        </button>
+      </div>
     </template>
   </div>
 </template>
 
 <style scoped>
 .page-title {
-  font-size: 18px;
   margin: 0 0 12px;
+}
+
+.me-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.me-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.me-col {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .me-top-grid,
+  .me-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
+.profile-card,
+.stats {
+  margin-bottom: 0;
 }
 
 .avatar {
@@ -400,7 +447,7 @@ watch(isLoggedIn, (logged) => {
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  background: var(--brand);
+  background: linear-gradient(135deg, var(--brand), var(--night));
   color: #fff;
   font-size: 20px;
   font-weight: 600;
@@ -422,6 +469,12 @@ watch(isLoggedIn, (logged) => {
   flex-wrap: wrap;
 }
 
+.role-pill,
+.unread-badge {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
 .edit-bio-btn {
   margin-left: auto;
 }
@@ -437,10 +490,16 @@ watch(isLoggedIn, (logged) => {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px;
+  border-radius: 10px;
+  padding: 8px 10px;
   font: inherit;
   resize: vertical;
+}
+
+.bio-input:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
 }
 
 .bio-actions {
@@ -449,7 +508,7 @@ watch(isLoggedIn, (logged) => {
 }
 
 .ok-text {
-  color: #2f7d4f;
+  color: var(--ok);
   font-size: 13px;
 }
 
@@ -463,6 +522,7 @@ watch(isLoggedIn, (logged) => {
 
 .public-link {
   font-size: 13px;
+  font-weight: 500;
   color: var(--brand);
 }
 
@@ -486,6 +546,7 @@ watch(isLoggedIn, (logged) => {
 .stats {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  align-items: center;
   text-align: center;
 }
 
@@ -496,7 +557,7 @@ watch(isLoggedIn, (logged) => {
 }
 
 .stat strong {
-  font-size: 20px;
+  font-size: 22px;
   color: var(--brand);
 }
 
@@ -524,14 +585,14 @@ watch(isLoggedIn, (logged) => {
 }
 
 .notice.unread {
-  border-color: var(--brand);
-  background: #fffaf6;
+  border-color: rgba(37, 99, 235, 0.35);
+  background: var(--brand-soft);
 }
 
 .notice-title,
 .notice-reason {
   margin: 8px 0 0;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .notice-reason {
@@ -552,6 +613,25 @@ watch(isLoggedIn, (logged) => {
   display: block;
 }
 
+.route-media-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mini-route-cover {
+  width: 92px;
+  height: 64px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.route-copy {
+  min-width: 0;
+  flex: 1;
+}
+
 .route-link p {
   margin: 6px 0 0;
 }
@@ -559,7 +639,7 @@ watch(isLoggedIn, (logged) => {
 .section-more {
   margin-left: 8px;
   font-size: 13px;
-  font-weight: 400;
+  font-weight: 500;
   color: var(--brand);
 }
 
@@ -589,15 +669,12 @@ watch(isLoggedIn, (logged) => {
   gap: 6px;
 }
 
-.admin-entry,
-.logout {
-  display: block;
-  width: 100%;
-  text-align: center;
-  margin-top: 16px;
-}
-
-.logout {
-  margin-bottom: 8px;
+.account-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }
 </style>

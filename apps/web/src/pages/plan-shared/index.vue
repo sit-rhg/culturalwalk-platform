@@ -8,6 +8,7 @@ import { errorMessage as readError } from '@/api/adapters'
 import { fetchSharedPlan } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import { ApiError } from '@/shared/api'
+import { resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import {
   confidenceLabel,
   costText as costTextOf,
@@ -82,8 +83,13 @@ watch(token, load)
 
 <template>
   <div class="shared-plan">
-    <h2>分享行程</h2>
-    <p class="muted">通过公开链接只读查看行程安排与费用区间。</p>
+    <div class="studio-head">
+      <div class="studio-head-main">
+        <h2>分享行程</h2>
+        <p class="muted">通过公开链接只读查看行程安排与费用区间。</p>
+      </div>
+      <RouterLink class="btn ghost small" to="/planner">我也要规划行程</RouterLink>
+    </div>
 
     <div v-if="loading" class="card">
       <Skeleton :lines="5" />
@@ -99,18 +105,18 @@ watch(token, load)
     </div>
 
     <div v-else-if="plan" class="stack">
-      <header class="card">
+      <header class="card shared-hero">
         <div class="row spread">
           <p class="section-title flush">
             {{ cityText }} {{ plan.days }} 日文化行程
           </p>
-          <span class="badge">{{ plan.people }} 人 · 预算 {{ budgetText }}</span>
+          <span class="badge num">{{ plan.people }} 人 · 预算 {{ budgetText }}</span>
         </div>
-        <p class="meta">费用估算：<strong>{{ costText }}</strong></p>
+        <p class="meta num">费用估算：<strong>{{ costText }}</strong></p>
         <p v-if="unknownCount" class="muted">其中 {{ unknownCount }} 个点位价格待核实</p>
-        <p class="muted">生成于 {{ shortDate(plan.created_at) }}</p>
+        <p class="muted num">生成于 {{ shortDate(plan.created_at) }}</p>
         <div class="row actions">
-          <RouterLink class="btn small" to="/planner">我也要规划行程</RouterLink>
+          <RouterLink class="btn small" to="/planner">定制同款行程</RouterLink>
           <RouterLink class="btn ghost small" to="/">返回发现页</RouterLink>
         </div>
       </header>
@@ -118,26 +124,38 @@ watch(token, load)
       <EmptyState v-if="!days.length" title="这份行程暂无排期" />
 
       <section v-for="day in days" :key="day.day_index" class="card">
-        <p class="section-title flush">第 {{ day.day_index }} 天</p>
+        <div class="row spread day-head">
+          <p class="section-title flush">第 {{ day.day_index }} 天</p>
+          <span class="badge num">{{ day.items.length }} 站</span>
+        </div>
         <ol class="items">
           <li
             v-for="(item, index) in day.items"
             :key="`${day.day_index}-${item.order ?? index}`"
-            class="item"
+            class="item item-with-shot"
           >
-            <div class="row item-head">
-              <span class="order mono">{{ item.order ?? index + 1 }}</span>
-              <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-              <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
-              <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                {{ confidenceLabel(item.confidence) }}
-              </span>
+            <div class="item-body">
+              <div class="row item-head">
+                <span class="order num">{{ item.order ?? index + 1 }}</span>
+                <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
+                <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                  {{ confidenceLabel(item.confidence) }}
+                </span>
+              </div>
+              <p class="muted meta num">
+                {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                {{ moneyRange(item.price_min, item.price_max) }}
+              </p>
+              <p v-if="item.reason" class="reason">{{ item.reason }}</p>
             </div>
-            <p class="muted meta">
-              {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-              {{ moneyRange(item.price_min, item.price_max) }}
-            </p>
-            <p v-if="item.reason" class="reason">{{ item.reason }}</p>
+            <img
+              v-if="resolvePlacePrimaryPhoto(item.place?.name)"
+              :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+              alt=""
+              class="shared-stop-shot"
+              loading="lazy"
+            />
           </li>
         </ol>
       </section>
@@ -146,15 +164,29 @@ watch(token, load)
 </template>
 
 <style scoped>
+.shared-plan {
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.shared-hero {
+  background: linear-gradient(135deg, #eff6ff 0%, #ffffff 65%);
+  border-color: rgba(37, 99, 235, 0.2);
+}
+
 .section-title.flush {
   margin: 0;
 }
 
 .row.spread {
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.day-head {
+  margin-bottom: 10px;
 }
 
 .actions {
@@ -164,30 +196,59 @@ watch(token, load)
 
 .item-head {
   flex-wrap: wrap;
+  gap: 8px;
 }
 
 .items {
   list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .item {
-  border-top: 1px dashed var(--line);
-  padding-top: 10px;
+  margin-left: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--line-soft);
 }
 
-.item:first-child {
-  border-top: none;
-  padding-top: 0;
+.item-with-shot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.shared-stop-shot {
+  width: 104px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
 }
 
 .order {
-  color: var(--muted);
-  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--night);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 650;
 }
 
 .meta {
@@ -197,21 +258,21 @@ watch(token, load)
 .reason {
   margin: 4px 0 0;
   font-size: 13px;
-  color: var(--ink);
+  color: var(--ink-2);
 }
 
 .conf-verified {
-  background: #e6f2e9;
-  color: #2f6b40;
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .conf-likely {
-  background: #f6efe0;
-  color: #7a5c1e;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .conf-unverified {
-  background: #f7e7e5;
-  color: #8c3b2e;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 </style>

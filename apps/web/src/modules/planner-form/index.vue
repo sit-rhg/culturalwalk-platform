@@ -72,7 +72,7 @@ function onSubmit(): void {
 </script>
 
 <template>
-  <form class="card" novalidate @submit.prevent="onSubmit">
+  <form class="card planner-form" novalidate @submit.prevent="onSubmit">
     <div class="grid">
       <div class="field">
         <label class="label" for="planner-city">城市</label>
@@ -93,7 +93,7 @@ function onSubmit(): void {
         <label class="label" for="planner-days">天数（{{ DAYS_MIN }}-{{ DAYS_MAX }}）</label>
         <input
           id="planner-days"
-          class="input"
+          class="input num"
           type="number"
           :min="DAYS_MIN"
           :max="DAYS_MAX"
@@ -108,7 +108,7 @@ function onSubmit(): void {
         <label class="label" for="planner-people">人数（{{ PEOPLE_MIN }}-{{ PEOPLE_MAX }}）</label>
         <input
           id="planner-people"
-          class="input"
+          class="input num"
           type="number"
           :min="PEOPLE_MIN"
           :max="PEOPLE_MAX"
@@ -123,7 +123,7 @@ function onSubmit(): void {
         <label class="label" for="planner-budget">总预算（元）</label>
         <input
           id="planner-budget"
-          class="input"
+          class="input num"
           type="number"
           min="1"
           step="1"
@@ -131,7 +131,7 @@ function onSubmit(): void {
           :disabled="disabled"
           @input="patch({ budgetYuan: readNumber($event) })"
         />
-        <span class="muted">全队总额，提交时按分计算</span>
+        <span class="muted hint-line">全队总额，提交时按分计算</span>
       </div>
     </div>
 
@@ -147,7 +147,7 @@ function onSubmit(): void {
 
     <div class="field">
       <span class="label">出行时段</span>
-      <div class="chips">
+      <div class="segmented-chips">
         <button
           v-for="part in DAY_PART_OPTIONS"
           :key="part.value"
@@ -202,7 +202,12 @@ function onSubmit(): void {
     <div class="field">
       <span class="label">节奏</span>
       <div class="radios">
-        <label v-for="option in PACE_OPTIONS" :key="option.value" class="radio">
+        <label
+          v-for="option in PACE_OPTIONS"
+          :key="option.value"
+          class="radio"
+          :class="{ selected: modelValue.pace === option.value }"
+        >
           <input
             type="radio"
             name="planner-pace"
@@ -231,42 +236,88 @@ function onSubmit(): void {
 
     <p v-if="errorText" class="error-text" role="alert">{{ errorText }}</p>
 
-    <button class="btn" type="submit" :disabled="disabled">开始规划</button>
+    <button class="btn submit-btn" type="submit" :disabled="disabled">开始规划</button>
   </form>
 </template>
 
 <style scoped>
+.planner-form {
+  padding: 15px 16px;
+}
+
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 0 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+
+.hint-line {
+  font-size: 11.5px;
 }
 
 .checkbox {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   margin-bottom: 12px;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
   cursor: pointer;
 }
 
+.segmented-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.segmented-chips .chip {
+  justify-content: center;
+}
+
 .radios {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .radio {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 14px;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.radio.selected {
+  background: var(--brand-soft);
+  border-color: rgba(37, 99, 235, 0.45);
+  color: var(--brand);
+}
+
+.radio input {
+  accent-color: var(--brand);
+  margin: 0;
 }
 
 .chip:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.submit-btn {
+  width: 100%;
+  height: 38px;
+  font-weight: 600;
 }
 </style>

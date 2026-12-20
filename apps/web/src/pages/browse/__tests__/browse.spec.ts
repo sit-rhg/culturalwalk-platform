@@ -39,6 +39,14 @@ describe('buildRouteQuery', () => {
   it('加载更多时带上 cursor', () => {
     expect(new URLSearchParams(buildRouteQuery(EMPTY_FILTERS, '6', 6)).get('cursor')).toBe('6')
   })
+
+  it('预算上限与排序只在非空时拼入 budget_max / sort', () => {
+    const query = buildRouteQuery({ ...EMPTY_FILTERS, budget: '10000', sort: 'latest' }, null, 9)
+    const params = new URLSearchParams(query)
+    expect(params.get('budget_max')).toBe('10000')
+    expect(params.get('sort')).toBe('latest')
+    expect(params.get('limit')).toBe('9')
+  })
 })
 
 describe('hasActiveFilter', () => {
@@ -50,6 +58,8 @@ describe('hasActiveFilter', () => {
     expect(hasActiveFilter({ ...EMPTY_FILTERS, duration: '0-120' })).toBe(true)
     expect(hasActiveFilter({ ...EMPTY_FILTERS, channel: 'user' })).toBe(true)
     expect(hasActiveFilter({ ...EMPTY_FILTERS, audience: 'senior' })).toBe(true)
+    expect(hasActiveFilter({ ...EMPTY_FILTERS, budget: '5000' })).toBe(true)
+    expect(hasActiveFilter({ ...EMPTY_FILTERS, sort: 'latest' })).toBe(true)
   })
 })
 

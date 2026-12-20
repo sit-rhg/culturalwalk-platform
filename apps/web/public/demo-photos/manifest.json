@@ -1,0 +1,119 @@
+{
+  "routes": {
+    "山水洲城：岳麓书院—橘子洲—太平老街": "/demo-photos/routes/route-01.webp",
+    "老城文脉：天心阁—湖南博物院—潮宗街": "/demo-photos/routes/route-02.webp",
+    "马王堆与潮宗街：一天读长沙": "/demo-photos/routes/route-03.webp",
+    "登天心阁，望湘江北去": "/demo-photos/routes/route-04.webp",
+    "从博物院到太平老街：文物里的市井": "/demo-photos/routes/route-05.webp",
+    "湘江夜：橘子洲头与太平街的灯": "/demo-photos/routes/route-06.webp",
+    "太平街到潮宗街：两条老街的午后": "/demo-photos/routes/route-07.webp",
+    "潮宗街的旧墙与新店": "/demo-photos/routes/route-08.webp",
+    "岳麓山脚的一整天：书院、江洲与日落": "/demo-photos/routes/route-09.webp",
+    "城墙上的近代史：天心阁与潮宗街": "/demo-photos/routes/route-10.webp",
+    "老城漫步：太平老街—潮宗街—天心阁": "/demo-photos/routes/route-11.webp"
+  },
+  "places": {
+    "yuelu-academy": [
+      "/demo-photos/places/yuelu-academy.webp",
+      "/demo-photos/places/yuelu-academy-2.webp",
+      "/demo-photos/places/yuelu-academy-3.webp"
+    ],
+    "orange-isle": [
+      "/demo-photos/places/orange-isle.webp",
+      "/demo-photos/places/orange-isle-2.webp",
+      "/demo-photos/places/orange-isle-3.webp"
+    ],
+    "taiping-street": [
+      "/demo-photos/places/taiping-street.webp",
+      "/demo-photos/places/taiping-street-2.webp",
+      "/demo-photos/places/taiping-street-3.webp"
+    ],
+    "hunan-museum": [
+      "/demo-photos/places/hunan-museum.webp",
+      "/demo-photos/places/hunan-museum-2.webp",
+      "/demo-photos/places/hunan-museum-3.webp"
+    ],
+    "tianxin-pavilion": [
+      "/demo-photos/places/tianxin-pavilion.webp",
+      "/demo-photos/places/tianxin-pavilion-2.webp",
+      "/demo-photos/places/tianxin-pavilion-3.webp"
+    ],
+    "chaozong-street": [
+      "/demo-photos/places/chaozong-street.webp",
+      "/demo-photos/places/chaozong-street-2.webp",
+      "/demo-photos/places/chaozong-street-3.webp"
+    ],
+    "aiwan-pavilion": [
+      "/demo-photos/places/aiwan-pavilion.webp"
+    ],
+    "lushan-temple": [
+      "/demo-photos/places/lushan-temple.webp"
+    ],
+    "yunlu-palace": [
+      "/demo-photos/places/yunlu-palace.webp"
+    ],
+    "hunan-university": [
+      "/demo-photos/places/hunan-university.webp"
+    ],
+    "jia-yi-residence": [
+      "/demo-photos/places/jia-yi-residence.webp"
+    ],
+    "huogong-palace": [
+      "/demo-photos/places/huogong-palace.webp"
+    ],
+    "jiandu-museum": [
+      "/demo-photos/places/jiandu-museum.webp"
+    ],
+    "first-normal": [
+      "/demo-photos/places/first-normal.webp"
+    ],
+    "baisha-well": [
+      "/demo-photos/places/baisha-well.webp"
+    ],
+    "dufu-pavilion": [
+      "/demo-photos/places/dufu-pavilion.webp"
+    ],
+    "kaifu-temple": [
+      "/demo-photos/places/kaifu-temple.webp"
+    ],
+    "martyrs-park": [
+      "/demo-photos/places/martyrs-park.webp"
+    ],
+    "qingshuitang": [
+      "/demo-photos/places/qingshuitang.webp"
+    ],
+    "chuanshan-society": [
+      "/demo-photos/places/chuanshan-society.webp"
+    ],
+    "hualongchi": [
+      "/demo-photos/places/hualongchi.webp"
+    ],
+    "dingwangtai": [
+      "/demo-photos/places/dingwangtai.webp"
+    ],
+    "tongguan-kiln": [
+      "/demo-photos/places/tongguan-kiln.webp"
+    ],
+    "jinggang-town": [
+      "/demo-photos/places/jinggang-town.webp"
+    ],
+    "huangxing-residence": [
+      "/demo-photos/places/huangxing-residence.webp"
+    ],
+    "tianhan-residence": [
+      "/demo-photos/places/tianhan-residence.webp"
+    ],
+    "wenjiashi": [
+      "/demo-photos/places/wenjiashi.webp"
+    ],
+    "tan-sitong-residence": [
+      "/demo-photos/places/tan-sitong-residence.webp"
+    ],
+    "liushaoqi-residence": [
+      "/demo-photos/places/liushaoqi-residence.webp"
+    ],
+    "tanheli-site": [
+      "/demo-photos/places/tanheli-site.webp"
+    ]
+  }
+}

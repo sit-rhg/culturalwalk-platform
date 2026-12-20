@@ -99,21 +99,21 @@ function cellClass(kind: DiffKind, side: 'left' | 'right'): string {
 }
 
 .same {
-  background: #faf8f5;
+  background: #f8fafc;
   color: var(--muted);
 }
 
 .del {
-  background: #fdecec;
-  color: #8a1d18;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .add {
-  background: #e9f7ec;
-  color: #14622a;
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .blank {
-  background: #fff;
+  background: var(--surface);
 }
 </style>

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  PLAN_PRESETS,
+  applyPreset,
   defaultForm,
   stepState,
   toPlanInput,
@@ -77,5 +79,21 @@ describe('stepState', () => {
     expect(stepState(0, 2)).toBe('done')
     expect(stepState(1, 2)).toBe('running')
     expect(stepState(2, 2)).toBe('pending')
+  })
+})
+
+describe('applyPreset', () => {
+  it('只覆盖预设给出的字段，保留其余字段且不原地改原表单', () => {
+    const base = form({ startPoint: '五一广场', includeLodging: true, pace: 'packed' })
+    const next = applyPreset(base, PLAN_PRESETS[1]) // 一日老街市井美食（未指定 pace）
+    expect(next.days).toBe(1)
+    expect(next.budgetYuan).toBe(300)
+    expect(next.themes).toEqual(['街巷', '市井'])
+    expect(next.pace).toBe('packed')
+    expect(next.startPoint).toBe('五一广场')
+    expect(next.includeLodging).toBe(true)
+    next.themes.push('夜景')
+    expect(PLAN_PRESETS[1].patch.themes).toEqual(['街巷', '市井'])
+    expect(base.themes).toEqual([])
   })
 })
