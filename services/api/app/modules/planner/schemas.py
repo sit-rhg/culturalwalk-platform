@@ -173,6 +173,7 @@ class PlanStepOut(BaseModel):
     agent: str
     status: str
     duration_ms: int | None = None
+    degraded: bool = False
 
 
 class PlaceBriefOut(BaseModel):
@@ -259,6 +260,8 @@ class PlanDetailOut(PlanOut):
     days_plan 是逐日安排，cost 是费用汇总（PL-06）。
     """
 
+    degraded: bool = False
+    degraded_reason: str | None = None
     steps: list[PlanStepOut] = Field(default_factory=list)
     cost: CostSummaryOut = Field(default_factory=CostSummaryOut)
     days_plan: list[PlanDayOut] = Field(default_factory=list)
@@ -294,6 +297,8 @@ class SharedPlanDetailOut(BaseModel):
     cost: CostSummaryOut = Field(default_factory=CostSummaryOut)
     days_plan: list[PlanDayOut] = Field(default_factory=list)
     created_at: datetime
+    degraded: bool = False
+    degraded_reason: str | None = None
 
     @field_validator("created_at", mode="before")
     @classmethod

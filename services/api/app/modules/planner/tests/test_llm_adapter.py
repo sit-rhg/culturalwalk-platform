@@ -389,7 +389,8 @@ def test_orchestrator_marks_degraded_step_and_run() -> None:
     by_agent = {step.agent: step for step in result.steps}
     assert by_agent[AgentName.RESEARCHER].degraded is False
     assert by_agent[AgentName.PLANNER].degraded is True
-    assert by_agent[AgentName.CRITIC].degraded is True  # 标记一旦打上，后续步骤同样受影响
+    assert by_agent[AgentName.CRITIC].degraded is False  # CD-10：步级隔离，不向下游串染
+    assert by_agent[AgentName.VERIFIER].degraded is False
     assert all(step.status is AgentStepStatus.DONE for step in result.steps)
 
 
@@ -415,4 +416,5 @@ def test_orchestrator_failed_step_keeps_degraded_mark() -> None:
     assert result.degraded is True
     assert result.failed_step is not None
     assert result.failed_step.agent is AgentName.CRITIC
-    assert result.failed_step.degraded is True
+    assert result.failed_step.degraded is False
+    assert result.steps[0].degraded is True

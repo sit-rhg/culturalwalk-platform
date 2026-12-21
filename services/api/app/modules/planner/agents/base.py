@@ -60,6 +60,7 @@ class PlanContext:
     day_intros: dict[int, str] = field(default_factory=dict)
     critic_feedback: list[dict[str, object]] = field(default_factory=list)
     critic_round: int = 0
+    ux_reviewed: bool = False
     step_degraded: dict[str, bool] = field(default_factory=dict)
     degraded_reasons: list[str] = field(default_factory=list)
     # 有岗位用了「降级兜底」（LLM 连不上，退回固定结果）就置 True。

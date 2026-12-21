@@ -2840,12 +2840,17 @@ export interface components {
             created_at?: string;
         };
         PlanDetail: components["schemas"]["Plan"] & {
+            /** @description 本次生成是否触发了 LLM 或地图估算降级兜底 */
+            degraded?: boolean;
+            /** @description 降级原因摘要（如 llm_fallback / map_estimated） */
+            degraded_reason?: string | null;
             steps?: {
                 /** @enum {string} */
                 agent?: "researcher" | "planner" | "critic" | "verifier";
                 /** @enum {string} */
                 status?: "pending" | "running" | "done" | "failed";
                 duration_ms?: number | null;
+                degraded?: boolean;
             }[];
             cost?: components["schemas"]["CostSummary"];
             days_plan?: {
@@ -2899,6 +2904,8 @@ export interface components {
             }[];
             /** Format: date-time */
             created_at: string;
+            degraded?: boolean;
+            degraded_reason?: string | null;
         };
         MediaIntent: {
             /** Format: uuid */
