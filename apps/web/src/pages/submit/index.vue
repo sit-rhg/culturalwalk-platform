@@ -16,7 +16,7 @@ import {
   canSubmit,
   canWithdraw,
   draftCostLabel,
-  latestReviewReason,
+  latestReviewNotice,
   markSubmitted,
   markWithdrawn,
   nodeCountLabel,
@@ -32,7 +32,11 @@ const drafts = ref<Draft[]>([])
 const loading = ref(true)
 const listError = ref('')
 const successText = ref('')
-const reviewReason = ref<string | null>(null)
+const notifications = ref<Schemas['Notification'][]>([])
+const reviewDismissed = ref(false)
+const reviewNotice = computed(() =>
+  reviewDismissed.value ? null : latestReviewNotice(notifications.value, drafts.value),
+)
 
 const details = ref<Record<string, RouteDraftDetail>>({})
 const detailLoading = ref<Record<string, boolean>>({})
@@ -71,9 +75,10 @@ async function loadDrafts(quiet = false): Promise<void> {
 async function loadReviewReason(): Promise<void> {
   try {
     const data = await api.get<{ items: Schemas['Notification'][] }>('/notifications')
-    reviewReason.value = latestReviewReason(data.items ?? [])
+    notifications.value = data.items ?? []
+    reviewDismissed.value = false
   } catch {
-    reviewReason.value = null
+    notifications.value = []
   }
 }
 
@@ -177,12 +182,18 @@ onMounted(() => {
         <button class="btn ghost small" type="button" @click="successText = ''">知道了</button>
       </div>
 
-      <div v-if="reviewReason" class="card reason-card">
-        <div class="row">
-          <span class="badge state-changes">已退回</span>
-          <span class="muted">审核编辑的退回理由</span>
+      <div v-if="reviewNotice" class="card reason-card">
+        <div class="reason-head">
+          <div class="row">
+            <span class="badge state-changes">{{ reviewNotice.isRejected ? '已拒绝' : '已退回' }}</span>
+            <span class="muted">
+              <template v-if="reviewNotice.draftTitle">「{{ reviewNotice.draftTitle }}」</template>
+              审核编辑的{{ reviewNotice.isRejected ? '拒绝' : '退回' }}理由
+            </span>
+          </div>
+          <button class="btn ghost small" type="button" @click="reviewDismissed = true">知道了</button>
         </div>
-        <p class="reason-text">{{ reviewReason }}</p>
+        <p class="reason-text">{{ reviewNotice.reason }}</p>
       </div>
 
       <div v-if="loading" class="draft-grid">
@@ -323,6 +334,14 @@ onMounted(() => {
 .reason-card {
   border-color: rgba(217, 119, 6, 0.35);
   background: var(--amber-soft);
+}
+
+.reason-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .reason-text {

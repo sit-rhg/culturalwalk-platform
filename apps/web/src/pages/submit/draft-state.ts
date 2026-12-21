@@ -71,9 +71,15 @@ export function nodeCountLabel(nodes: readonly unknown[] | null | undefined): st
   return count > 0 ? `${count} 个节点` : '还没有节点'
 }
 
-/** 退回/拒绝理由同时识别 review_request_changes 与 review_rejected，优先未读且取最新一条。 */
-export function latestReviewReason(items: readonly Notification[]): string | null {
-  const hits = items
+export interface ReviewNotice {
+  reason: string
+  draftTitle: string | null
+  isRejected: boolean
+  unread: boolean
+}
+
+function sortedReviewHits(items: readonly Notification[]): Notification[] {
+  return items
     .filter((item) => item.type === 'review_request_changes' || item.type === 'review_rejected')
     .filter((item) => typeof item.payload?.reason === 'string' && item.payload.reason.trim().length > 0)
     .slice()
@@ -83,8 +89,47 @@ export function latestReviewReason(items: readonly Notification[]): string | nul
       if (aUnread !== bUnread) return aUnread - bUnread
       return (b.created_at ?? '').localeCompare(a.created_at ?? '')
     })
-  const reason = hits[0]?.payload?.reason
+}
+
+/** 退回/拒绝理由同时识别 review_request_changes 与 review_rejected，优先未读且取最新一条。 */
+export function latestReviewReason(items: readonly Notification[]): string | null {
+  const reason = sortedReviewHits(items)[0]?.payload?.reason
   if (typeof reason !== 'string') return null
   const trimmed = reason.trim()
   return trimmed ? trimmed : null
+}
+
+/**
+ * 供投稿页横幅展示的结构化退回/拒绝提醒：
+ * - 未读通知总是展示，区分「已拒绝」与「已退回」，并尽量附带草稿标题；
+ * - 若所有退回/拒绝通知均已读且作者名下已无任何 EDITING 草稿，则不再常驻旧横幅。
+ */
+export function latestReviewNotice(
+  items: readonly Notification[],
+  drafts?: readonly Draft[],
+): ReviewNotice | null {
+  const hit = sortedReviewHits(items)[0]
+  if (!hit) return null
+  const rawReason = hit.payload?.reason
+  if (typeof rawReason !== 'string' || !rawReason.trim()) return null
+
+  const unread = !hit.read_at
+  if (!unread && drafts && drafts.every((draft) => draft.state !== 'EDITING')) {
+    return null
+  }
+
+  const payloadTitle = typeof hit.payload?.title === 'string' ? hit.payload.title.trim() : ''
+  const payloadDraftId = typeof hit.payload?.draft_id === 'string' ? hit.payload.draft_id : ''
+  const matchedDraft =
+    !payloadTitle && payloadDraftId && drafts
+      ? drafts.find((draft) => draft.id === payloadDraftId)
+      : undefined
+  const draftTitle = payloadTitle || matchedDraft?.title?.trim() || null
+
+  return {
+    reason: rawReason.trim(),
+    draftTitle,
+    isRejected: hit.type === 'review_rejected',
+    unread,
+  }
 }

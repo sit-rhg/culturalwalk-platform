@@ -15,7 +15,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.modules.catalog.service import CatalogService, VerifiedPlaceView
-from app.modules.planner.agents.base import Candidate, PlanContext
+from app.modules.planner.agents.base import Candidate, PlanContext, mark_degraded_reason
 from app.modules.planner.place_facts import ClaimView
 from app.modules.planner.pricing import quote_from_claims
 
@@ -45,38 +45,55 @@ def catalog_candidate_source(db: Session):
 
     def load(ctx: PlanContext) -> list[Candidate]:
         rows = CatalogService(db).list_verified_places_with_facts()
+        if not rows:
+            return []
         themes = _themes(ctx)
-        picked: list[Candidate] = []
-        for place in rows:
-            tags = list(place.culture_tags)
-            if themes and not (set(themes) & set(tags)):
-                continue
-            claims = _claims_of(place)
-            # 候选必须带价：挑刺员的「超预算」判断和详情页的费用汇总都只看这里。
-            # 以前留空 → 每项按 0 元算，over_budget 永远不触发（D1）。
-            quote = quote_from_claims(claims)
-            picked.append(
-                Candidate(
-                    place_id=str(place.id),
-                    name=place.name,
-                    category=tags[0] if tags else None,
-                    lat=place.lat,
-                    lon=place.lon,
-                    price_min=quote.min_cents,
-                    price_max=quote.max_cents,
-                    stay_minutes=STAY_MINUTES.get(tags[0] if tags else "", DEFAULT_STAY_MINUTES),
-                    # 出处必须带上：核价/核源的判断只看 source_ids，这里漏填会让
-                    # 每个点位都被标成「待核实」，明明库里已经有来源链接（P-23）。
-                    source_ids=_source_ids(claims),
-                    district=place.district,
-                    tags=tuple(tags),
-                )
-            )
-            if len(picked) >= max(CANDIDATES_MAX_POOL, ctx.days * CANDIDATES_PER_DAY):
-                break
-        return picked
+        limit = max(CANDIDATES_MAX_POOL, ctx.days * CANDIDATES_PER_DAY)
+        if not themes:
+            selected = rows[:limit]
+        else:
+            theme_set = set(themes)
+            selected = [place for place in rows if theme_set & set(place.culture_tags)]
+            if not selected:
+                # 当调用方传入旧版路线标签或自定义主题词导致严格交集 0 命中时，
+                # 先做名称/区县/标签软匹配，仍无命中再回退至已核验全池并诚实记录降级原因。
+                selected = [place for place in rows if _matches_theme_soft(place, themes)]
+                if not selected:
+                    selected = rows
+                mark_degraded_reason(ctx, "theme_fallback")
+            selected = selected[:limit]
+        return [_to_candidate(place) for place in selected]
 
     return load
+
+
+def _matches_theme_soft(place: VerifiedPlaceView, themes: list[str]) -> bool:
+    """严格标签交集 0 命中时的软兜底匹配（名称 / 区县 / 标签子串）。"""
+    haystack = " ".join((place.name, place.district or "", *place.culture_tags)).lower()
+    return any(theme.strip().lower() in haystack for theme in themes if theme.strip())
+
+
+def _to_candidate(place: VerifiedPlaceView) -> Candidate:
+    tags = list(place.culture_tags)
+    claims = _claims_of(place)
+    # 候选必须带价：挑刺员的「超预算」判断和详情页的费用汇总都只看这里。
+    # 以前留空 → 每项按 0 元算，over_budget 永远不触发（D1）。
+    quote = quote_from_claims(claims)
+    return Candidate(
+        place_id=str(place.id),
+        name=place.name,
+        category=tags[0] if tags else None,
+        lat=place.lat,
+        lon=place.lon,
+        price_min=quote.min_cents,
+        price_max=quote.max_cents,
+        stay_minutes=STAY_MINUTES.get(tags[0] if tags else "", DEFAULT_STAY_MINUTES),
+        # 出处必须带上：核价/核源的判断只看 source_ids，这里漏填会让
+        # 每个点位都被标成「待核实」，明明库里已经有来源链接（P-23）。
+        source_ids=_source_ids(claims),
+        district=place.district,
+        tags=tuple(tags),
+    )
 
 
 def _claims_of(place: VerifiedPlaceView) -> list[ClaimView]:

@@ -7,7 +7,7 @@ import { favoriteState } from '@/api/adapters'
 import { canDeleteDraft, THEME_TAG_OPTIONS } from '@/pages/authoring/draft'
 import { BASE_BROWSE_THEMES, rankThemes } from '@/pages/browse/filters'
 import { buildMapPins } from '@/pages/route-detail/logic'
-import { latestReviewReason } from '@/pages/submit/draft-state'
+import { latestReviewNotice, latestReviewReason } from '@/pages/submit/draft-state'
 import { resolvePlacePhotos } from '@/shared/demo-photos'
 import { readItem, removeItem, writeItem } from '@/shared/storage'
 
@@ -168,5 +168,77 @@ describe('全项目白盒审计前端 P0/P1/P2 修复回归测试（P-110）', (
     const places = await endpoints.fetchAllPlaces()
     expect(places.map((p) => p.id)).toEqual(['p-1', 'p-2', 'p-3'])
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('FE-P2-6 尾项（P-111）：latestReviewNotice 区分拒绝/退回、关联草稿标题并在无 EDITING 草稿时隐藏已读旧横幅', () => {
+    const editingDraft = {
+      id: 'd-1',
+      title: '岳麓书院古建线',
+      state: 'EDITING' as const,
+      lock_version: 2,
+      updated_at: '2026-06-03T00:00:00Z',
+    }
+    const approvedDraft = {
+      id: 'd-2',
+      title: '已过审路线',
+      state: 'APPROVED_LOCKED' as const,
+      lock_version: 3,
+      updated_at: '2026-06-03T00:00:00Z',
+    }
+
+    const unreadReject = latestReviewNotice(
+      [
+        {
+          id: 'n-1',
+          type: 'review_rejected',
+          payload: { draft_id: 'd-1', reason: '缺少官方出处链接' },
+          read_at: null,
+          created_at: '2026-06-03T00:00:00Z',
+        },
+      ],
+      [editingDraft],
+    )
+    expect(unreadReject).toEqual({
+      reason: '缺少官方出处链接',
+      draftTitle: '岳麓书院古建线',
+      isRejected: true,
+      unread: true,
+    })
+
+    // 历史已读退回通知：若已无 EDITING 草稿则不再常驻干扰；有 EDITING 草稿时仍保留提醒
+    const readNotice = [
+      {
+        id: 'n-2',
+        type: 'review_request_changes',
+        payload: { title: '老城漫步', reason: '补充步行时长' },
+        read_at: '2026-06-02T00:00:00Z',
+        created_at: '2026-06-02T00:00:00Z',
+      },
+    ]
+    expect(latestReviewNotice(readNotice, [approvedDraft])).toBeNull()
+    expect(latestReviewNotice(readNotice, [editingDraft])).toMatchObject({
+      draftTitle: '老城漫步',
+      isRejected: false,
+      unread: false,
+    })
+  })
+
+  it('FE-P2-4 永久守护（P-111）：全站 apps/web/src 所有 .vue 模板中的 <img> 均须绑定 @error 破图降级', () => {
+    const vueSources = import.meta.glob<string>('../**/*.vue', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    })
+    const entries = Object.entries(vueSources)
+    expect(entries.length).toBeGreaterThan(10)
+    const missing: string[] = []
+    for (const [file, text] of entries) {
+      for (const match of text.matchAll(/<img\b[^>]*>/gs)) {
+        if (!match[0].includes('@error')) {
+          missing.push(`${file}: ${match[0].replace(/\s+/g, ' ')}`)
+        }
+      }
+    }
+    expect(missing).toEqual([])
   })
 })
