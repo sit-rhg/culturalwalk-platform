@@ -170,7 +170,12 @@ def test_planner_stores_single_transport_mode_instead_of_str_of_list() -> None:
     ctx = ResearcherAgent(fake_source).run(ctx)
     ctx = PlannerAgent().run(ctx)
 
-    assert [item["transport"] for item in ctx.schedule] == ["metro"] * len(ctx.schedule)
+    # CD-08/09 接入空间引擎后，首站无前序路段用主交通方式 metro，相邻短距（<1.5km）
+    # 由 choose_leg_mode 智能选为 walk；所有值均必须是允许集合内的单一枚举字符串且 ≤16 字符。
+    transports = [str(item["transport"]) for item in ctx.schedule]
+    assert transports[0] == "metro"
+    assert set(transports) <= {"metro", "walk"}
+    assert all(len(t) <= 16 for t in transports)
     assert all(len(str(item["transport"])) <= 16 for item in ctx.schedule)
 
 

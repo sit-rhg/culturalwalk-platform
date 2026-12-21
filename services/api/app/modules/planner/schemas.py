@@ -72,7 +72,15 @@ class PlanIn(BaseModel):
     themes: list[str] = Field(default_factory=list)
     transport: list[TransportMode] = Field(default_factory=list)
     pace: Pace = Pace.NORMAL
+    preference_text: str | None = Field(default=None, max_length=200)
     start_point: StartPoint | None = None
+
+    @field_validator("preference_text")
+    @classmethod
+    def _clean_preference_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
 
     def preferences(self) -> dict[str, Any]:
         """把"软条件"原样存进 itineraries.preferences。
@@ -80,7 +88,7 @@ class PlanIn(BaseModel):
         这些条件不影响建表，只影响 AI 怎么排行程；存成 JSON 一是不用为每个新
         偏好都写一次迁移，二是生成时可以整块塞给模型。
         """
-        return {
+        data: dict[str, Any] = {
             "include_lodging": self.include_lodging,
             "day_parts": [part.value for part in self.day_parts],
             "themes": list(self.themes),
@@ -88,6 +96,9 @@ class PlanIn(BaseModel):
             "pace": self.pace.value,
             "start_point": self.start_point.model_dump() if self.start_point else None,
         }
+        if self.preference_text is not None:
+            data["preference_text"] = self.preference_text
+        return data
 
 
 class PlanOut(BaseModel):
@@ -185,6 +196,19 @@ class PlaceBriefOut(BaseModel):
     status: str = "draft"
 
 
+class RouteLegOut(BaseModel):
+    """相邻两站间“从哪到哪、怎么走”的路网衔接数据（契约 RouteLeg，WGS84）。"""
+
+    from_name: str
+    to_name: str
+    mode: TransportMode
+    distance_m: int = Field(ge=0)
+    duration_minutes: int = Field(ge=1)
+    instruction: str
+    polyline: list[tuple[float, float]] = Field(default_factory=list)
+    degraded: bool = False
+
+
 class PlanItemOut(BaseModel):
     """一天里的一项安排（契约 PlanDetail.days_plan[].items[]）。
 
@@ -203,6 +227,7 @@ class PlanItemOut(BaseModel):
     price_max: int | None = None
     confidence: str = UNVERIFIED
     reason: str = REASON_UNKNOWN
+    leg_from_prev: RouteLegOut | None = None
 
 
 class PlanDayOut(BaseModel):
@@ -211,6 +236,7 @@ class PlanDayOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     day_index: int
+    intro: str | None = None
     items: list[PlanItemOut] = Field(default_factory=list)
 
 

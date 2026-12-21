@@ -147,7 +147,12 @@ def context_from_itinerary(itinerary: Itinerary) -> PlanContext:
     只搬条件，不搬历史结果 —— 每次生成都是一次全新的运行，
     拿旧结果喂给模型会把上一轮的错再放大一遍。
     """
-    preferences = dict(itinerary.preferences or {})
+    # 剥离内部运行元数据键（如 _plan_meta），防止缓存折线与降级状态污染上下文摘要或提示词。
+    preferences = {
+        key: value
+        for key, value in dict(itinerary.preferences or {}).items()
+        if not str(key).startswith("_")
+    }
     return PlanContext(
         city=itinerary.city,
         days=itinerary.days,
