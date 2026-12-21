@@ -164,8 +164,9 @@ def test_over_budget_short_circuits_critic_llm_and_self_heals_in_replan() -> Non
     result = Orchestrator(agents=agents).run(ctx)
     assert result.ok
     assert planner_llm.calls == 2
-    # 第一轮超预算在 1ms 规则层 0ms 短路；仅第 2 轮合格后才不会因 round!=0 多调 LLM
-    assert critic_llm.calls == 0
+    # 第一轮超预算在 1ms 规则层 0ms 短路；第 2 轮修好预算通过硬规则后首次补做一次 Critic AI 体验审
+    assert critic_llm.calls == 1
+    assert result.context.ux_reviewed is True
     assert [s["place_id"] for s in result.context.schedule] == ["p-free"]
     assert [s.agent for s in result.steps] == [
         AgentName.RESEARCHER,
@@ -356,6 +357,8 @@ def test_degraded_and_reason_exposed_on_detail_and_shared_plan(
     assert "llm_fallback" in (body["degraded_reason"] or "")
     by_agent = {s["agent"]: s for s in body["steps"]}
     assert by_agent["planner"]["degraded"] is True
+    assert by_agent["critic"]["degraded"] is False
+    assert by_agent["verifier"]["degraded"] is False
 
     share = client.post(
         f"/api/v1/plans/{itinerary.id}/share",
@@ -366,3 +369,48 @@ def test_degraded_and_reason_exposed_on_detail_and_shared_plan(
     assert shared.status_code == 200
     assert shared.json()["degraded"] is True
     assert "llm_fallback" in (shared.json()["degraded_reason"] or "")
+
+
+def test_budget_soft_cap_exact_integer_avoids_float_truncation() -> None:
+    """精确整数 * 11 // 10 界定 +10% 柔性预算上限，杜绝浮点运算误差。"""
+    from app.modules.planner.agents.critic import budget_soft_cap
+
+    budget = 28500
+    assert budget_soft_cap(budget) == 31350
+    pool_ok = [_cand("p-edge", "卡线馆", price=31350)]
+    ctx_ok = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=budget,
+        candidates=pool_ok,
+        allowed_candidates=pool_ok,
+        schedule=[
+            {"day_index": 1, "order": 1, "place_id": "p-edge", "name": "卡线馆", "stay_minutes": 90}
+        ],
+    )
+    out_ok = CriticAgent().run(ctx_ok)
+    assert [i["rule"] for i in out_ok.issues] == ["budget_soft_warn"]
+    assert [i["severity"] for i in out_ok.issues] == ["warn"]
+
+    pool_over = [_cand("p-over", "超一分馆", price=31351)]
+    ctx_over = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=budget,
+        candidates=pool_over,
+        allowed_candidates=pool_over,
+        schedule=[
+            {
+                "day_index": 1,
+                "order": 1,
+                "place_id": "p-over",
+                "name": "超一分馆",
+                "stay_minutes": 90,
+            }
+        ],
+    )
+    out_over = CriticAgent().run(ctx_over)
+    assert [i["rule"] for i in out_over.issues] == ["over_budget"]
+    assert [i["severity"] for i in out_over.issues] == ["error"]
