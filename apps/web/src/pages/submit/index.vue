@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError } from '@/api/adapters'
-import { fetchMyDrafts, submitDraft, withdrawDraft } from '@/api/endpoints'
+import { fetchMyDrafts, markNotificationRead, submitDraft, withdrawDraft } from '@/api/endpoints'
 import { api } from '@/shared/api'
 import { draftStateLabel, shortDate } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
@@ -20,6 +20,7 @@ import {
   markSubmitted,
   markWithdrawn,
   nodeCountLabel,
+  replaceNotification,
   stateTone,
   submitButtonLabel,
   type Draft,
@@ -33,10 +34,15 @@ const loading = ref(true)
 const listError = ref('')
 const successText = ref('')
 const notifications = ref<Schemas['Notification'][]>([])
-const reviewDismissed = ref(false)
-const reviewNotice = computed(() =>
-  reviewDismissed.value ? null : latestReviewNotice(notifications.value, drafts.value),
-)
+const dismissedNoticeIds = ref<string[]>([])
+const dismissedAnonymousNotice = ref(false)
+const reviewNotice = computed(() => {
+  const visible = notifications.value.filter((item) => {
+    if (item.id) return !dismissedNoticeIds.value.includes(item.id)
+    return !dismissedAnonymousNotice.value
+  })
+  return latestReviewNotice(visible, drafts.value)
+})
 
 const details = ref<Record<string, RouteDraftDetail>>({})
 const detailLoading = ref<Record<string, boolean>>({})
@@ -76,9 +82,35 @@ async function loadReviewReason(): Promise<void> {
   try {
     const data = await api.get<{ items: Schemas['Notification'][] }>('/notifications')
     notifications.value = data.items ?? []
-    reviewDismissed.value = false
+    dismissedNoticeIds.value = []
+    dismissedAnonymousNotice.value = false
   } catch {
     notifications.value = []
+  }
+}
+
+/** 关闭顶部退回/拒绝横幅并持久化标已读，避免切页重进后反复弹出同一条提醒。 */
+async function dismissReviewNotice(): Promise<void> {
+  const notice = reviewNotice.value
+  if (!notice) return
+  const target = notice.notificationId
+    ? notifications.value.find((entry) => entry.id === notice.notificationId)
+    : undefined
+
+  if (notice.notificationId) {
+    if (!dismissedNoticeIds.value.includes(notice.notificationId)) {
+      dismissedNoticeIds.value = [...dismissedNoticeIds.value, notice.notificationId]
+    }
+  } else {
+    dismissedAnonymousNotice.value = true
+  }
+
+  if (!target?.id) return
+  try {
+    const updated = await markNotificationRead(target)
+    notifications.value = replaceNotification(notifications.value, { ...target, ...updated })
+  } catch {
+    // 标已读网络失败时不阻塞投稿操作；当前会话保持隐藏，下次进入若仍未读会再次提醒
   }
 }
 
@@ -191,7 +223,7 @@ onMounted(() => {
               审核编辑的{{ reviewNotice.isRejected ? '拒绝' : '退回' }}理由
             </span>
           </div>
-          <button class="btn ghost small" type="button" @click="reviewDismissed = true">知道了</button>
+          <button class="btn ghost small" type="button" @click="dismissReviewNotice">知道了</button>
         </div>
         <p class="reason-text">{{ reviewNotice.reason }}</p>
       </div>

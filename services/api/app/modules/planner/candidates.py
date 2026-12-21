@@ -125,12 +125,20 @@ def _source_ids(claims: list[ClaimView]) -> list[str]:
 
 
 def _themes(ctx: PlanContext) -> list[str]:
-    """用户勾的文化主题，容忍字符串/列表两种写法（前端两种都传过）。"""
+    """用户勾的文化主题，容忍字符串/列表两种写法（前端两种都传过），统一 strip 并丢弃纯空白项。"""
     raw = ctx.preferences.get("themes") or ctx.preferences.get("theme")
     if raw is None:
         return []
     if isinstance(raw, str):
-        return [raw] if raw else []
+        cleaned = raw.strip()
+        return [cleaned] if cleaned else []
     if isinstance(raw, (list, tuple, set)):
-        return [str(item) for item in raw if item]
+        cleaned_list: list[str] = []
+        for item in raw:
+            if item is None:
+                continue
+            cleaned = str(item).strip()
+            if cleaned:
+                cleaned_list.append(cleaned)
+        return cleaned_list
     return []

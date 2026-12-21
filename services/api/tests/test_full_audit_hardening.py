@@ -710,3 +710,37 @@ def test_planner_candidates_theme_zero_hit_soft_and_full_fallback(db_session: Se
     fallback_hits = source(fallback_ctx)
     assert {c.name for c in fallback_hits} == {"长沙博物馆", "橘子洲"}
     assert "theme_fallback" in fallback_ctx.degraded_reasons
+
+    # 5. 带首尾空格的主题应先 strip 严格命中，纯空白主题应视作未指定主题，均不得误标 theme_fallback
+    padded_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": [" 红色 ", "   "]},
+    )
+    padded_hits = source(padded_ctx)
+    assert [c.name for c in padded_hits] == ["橘子洲"]
+    assert padded_ctx.degraded_reasons == []
+
+    blank_list_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": ["   ", ""]},
+    )
+    blank_list_hits = source(blank_list_ctx)
+    assert {c.name for c in blank_list_hits} == {"长沙博物馆", "橘子洲"}
+    assert blank_list_ctx.degraded_reasons == []
+
+    blank_str_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"theme": "   "},
+    )
+    blank_str_hits = source(blank_str_ctx)
+    assert {c.name for c in blank_str_hits} == {"长沙博物馆", "橘子洲"}
+    assert blank_str_ctx.degraded_reasons == []
