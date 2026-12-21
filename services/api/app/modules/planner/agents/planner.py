@@ -17,6 +17,7 @@ import json
 from typing import Final
 
 from app.adapters.geo import (
+    FakeMapProvider,
     GeoPoint,
     MapProvider,
     RouteLeg,
@@ -27,6 +28,8 @@ from app.modules.planner.agents.base import (
     Candidate,
     PlanContext,
     build_agent_llm,
+    effective_avoid_terms,
+    filter_avoided_candidates,
     is_usable_llm_result,
     mark_degraded_reason,
     mark_step_degraded,
@@ -85,27 +88,44 @@ class PlannerAgent:
             ctx.day_intros = {}
             return ctx
 
-        # 基准空间骨架：既为 LLM 提供片区提示，也充当零延迟确定性保底备胎。
+        # 基准空间骨架：聚类与 2-opt 纯本地计算，先用 FakeMapProvider 避免对未采用骨架
+        # 浪费一整轮真实高德网络请求；仅对最终生效日程调用一次真实 map_provider。
         baseline_stops = build_spatial_skeleton(
             pool,
             days=ctx.days,
             per_day=per_day,
             transport_modes=transports,
             start_point=start_with_label,
-            map_provider=map_provider,
+            map_provider=FakeMapProvider(),
         )
         baseline_by_day = _group_baseline(baseline_stops)
 
-        # 允许白名单覆盖 candidates 与 allowed_candidates（支持 Critic 指定低价点替换）。
+        # 允许白名单覆盖 candidates 与 allowed_candidates（支持 Critic 指定低价点替换），
+        # 同时前置过滤避雷点，避免 Planner AI 选入已被用户明确避开的站点。
         allowed_pool = _merge_allowed(ctx.allowed_candidates, pool)
-        allowed_by_id = {item.place_id: item for item in allowed_pool}
+        avoid_terms = effective_avoid_terms(ctx)
+        preferred_pool = filter_avoided_candidates(
+            allowed_pool,
+            avoid_terms,
+            min_keep=min(len(allowed_pool), max(1, ctx.days)),
+        )
+        allowed_by_id = {item.place_id: item for item in preferred_pool}
 
-        ai_plan = self._invoke_llm(ctx, allowed_pool, baseline_by_day, per_day=per_day)
+        ai_plan = self._invoke_llm(ctx, preferred_pool, baseline_by_day, per_day=per_day)
         if ai_plan is None:
-            schedule, intros, map_degraded = _schedule_from_baseline(
-                baseline_by_day,
+            baseline_days = {
+                day_idx: [stop.candidate for stop in stops]
+                for day_idx, stops in baseline_by_day.items()
+            }
+            schedule, intros, map_degraded = _calibrate_and_build_schedule(
+                baseline_days,
+                ai_intros={},
+                ai_reasons={},
                 parts=parts,
+                transports=transports,
                 fallback_transport=fallback_transport,
+                start_with_label=start_with_label,
+                map_provider=map_provider,
                 lodging=lodging,
                 thesis=ctx.cultural_thesis,
             )
@@ -365,51 +385,6 @@ def _calibrate_and_build_schedule(
                 prev_point = curr_point
                 prev_name = candidate.name
 
-    return schedule, intros, map_degraded
-
-
-def _schedule_from_baseline(
-    baseline_by_day: dict[int, list[SpatialStop]],
-    *,
-    parts: tuple[str, ...],
-    fallback_transport: str,
-    lodging: bool,
-    thesis: str | None,
-) -> tuple[list[dict[str, object]], dict[int, str], bool]:
-    schedule: list[dict[str, object]] = []
-    intros: dict[int, str] = {}
-    map_degraded = False
-    for day_idx in sorted(baseline_by_day):
-        stops = baseline_by_day[day_idx]
-        if not stops:
-            continue
-        names = " → ".join(stop.candidate.name for stop in stops)
-        intros[day_idx] = _template_intro(day_idx, names, lodging=lodging, thesis=thesis)
-        for stop in stops:
-            if stop.leg_from_prev is not None and stop.leg_from_prev.degraded:
-                map_degraded = True
-            part = parts[min(stop.order - 1, len(parts) - 1)]
-            schedule.append(
-                {
-                    "day_index": stop.day_index,
-                    "order": stop.order,
-                    "part": part,
-                    "start_time": SLOT_START[part],
-                    "place_id": stop.candidate.place_id,
-                    "name": stop.candidate.name,
-                    "stay_minutes": stop.candidate.stay_minutes,
-                    "transport": (
-                        stop.leg_from_prev.mode
-                        if stop.leg_from_prev is not None
-                        else fallback_transport
-                    ),
-                    "leg_from_prev": (
-                        stop.leg_from_prev.model_dump(mode="json")
-                        if stop.leg_from_prev is not None
-                        else None
-                    ),
-                }
-            )
     return schedule, intros, map_degraded
 
 

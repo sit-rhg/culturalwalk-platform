@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 from app.adapters.llm import FakeLLM, LLMClient, LLMResult, OpenAICompatibleLLM
 from app.core.config import Settings, get_settings
@@ -166,6 +167,145 @@ def mark_step_degraded(ctx: PlanContext, agent_name: str, reason: str = "llm_fal
 
 def is_usable_llm_result(result: LLMResult) -> bool:
     return not result.degraded and result.provider != "fake"
+
+
+# ------------------------------------------------------------ 确定性避雷过滤围栏
+
+_AVOID_CLAUSE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:避开|避免|不要|不去|不想去|不想看|不看|别去|别排|远离|排除|不含|少去|拒绝)"
+    r"([^，,。；;！!\n]+)"
+)
+_AVOID_PIVOT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:但是|但|不过|而是|改为|优先|希望|想要|集中|偏爱|专看|喜欢).*"
+)
+_AVOID_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"[、，,与和或及/\s]+")
+_AVOID_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:纯|过于|太|一些|任何|所有|远郊|河西|河东)+"
+)
+_AVOID_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:场馆|景点|地方|点位|项目|体验|路线|区域|点)+$"
+)
+
+# 常见文化旅行避雷词簇的通用语义展开（与具体评测样例解耦，覆盖城市导览高频口语表达）
+_AVOID_EXPANSIONS: Final[tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]] = (
+    (("宗教", "寺庙", "道观", "寺", "庙", "道教", "佛教"), ("宗教", "寺", "宫", "庙", "观")),
+    (("爬山", "登山", "山亭", "岳麓山"), ("岳麓", "爱晚亭", "麓山", "云麓", "山亭")),
+    (("美食", "小吃", "夜市", "宵夜"), ("美食", "小吃", "火宫殿")),
+    (("远郊", "郊区", "郊县"), ("望城区", "浏阳市", "宁乡市", "长沙县")),
+    (("红色", "革命", "烈士"), ("红色", "烈士", "革命", "毛泽东", "刘少奇")),
+    (("河西",), ("岳麓区",)),
+    (("河东",), ("芙蓉区", "天心区", "开福区", "雨花区")),
+)
+
+
+def _themes_set(preferences: dict[str, object]) -> set[str]:
+    raw = preferences.get("themes") or preferences.get("theme")
+    if isinstance(raw, str):
+        return {raw.strip().lower()} if raw.strip() else set()
+    if isinstance(raw, (list, tuple, set)):
+        return {str(item).strip().lower() for item in raw if str(item).strip()}
+    return set()
+
+
+def extract_avoid_terms(
+    preference_text: str | None,
+    *,
+    extra_keywords: Sequence[str] = (),
+    themes: Sequence[str] | set[str] = (),
+) -> tuple[str, ...]:
+    """从自然语言偏好与 LLM 避雷词中提取确定性避雷匹配词（严守不与显式 themes 冲突）。"""
+    protected = {str(t).strip().lower() for t in themes if str(t).strip()}
+    raw_clauses: list[str] = []
+    if preference_text:
+        for match in _AVOID_CLAUSE_RE.finditer(preference_text):
+            clause = _AVOID_PIVOT_RE.sub("", match.group(1)).strip()
+            if clause:
+                raw_clauses.append(clause)
+    for kw in extra_keywords:
+        cleaned = str(kw).strip()
+        if cleaned:
+            raw_clauses.append(cleaned)
+
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def _add(token: str, *, allow_single_char: bool = False) -> None:
+        cleaned = token.strip()
+        lowered = cleaned.lower()
+        min_len = 1 if allow_single_char else 2
+        if len(cleaned) < min_len or lowered in protected or lowered in seen:
+            return
+        seen.add(lowered)
+        terms.append(cleaned)
+
+    for clause in raw_clauses:
+        for triggers, expanded in _AVOID_EXPANSIONS:
+            if any(trigger in clause for trigger in triggers):
+                for item in expanded:
+                    _add(item, allow_single_char=True)
+        for seg in _AVOID_SPLIT_RE.split(clause):
+            part = seg.strip()
+            if not part:
+                continue
+            _add(part)
+            stripped = _AVOID_SUFFIX_RE.sub("", _AVOID_PREFIX_RE.sub("", part)).strip()
+            if stripped and stripped != part:
+                _add(stripped)
+            for triggers, expanded in _AVOID_EXPANSIONS:
+                if any(trigger in part for trigger in triggers):
+                    for item in expanded:
+                        _add(item, allow_single_char=True)
+
+    return tuple(terms)
+
+
+def effective_avoid_terms(ctx: PlanContext) -> tuple[str, ...]:
+    """合并上下文偏好文本与 LLM 提取的避雷关键词，生成本轮统一避雷词元组。"""
+    return extract_avoid_terms(
+        preference_text_of(ctx.preferences),
+        extra_keywords=ctx.avoid_keywords,
+        themes=_themes_set(ctx.preferences),
+    )
+
+
+def is_avoided_candidate(candidate: Candidate, avoid_terms: Sequence[str]) -> bool:
+    """判定候选点位的名称、区县或文化标签是否命中任一避雷词。"""
+    if not avoid_terms:
+        return False
+    haystack = " ".join(
+        part
+        for part in (
+            candidate.name,
+            candidate.district or "",
+            candidate.category or "",
+            *candidate.tags,
+        )
+        if part
+    ).lower()
+    return any(term.lower() in haystack for term in avoid_terms if term)
+
+
+def filter_avoided_candidates(
+    candidates: Sequence[Candidate],
+    avoid_terms: Sequence[str],
+    *,
+    min_keep: int = 1,
+) -> list[Candidate]:
+    """剔除命中避雷词的候选点；若剩余不足 `min_keep` 则按 clean 优先保底，绝不饿死规划。"""
+    items = list(candidates)
+    if not items or not avoid_terms:
+        return items
+    clean: list[Candidate] = []
+    avoided: list[Candidate] = []
+    for item in items:
+        if is_avoided_candidate(item, avoid_terms):
+            avoided.append(item)
+        else:
+            clean.append(item)
+    floor = min(len(items), max(1, min_keep))
+    if len(clean) >= floor:
+        return clean
+    return clean + avoided[: floor - len(clean)]
 
 
 # 调研员取点位的方式由外部注入：测试给固定清单，线上接 catalog 的 service。

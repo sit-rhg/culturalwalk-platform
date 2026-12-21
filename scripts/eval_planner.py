@@ -1042,7 +1042,10 @@ def run_ours_case(
     result = orchestrator.run(ctx)
     elapsed_ms = (perf_counter() - started) * 1000.0
 
-    cand_by_id = {cand.place_id: cand for cand in result.context.candidates}
+    cand_by_id = {
+        cand.place_id: cand
+        for cand in (*result.context.allowed_candidates, *result.context.candidates)
+    }
     raw_items = (result.context.verified or result.context.schedule) if result.ok else []
     stops: list[EvalStop] = []
     for raw in raw_items:
