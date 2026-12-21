@@ -393,7 +393,7 @@ class ModerationService:
         )
         if replayed is not None:
             return replayed
-        if task.claim_key == idempotency_key:
+        if task.claim_key == idempotency_key and task.assignee_id == reviewer_id:
             self._ensure_same_request(task.claim_hash, request_hash)
             return task
 
@@ -452,9 +452,6 @@ class ModerationService:
         )
         if replayed is not None:
             return replayed
-        if task.release_key == idempotency_key:
-            self._ensure_same_request(task.release_hash, request_hash)
-            return task
 
         if task.state is not ReviewTaskState.CLAIMED:
             if task.state is ReviewTaskState.OPEN:
@@ -514,7 +511,7 @@ class ModerationService:
         )
         if replayed is not None:
             return replayed
-        if task.decision_key == idempotency_key:
+        if task.decision_key == idempotency_key and task.assignee_id == reviewer_id:
             self._ensure_same_request(task.decision_hash, request_hash)
             return task
 
@@ -680,6 +677,10 @@ class ModerationService:
                 .limit(1)
             )
             previous = self.db.scalars(stmt).first()
+            if previous is None:
+                draft = self.db.get(RouteDraft, version.draft_id)
+                if draft is not None and draft.base_version_id is not None:
+                    previous = self.db.get(RouteVersion, draft.base_version_id)
             if previous is not None:
                 previous_snapshot = dict(previous.snapshot)
 
@@ -798,7 +799,7 @@ class ModerationService:
         existing = self.repo.get_publication_by_publish_key(
             submission_id=submission.id, key=idempotency_key
         )
-        if existing is not None:
+        if existing is not None and existing.published_by == actor_id:
             self._ensure_same_request(existing.publish_hash, request_hash)
             return existing
 
@@ -852,7 +853,11 @@ class ModerationService:
             concurrent = self.repo.get_publication_by_publish_key(
                 submission_id=submission.id, key=idempotency_key
             )
-            if concurrent is not None and concurrent.publish_hash == request_hash:
+            if (
+                concurrent is not None
+                and concurrent.published_by == actor_id
+                and concurrent.publish_hash == request_hash
+            ):
                 return concurrent
             raise Conflict(
                 "该路线已有处于发布状态的版本，请先下线",
@@ -928,9 +933,6 @@ class ModerationService:
         )
         if replayed is not None:
             return replayed
-        if publication.unpublish_key == idempotency_key:
-            self._ensure_same_request(publication.unpublish_hash, request_hash)
-            return publication
         if publication.state is not PublicationState.PUBLISHED:
             raise Conflict(
                 "该发布记录当前不在发布状态",

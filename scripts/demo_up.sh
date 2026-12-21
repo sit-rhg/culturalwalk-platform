@@ -130,8 +130,12 @@ if (( FRESH )); then
   case "$DB_URL" in
     sqlite:///*)
       db_file="${DB_URL#sqlite:///}"
-      db_file="${db_file#./}"
-      target="$ROOT/services/api/$db_file"
+      if [[ "$db_file" = /* ]]; then
+        target="$db_file"
+      else
+        db_file="${db_file#./}"
+        target="$ROOT/services/api/$db_file"
+      fi
       if [ -f "$target" ] || [ -f "${target}-wal" ] || [ -f "${target}-shm" ]; then
         say "删掉旧库 $target"
         rm -f "$target" "${target}-wal" "${target}-shm" || die "删不掉 $target"

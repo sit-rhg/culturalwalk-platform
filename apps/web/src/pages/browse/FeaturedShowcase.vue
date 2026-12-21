@@ -27,6 +27,18 @@ const trackRef = ref<HTMLElement | null>(null)
 const currentIndex = ref(0)
 const paused = ref(false)
 const reduceMotion = ref(false)
+const brokenPhotos = ref<Record<string, boolean>>({})
+
+function markBrokenPhoto(url: string | null): void {
+  if (!url || brokenPhotos.value[url]) return
+  brokenPhotos.value = { ...brokenPhotos.value, [url]: true }
+}
+
+function spotThumb(label: string): string | null {
+  const url = resolvePlacePrimaryPhoto(label)
+  if (!url || brokenPhotos.value[url]) return null
+  return url
+}
 
 const AUTO_INTERVAL_MS = 4500
 let timer: ReturnType<typeof setInterval> | null = null
@@ -314,11 +326,12 @@ onBeforeUnmount(() => {
             @click="emit('search', spot.keyword)"
           >
             <img
-              v-if="resolvePlacePrimaryPhoto(spot.label)"
-              :src="resolvePlacePrimaryPhoto(spot.label)!"
+              v-if="spotThumb(spot.label)"
+              :src="spotThumb(spot.label)!"
               alt=""
               class="spot-thumb"
               loading="lazy"
+              @error="markBrokenPhoto(spotThumb(spot.label))"
             />
             <Icon v-else name="pin" :size="12" class="pin-ico" />
             <strong>{{ spot.label }}</strong>
@@ -336,11 +349,12 @@ onBeforeUnmount(() => {
             @click="emit('search', spot.keyword)"
           >
             <img
-              v-if="resolvePlacePrimaryPhoto(spot.label)"
-              :src="resolvePlacePrimaryPhoto(spot.label)!"
+              v-if="spotThumb(spot.label)"
+              :src="spotThumb(spot.label)!"
               alt=""
               class="spot-thumb"
               loading="lazy"
+              @error="markBrokenPhoto(spotThumb(spot.label))"
             />
             <Icon v-else name="pin" :size="12" class="pin-ico" />
             <strong>{{ spot.label }}</strong>

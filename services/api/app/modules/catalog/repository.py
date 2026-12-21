@@ -6,11 +6,12 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 
-from sqlalchemy import and_, literal, or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import Session, lazyload
 
+from app.core.pagination import cursor_timestamp_expr, cursor_timestamp_value
 from app.modules.catalog.models import (
     FactConfidence,
     IdempotencyRecord,
@@ -60,16 +61,18 @@ class CatalogRepository:
             stmt = stmt.where(Place.district == district)
         if tag:
             stmt = stmt.where(self._tag_condition(tag))
+        ts_col = cursor_timestamp_expr(self.db, Place.created_at)
         if after is not None:
             created_at, place_id = after
-            # 不用行值比较，保证 SQLite（本地/CI 测试）与 PostgreSQL 行为一致
+            cursor_val = cursor_timestamp_value(self.db, created_at)
+            # 不用行值比较，且 SQLite 下统一 26 字符比较，保证与 PostgreSQL 行为一致
             stmt = stmt.where(
                 or_(
-                    Place.created_at < created_at,
-                    and_(Place.created_at == created_at, Place.id < place_id),
+                    ts_col < cursor_val,
+                    and_(ts_col == cursor_val, Place.id < place_id),
                 )
             )
-        stmt = stmt.order_by(Place.created_at.desc(), Place.id.desc()).limit(limit)
+        stmt = stmt.order_by(ts_col.desc(), Place.id.desc()).limit(limit)
         return list(self.db.scalars(stmt))
 
     def get_place(self, place_id: uuid.UUID) -> Place | None:
@@ -162,27 +165,17 @@ class CatalogRepository:
                     PlaceSource.title.ilike(pattern, escape="\\"),
                 )
             )
+        ts_col = cursor_timestamp_expr(self.db, PlaceFact.created_at)
         if after is not None:
             created_at, fact_id = after
-            if self.db.get_bind().dialect.name == "sqlite":
-                # SQLite 里 server_default=func.now() 不带微秒而 SQLAlchemy 绑参默认补 .000000，
-                # 字符串比较会把整秒行判为严格小于游标导致第二页整页重复（见 RT-01）。
-                utc_dt = created_at.astimezone(UTC) if created_at.tzinfo else created_at
-                cursor_text = (
-                    utc_dt.strftime("%Y-%m-%d %H:%M:%S.%f")
-                    if utc_dt.microsecond
-                    else utc_dt.strftime("%Y-%m-%d %H:%M:%S")
-                )
-                cursor_val = literal(cursor_text)
-            else:
-                cursor_val = created_at
+            cursor_val = cursor_timestamp_value(self.db, created_at)
             stmt = stmt.where(
                 or_(
-                    PlaceFact.created_at < cursor_val,
-                    and_(PlaceFact.created_at == cursor_val, PlaceFact.id < fact_id),
+                    ts_col < cursor_val,
+                    and_(ts_col == cursor_val, PlaceFact.id < fact_id),
                 )
             )
-        stmt = stmt.order_by(PlaceFact.created_at.desc(), PlaceFact.id.desc()).limit(limit)
+        stmt = stmt.order_by(ts_col.desc(), PlaceFact.id.desc()).limit(limit)
         return [(row[0], row[1]) for row in self.db.execute(stmt).all()]
 
     def _tag_condition(self, tag: str):

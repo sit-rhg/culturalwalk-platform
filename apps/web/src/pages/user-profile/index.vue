@@ -34,7 +34,14 @@ const loading = ref(true)
 const errorText = ref('')
 const notFound = ref(false)
 const profile = ref<UserProfile | null>(null)
+const brokenCovers = ref<Record<string, boolean>>({})
 let loadSeq = 0
+
+function markCoverBroken(routeId: string): void {
+  if (!brokenCovers.value[routeId]) {
+    brokenCovers.value = { ...brokenCovers.value, [routeId]: true }
+  }
+}
 
 const stats = computed(() => profileStats(profile.value))
 const routeCards = computed(() =>
@@ -115,7 +122,7 @@ watch(userId, load)
             <strong>{{ stats.published }}</strong>
             <span class="muted">已发布路线</span>
           </div>
-          <div class="stat">
+          <div v-if="profile.comment_count != null" class="stat">
             <strong>{{ stats.comments }}</strong>
             <span class="muted">收到的评论</span>
           </div>
@@ -128,16 +135,25 @@ watch(userId, load)
         <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
           <RouterLink class="route-link route-media-row" :to="`/routes/${card.route.id}`">
             <img
+              v-if="!brokenCovers[card.route.id]"
               :src="resolveRouteCover({ id: card.route.id, title: card.route.title, coverUrl: card.route.cover_url, tags: card.route.theme_tags ?? [] })"
               alt=""
               class="mini-route-cover"
               loading="lazy"
+              @error="markCoverBroken(card.route.id)"
             />
             <div class="route-copy">
               <strong>{{ card.route.title }}</strong>
               <p v-if="card.route.summary" class="summary">{{ card.route.summary }}</p>
-              <p class="muted num">{{ card.meta.duration }} · {{ card.meta.cost }}</p>
-              <p class="muted num">{{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏</p>
+              <p class="muted num">
+                {{ card.meta.duration }}<template v-if="card.route.cost != null"> · {{ card.meta.cost }}</template>
+              </p>
+              <p
+                v-if="card.route.comment_count != null || card.route.favorite_count != null"
+                class="muted num"
+              >
+                {{ card.meta.comments }} 条评论 · {{ card.meta.favorites }} 次收藏
+              </p>
             </div>
           </RouterLink>
         </li>

@@ -57,7 +57,13 @@ const favoriteHint = ref('')
 const favoriteOk = ref(false)
 const activeOffset = ref<number | null>(null)
 const photoIndexByOffset = ref<Record<number, number>>({})
+const brokenPhotos = ref<Record<string, boolean>>({})
 let loadSeq = 0
+
+function markPhotoBroken(url: string | null | undefined): void {
+  if (!url || brokenPhotos.value[url]) return
+  brokenPhotos.value = { ...brokenPhotos.value, [url]: true }
+}
 
 async function load(): Promise<void> {
   const seq = ++loadSeq
@@ -107,11 +113,13 @@ const dayOffsets = computed<number[]>(() => {
 const allItems = computed<RouteItem[]>(() => days.value.flatMap((day) => day.items ?? []))
 const mapPins = computed(() => buildMapPins(allItems.value))
 
-/** 与 buildMapPins 相同顺序：记录每个地图点位对应的全局节点 offset */
+/** 与 buildMapPins 相同顺序：记录每个有效坐标地图点位对应的全局节点 offset */
 const pinOffsets = computed<number[]>(() => {
   const result: number[] = []
   allItems.value.forEach((item, offset) => {
-    if (item.place) result.push(offset)
+    if (item.place && Number.isFinite(item.place.lat) && Number.isFinite(item.place.lon)) {
+      result.push(offset)
+    }
   })
   return result
 })
@@ -127,26 +135,30 @@ const verifiedCount = computed(
 )
 
 const stopOverview = computed(() =>
-  allItems.value.map((item, offset) => ({
-    offset,
-    seq: item.position ?? offset + 1,
-    name: item.place?.name ?? '未命名点位',
-    thumb: resolvePlacePrimaryPhoto(item.place?.name),
-  })),
+  allItems.value.map((item, offset) => {
+    const rawThumb = resolvePlacePrimaryPhoto(item.place?.name)
+    return {
+      offset,
+      seq: item.position ?? offset + 1,
+      name: item.place?.name ?? '未命名点位',
+      thumb: rawThumb && !brokenPhotos.value[rawThumb] ? rawThumb : null,
+    }
+  }),
 )
 
 const heroPhoto = computed(() => {
   if (!detail.value) return ''
-  return resolveRouteCover({
+  const url = resolveRouteCover({
     id: detail.value.id ?? routeId.value,
     title: detail.value.title,
     coverUrl: detail.value.cover_url,
     tags: detail.value.theme_tags ?? [],
   })
+  return url && !brokenPhotos.value[url] ? url : ''
 })
 
 function photosForPlace(name?: string | null): readonly string[] {
-  return resolvePlacePhotos(name)
+  return resolvePlacePhotos(name).filter((url) => !brokenPhotos.value[url])
 }
 
 function currentPlacePhoto(offset: number, name?: string | null): string | null {
@@ -175,6 +187,12 @@ function focusStop(offset: number | undefined): void {
   }
 }
 
+function onCommentCreated(): void {
+  if (detail.value && typeof detail.value.comment_count === 'number') {
+    detail.value = { ...detail.value, comment_count: detail.value.comment_count + 1 }
+  }
+}
+
 async function toggleFavorite(): Promise<void> {
   if (!detail.value || favoriteBusy.value) return
   if (!isLoggedIn.value) {
@@ -182,20 +200,23 @@ async function toggleFavorite(): Promise<void> {
     favoriteOk.value = false
     return
   }
+  const targetRouteId = routeId.value
   const target = !detail.value.is_favorited
   favoriteBusy.value = true
   favoriteHint.value = ''
   try {
-    // 收藏接口返回 204，没有 body，收藏态只能在本地翻转
-    const next = await setRouteFavorite(routeId.value, target)
+    // 收藏接口返回 204，没有 body，收藏态与计数在本地同步翻转
+    const next = await setRouteFavorite(targetRouteId, target)
+    if (routeId.value !== targetRouteId) return
     if (detail.value) detail.value = favoriteState(detail.value, next)
     favoriteOk.value = true
     favoriteHint.value = next ? '已加入收藏' : '已取消收藏'
   } catch (error) {
+    if (routeId.value !== targetRouteId) return
     favoriteOk.value = false
     favoriteHint.value = readError(error, '收藏失败，稍后再试')
   } finally {
-    favoriteBusy.value = false
+    if (routeId.value === targetRouteId) favoriteBusy.value = false
   }
 }
 </script>
@@ -264,7 +285,13 @@ async function toggleFavorite(): Promise<void> {
 
           <div class="hero-visual">
             <div v-if="heroPhoto" class="hero-photo-frame">
-              <img :src="heroPhoto" alt="" class="hero-photo" loading="eager" />
+              <img
+                :src="heroPhoto"
+                alt=""
+                class="hero-photo"
+                loading="eager"
+                @error="markPhotoBroken(heroPhoto)"
+              />
               <span class="hero-photo-tag">高德实景导览</span>
             </div>
             <div class="hero-actions">
@@ -360,6 +387,7 @@ async function toggleFavorite(): Promise<void> {
                         :src="currentPlacePhoto(dayOffsets[dIdx] + index, item.place?.name)!"
                         :alt="item.place?.name ?? ''"
                         loading="lazy"
+                        @error="markPhotoBroken(currentPlacePhoto(dayOffsets[dIdx] + index, item.place?.name))"
                       />
                       <span class="shot-badge">实景参考 · 高德</span>
                     </div>
@@ -376,7 +404,7 @@ async function toggleFavorite(): Promise<void> {
                         :class="{ active: (photoIndexByOffset[dayOffsets[dIdx] + index] ?? 0) === pIdx }"
                         @click.stop="pickPlacePhoto(dayOffsets[dIdx] + index, pIdx)"
                       >
-                        <img :src="ph" alt="" loading="lazy" />
+                        <img :src="ph" alt="" loading="lazy" @error="markPhotoBroken(ph)" />
                       </button>
                     </div>
                   </div>
@@ -463,7 +491,14 @@ async function toggleFavorite(): Promise<void> {
                     @click="focusStop(stop.offset)"
                   >
                     <span class="stop-dot num">{{ stop.seq }}</span>
-                    <img v-if="stop.thumb" :src="stop.thumb" alt="" class="stop-mini-img" loading="lazy" />
+                    <img
+                      v-if="stop.thumb"
+                      :src="stop.thumb"
+                      alt=""
+                      class="stop-mini-img"
+                      loading="lazy"
+                      @error="markPhotoBroken(stop.thumb)"
+                    />
                     <span class="stop-name">{{ stop.name }}</span>
                   </button>
                 </li>
@@ -475,7 +510,7 @@ async function toggleFavorite(): Promise<void> {
 
       <section class="comments-wrap">
         <h3 class="section-title">评论</h3>
-        <CommentThread :route-id="routeId" :can-pin="canPin" />
+        <CommentThread :route-id="routeId" :can-pin="canPin" @created="onCommentCreated" />
       </section>
     </template>
   </div>

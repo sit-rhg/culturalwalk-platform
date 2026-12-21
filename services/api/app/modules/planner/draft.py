@@ -177,13 +177,17 @@ def draft_nodes(days: Iterable[ItineraryDay]) -> tuple[DraftNode, ...]:
     return tuple(nodes)
 
 
+# 与 RouteDraftCreate.duration_minutes (ge=0, le=1440) 对齐，防止多日行程转草稿 500
+DURATION_MAX = 1440
+
+
 def draft_duration_minutes(nodes: Sequence[DraftNode]) -> int:
-    """总时长 = 各站停留 + 每段挪动 15 分钟（最后一段不算，没有"挪到终点"这回事）。"""
+    """总时长 = 各站停留 + 每段挪动 15 分钟，上限夹至 RouteDraftCreate 的 1440 分钟。"""
     if not nodes:
         return 0
     stay = sum(node.stay_minutes for node in nodes)
     legs = len(nodes) - 1
-    return stay + legs * MINUTES_PER_LEG
+    return min(stay + legs * MINUTES_PER_LEG, DURATION_MAX)
 
 
 def draft_spec(itinerary: Itinerary, days: Iterable[ItineraryDay]) -> DraftSpec:

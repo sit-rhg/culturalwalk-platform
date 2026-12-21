@@ -26,6 +26,11 @@ export const THEME_TAG_OPTIONS: readonly string[] = [
   '民俗',
   '非遗',
   '红色',
+  '教育',
+  '文学',
+  '近代史',
+  '工业',
+  '宗教',
 ]
 
 export interface PlaceSourceOption {
@@ -193,9 +198,10 @@ export function costUnknownHint(cost: DraftCost | null | undefined): string {
   return count > 0 ? '还有 ' + count + ' 个节点缺价格' : ''
 }
 
-/** 仅编辑中且从未发布过的草稿允许删除（与后端 DELETE /route-drafts/{id} 规则一致）。 */
+/** 仅编辑中且未发布过的草稿（含作者 Fork 出来的零版本草稿）允许删除。 */
 export function canDeleteDraft(draft: Schemas['RouteDraft'] | null | undefined): boolean {
-  return Boolean(draft && draft.state === 'EDITING' && !draft.route_id)
+  if (!draft || draft.state !== 'EDITING') return false
+  return !draft.route_id || Boolean(draft.base_version_id)
 }
 
 /** 切换节点已选来源 ID，返回去重后的新数组。 */

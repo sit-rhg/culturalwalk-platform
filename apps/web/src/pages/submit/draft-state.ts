@@ -71,12 +71,18 @@ export function nodeCountLabel(nodes: readonly unknown[] | null | undefined): st
   return count > 0 ? `${count} 个节点` : '还没有节点'
 }
 
-/** 退回理由只认 review_request_changes，且取最新一条；reason 不是字符串就当没有。 */
+/** 退回/拒绝理由同时识别 review_request_changes 与 review_rejected，优先未读且取最新一条。 */
 export function latestReviewReason(items: readonly Notification[]): string | null {
   const hits = items
-    .filter((item) => item.type === 'review_request_changes')
+    .filter((item) => item.type === 'review_request_changes' || item.type === 'review_rejected')
+    .filter((item) => typeof item.payload?.reason === 'string' && item.payload.reason.trim().length > 0)
     .slice()
-    .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+    .sort((a, b) => {
+      const aUnread = a.read_at ? 1 : 0
+      const bUnread = b.read_at ? 1 : 0
+      if (aUnread !== bUnread) return aUnread - bUnread
+      return (b.created_at ?? '').localeCompare(a.created_at ?? '')
+    })
   const reason = hits[0]?.payload?.reason
   if (typeof reason !== 'string') return null
   const trimmed = reason.trim()

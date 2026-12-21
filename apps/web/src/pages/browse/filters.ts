@@ -61,6 +61,24 @@ export const SORT_OPTIONS = [
 
 export const THEME_LIMIT = 10
 
+/** 发现页基础主题词表兜底，避免深链 ?theme= 或分页截断导致主流主题消失 */
+export const BASE_BROWSE_THEMES: readonly string[] = [
+  '历史',
+  '建筑',
+  '民俗',
+  '美食',
+  '红色',
+  '自然',
+  '江景',
+  '教育',
+  '市井',
+  '夜景',
+  '书院',
+  '非遗',
+  '工业',
+  '近代史',
+]
+
 export function hasActiveFilter(filters: BrowseFilters): boolean {
   return Boolean(
     filters.q.trim() ||
@@ -124,6 +142,7 @@ export function rankThemes(
   pool: readonly string[],
   selected = '',
   limit = THEME_LIMIT,
+  fallback: readonly string[] = [],
 ): string[] {
   const counts = new Map<string, number>()
   const firstSeen: string[] = []
@@ -133,6 +152,9 @@ export function rankThemes(
     counts.set(tag, (counts.get(tag) ?? 0) + 1)
   }
   const ranked = [...firstSeen].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))
+  for (const tag of fallback) {
+    if (tag && !counts.has(tag)) ranked.push(tag)
+  }
   if (!selected) return ranked.slice(0, limit)
   const others = ranked.filter((tag) => tag !== selected)
   return [selected, ...others].slice(0, limit)

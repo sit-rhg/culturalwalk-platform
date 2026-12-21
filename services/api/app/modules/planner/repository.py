@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.pagination import cursor_timestamp_expr, cursor_timestamp_value
 from app.modules.planner.models import (
     VISIBILITY_LINK_SHARED,
     AgentStep,
@@ -101,16 +102,18 @@ class PlannerRepository:
             Itinerary.user_id == user_id,
             Itinerary.deleted_at.is_(None),
         )
+        ts_col = cursor_timestamp_expr(self.db, Itinerary.created_at)
         if after is not None:
             created_at, itinerary_id = after
-            # 不走行值比较：SQLite 与 PostgreSQL 对复合比较的支持不一致
+            cursor_val = cursor_timestamp_value(self.db, created_at)
+            # 不走行值比较，且 SQLite 下统一 26 字符比较，避免 19 字符整秒行重复/死循环
             stmt = stmt.where(
                 or_(
-                    Itinerary.created_at < created_at,
-                    and_(Itinerary.created_at == created_at, Itinerary.id < itinerary_id),
+                    ts_col < cursor_val,
+                    and_(ts_col == cursor_val, Itinerary.id < itinerary_id),
                 )
             )
-        stmt = stmt.order_by(Itinerary.created_at.desc(), Itinerary.id.desc()).limit(limit)
+        stmt = stmt.order_by(ts_col.desc(), Itinerary.id.desc()).limit(limit)
         return list(self.db.scalars(stmt))
 
     def latest_runs(self, itinerary_ids: list[uuid.UUID]) -> dict[uuid.UUID, PlanRun]:

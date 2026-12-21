@@ -11,7 +11,9 @@ import {
   contributePlaceFact,
   createDraft as apiCreateDraft,
   deleteDraft as apiDeleteDraft,
+  fetchAllPlaces,
   fetchDraftDetail,
+  fetchMyDrafts,
   fetchPlaceDetail,
   patchDraft,
 } from '@/api/endpoints'
@@ -131,18 +133,47 @@ function errorText(error: unknown): string {
   return '网络异常，请稍后再试'
 }
 
+const metaSnapshot = ref('')
+
+function metaDigest(): string {
+  return JSON.stringify({
+    title: metaForm.title.trim(),
+    summary: metaForm.summary.trim(),
+    theme_tags: [...metaForm.theme_tags],
+    duration_minutes: metaForm.duration_minutes.trim(),
+    audience: [...metaForm.audience],
+  })
+}
+
+const metaDirty = computed(() => detail.value !== null && metaDigest() !== metaSnapshot.value)
+
+const availableThemeTags = computed(() => {
+  const seen = new Set<string>(THEME_TAG_OPTIONS)
+  const merged = [...THEME_TAG_OPTIONS]
+  for (const tag of metaForm.theme_tags) {
+    if (tag && !seen.has(tag)) {
+      seen.add(tag)
+      merged.push(tag)
+    }
+  }
+  return merged
+})
+
 function syncMetaForm(draft: Draft): void {
   metaForm.title = draft.title ?? ''
   metaForm.summary = draft.summary ?? ''
   metaForm.theme_tags = [...(draft.theme_tags ?? [])]
   metaForm.duration_minutes = draft.duration_minutes != null ? String(draft.duration_minutes) : ''
   metaForm.audience = [...(draft.audience ?? [])]
+  metaSnapshot.value = metaDigest()
   metaError.value = ''
 }
 
-function applyDetail(res: DraftDetail): void {
+function applyDetail(res: DraftDetail, options: { preserveDirtyMeta?: boolean } = {}): void {
   detail.value = res
-  syncMetaForm(res)
+  if (!options.preserveDirtyMeta || !metaDirty.value) {
+    syncMetaForm(res)
+  }
   nodes.value = (res.nodes ?? []).map(toEditableNode)
   savedSnapshot.value = JSON.stringify(buildNodePayload(nodes.value))
   addOpen.value = false
@@ -156,8 +187,7 @@ async function loadDrafts(): Promise<void> {
   loadingDrafts.value = true
   listError.value = ''
   try {
-    const res = await api.get<{ items: Draft[] }>('/route-drafts')
-    drafts.value = res.items ?? []
+    drafts.value = await fetchMyDrafts()
   } catch (error) {
     listError.value = errorText(error)
   } finally {
@@ -339,7 +369,7 @@ async function save(): Promise<void> {
     const result = await saveDraftNodes(targetId, buildNodePayload(nodes.value), draft.lock_version)
     if (detail.value?.id !== targetId) return
     if (result.ok) {
-      applyDetail(result.draft)
+      applyDetail(result.draft, { preserveDirtyMeta: true })
       saveNotice.value = '已保存'
       await loadDrafts()
     } else if (result.stale) {
@@ -355,8 +385,7 @@ async function save(): Promise<void> {
 
 async function ensurePlaces(): Promise<void> {
   if (placesLoaded) return
-  const res = await api.get<{ items: Place[] }>('/places?limit=50')
-  places.value = res.items ?? []
+  places.value = await fetchAllPlaces()
   placesLoaded = true
 }
 
@@ -665,6 +694,20 @@ onBeforeUnmount(() => draftLoader.cancel())
 
         <section class="card editor">
           <Skeleton v-if="loadingDetail" :lines="6" />
+          <EmptyState
+            v-else-if="!detail && detailError"
+            title="草稿加载失败"
+            :hint="detailError"
+          >
+            <button
+              v-if="typeof route.params.id === 'string' && route.params.id"
+              type="button"
+              class="btn small"
+              @click="loadDetail(route.params.id)"
+            >
+              重试
+            </button>
+          </EmptyState>
           <EmptyState v-else-if="!detail" title="从左边选一个草稿" hint="或者先新建一个。" />
 
           <template v-else>
@@ -720,7 +763,7 @@ onBeforeUnmount(() => draftLoader.cancel())
                 <span class="label">文化主题</span>
                 <div class="chips">
                   <button
-                    v-for="tag in THEME_TAG_OPTIONS"
+                    v-for="tag in availableThemeTags"
                     :key="tag"
                     type="button"
                     class="chip"

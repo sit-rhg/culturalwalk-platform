@@ -12,8 +12,13 @@
 const memory = new Map<string, string>()
 
 function backing(): Storage | null {
-  const candidate = (globalThis as { localStorage?: Storage }).localStorage
-  return candidate ?? null
+  try {
+    const candidate = (globalThis as { localStorage?: Storage }).localStorage
+    return candidate ?? null
+  } catch {
+    // 隐私模式、禁存策略或无 allow-same-origin 的沙箱 iframe 访问 getter 即会抛 SecurityError
+    return null
+  }
 }
 
 export function readItem(key: string): string | null {

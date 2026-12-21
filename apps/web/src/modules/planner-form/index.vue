@@ -44,8 +44,14 @@ function patch(next: Partial<PlannerForm>): void {
 }
 
 function readNumber(event: Event): number {
-  const raw = Number((event.target as HTMLInputElement).value)
-  return Number.isFinite(raw) ? raw : 0
+  const text = (event.target as HTMLInputElement).value.trim()
+  if (!text) return Number.NaN
+  const raw = Number(text)
+  return Number.isFinite(raw) ? raw : Number.NaN
+}
+
+function displayNumber(value: number): string | number {
+  return Number.isFinite(value) ? value : ''
 }
 
 function toggleDayPart(value: PlanDayPart): void {
@@ -98,7 +104,7 @@ function onSubmit(): void {
           :min="DAYS_MIN"
           :max="DAYS_MAX"
           step="1"
-          :value="modelValue.days"
+          :value="displayNumber(modelValue.days)"
           :disabled="disabled"
           @input="patch({ days: readNumber($event) })"
         />
@@ -113,7 +119,7 @@ function onSubmit(): void {
           :min="PEOPLE_MIN"
           :max="PEOPLE_MAX"
           step="1"
-          :value="modelValue.people"
+          :value="displayNumber(modelValue.people)"
           :disabled="disabled"
           @input="patch({ people: readNumber($event) })"
         />
@@ -127,7 +133,7 @@ function onSubmit(): void {
           type="number"
           min="1"
           step="1"
-          :value="modelValue.budgetYuan"
+          :value="displayNumber(modelValue.budgetYuan)"
           :disabled="disabled"
           @input="patch({ budgetYuan: readNumber($event) })"
         />

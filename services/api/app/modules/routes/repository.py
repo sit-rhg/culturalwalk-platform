@@ -130,7 +130,9 @@ class RoutesRepository:
         self.db.flush()
 
     # ===== 媒体引用 =====
-    def list_drafts_referencing_media(self, asset_id: uuid.UUID) -> list[RouteDraft]:
+    def list_drafts_referencing_media(
+        self, asset_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
+    ) -> list[RouteDraft]:
         """反查引用某条媒体资产的草稿。
 
         route_nodes.media_asset_ids 是 JSON 数组（PG 上是 jsonb）。这里按方言分支：
@@ -149,12 +151,11 @@ class RoutesRepository:
                 "WHERE json_each.value = :asset_id)"
             ).bindparams(asset_id=str(asset_id))
         stmt = (
-            select(RouteDraft)
-            .join(RouteNode, RouteNode.draft_id == RouteDraft.id)
-            .where(condition)
-            .distinct()
-            .order_by(RouteDraft.created_at)
+            select(RouteDraft).join(RouteNode, RouteNode.draft_id == RouteDraft.id).where(condition)
         )
+        if owner_id is not None:
+            stmt = stmt.where(RouteDraft.owner_id == owner_id)
+        stmt = stmt.distinct().order_by(RouteDraft.created_at)
         return list(self.db.scalars(stmt))
 
     # ===== 版本 =====

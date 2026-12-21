@@ -394,7 +394,7 @@ class MediaService:
                     self.mark_rejected(
                         asset.id,
                         code="MEDIA_SCAN_FAILED",
-                        reason="图片扫描发生内部异常，已自动拒绝",
+                        detail="图片扫描发生内部异常，已自动拒绝",
                         request_id=request_id,
                     )
                     counts["rejected"] += 1
