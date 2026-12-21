@@ -31,7 +31,7 @@ from app.modules.planner.agents import (
 )
 from app.modules.planner.agents.base import mark_degraded_reason, selected_transports
 from app.modules.planner.agents.critic import (
-    BUDGET_TOLERANCE_RATIO,
+    budget_soft_cap,
     has_blocking_error,
 )
 from app.modules.planner.agents.planner import (
@@ -148,12 +148,15 @@ class Orchestrator:
         critic_ms = 0
         planner_digest: str | None = None
         critic_digest: str | None = None
+        planner_degraded = False
+        critic_degraded = False
 
         for round_idx in range(self.max_replan_rounds + 1):
             ctx.critic_round = round_idx
             ok, ctx, p_rec = _exec_agent(planner, ctx)
             planner_ms += p_rec.duration_ms
             planner_digest = p_rec.output_digest
+            planner_degraded = planner_degraded or p_rec.degraded
             if not ok:
                 steps.append(
                     StepRecord(
@@ -162,7 +165,7 @@ class Orchestrator:
                         duration_ms=planner_ms,
                         output_digest=planner_digest,
                         error=p_rec.error,
-                        degraded=p_rec.degraded,
+                        degraded=planner_degraded,
                     )
                 )
                 return RunResult(
@@ -176,6 +179,7 @@ class Orchestrator:
             ok, ctx, c_rec = _exec_agent(critic, ctx)
             critic_ms += c_rec.duration_ms
             critic_digest = c_rec.output_digest
+            critic_degraded = critic_degraded or c_rec.degraded
             if not ok:
                 # 若 planner 尚未落盘，先补记 planner 再记失败的 critic
                 steps.append(
@@ -184,7 +188,7 @@ class Orchestrator:
                         status=AgentStepStatus.DONE,
                         duration_ms=planner_ms,
                         output_digest=planner_digest,
-                        degraded=p_rec.degraded,
+                        degraded=planner_degraded,
                     )
                 )
                 steps.append(
@@ -194,7 +198,7 @@ class Orchestrator:
                         duration_ms=critic_ms,
                         output_digest=critic_digest,
                         error=c_rec.error,
-                        degraded=c_rec.degraded,
+                        degraded=critic_degraded,
                     )
                 )
                 return RunResult(
@@ -220,6 +224,7 @@ class Orchestrator:
                     ok, ctx, c_rec = _exec_agent(critic, ctx)
                     critic_ms += c_rec.duration_ms
                     critic_digest = c_rec.output_digest
+                    critic_degraded = critic_degraded or c_rec.degraded
                     if not ok:
                         steps.append(
                             StepRecord(
@@ -227,7 +232,7 @@ class Orchestrator:
                                 status=AgentStepStatus.DONE,
                                 duration_ms=planner_ms,
                                 output_digest=planner_digest,
-                                degraded=p_rec.degraded,
+                                degraded=planner_degraded,
                             )
                         )
                         steps.append(
@@ -237,7 +242,7 @@ class Orchestrator:
                                 duration_ms=critic_ms,
                                 output_digest=critic_digest,
                                 error=c_rec.error,
-                                degraded=c_rec.degraded,
+                                degraded=critic_degraded,
                             )
                         )
                         return RunResult(
@@ -254,7 +259,7 @@ class Orchestrator:
             status=AgentStepStatus.DONE,
             duration_ms=planner_ms,
             output_digest=planner_digest,
-            degraded=bool(ctx.llm_degraded or ctx.step_degraded.get(planner.name.value, False)),
+            degraded=planner_degraded,
         )
         steps.append(planner_record)
         if self.on_step is not None:
@@ -265,7 +270,7 @@ class Orchestrator:
             status=AgentStepStatus.DONE,
             duration_ms=critic_ms,
             output_digest=critic_digest,
-            degraded=bool(ctx.llm_degraded or ctx.step_degraded.get(critic.name.value, False)),
+            degraded=critic_degraded,
         )
         steps.append(critic_record)
         if self.on_step is not None:
@@ -290,9 +295,11 @@ class Orchestrator:
 
 def _exec_agent(agent: Agent, ctx: PlanContext) -> tuple[bool, PlanContext, StepRecord]:
     started = perf_counter()
+    was_global_degraded = ctx.llm_degraded
     try:
         ctx = agent.run(ctx)
     except Exception as exc:  # noqa: BLE001
+        flipped = (not was_global_degraded) and ctx.llm_degraded
         return (
             False,
             ctx,
@@ -301,9 +308,10 @@ def _exec_agent(agent: Agent, ctx: PlanContext) -> tuple[bool, PlanContext, Step
                 status=AgentStepStatus.FAILED,
                 duration_ms=_elapsed_ms(started),
                 error=f"{type(exc).__name__}: {exc}"[:ERROR_PREVIEW_CHARS],
-                degraded=bool(ctx.llm_degraded or ctx.step_degraded.get(agent.name.value, False)),
+                degraded=bool(ctx.step_degraded.get(agent.name.value, False) or flipped),
             ),
         )
+    flipped = (not was_global_degraded) and ctx.llm_degraded
     return (
         True,
         ctx,
@@ -312,7 +320,7 @@ def _exec_agent(agent: Agent, ctx: PlanContext) -> tuple[bool, PlanContext, Step
             status=AgentStepStatus.DONE,
             duration_ms=_elapsed_ms(started),
             output_digest=context_digest(ctx),
-            degraded=bool(ctx.llm_degraded or ctx.step_degraded.get(agent.name.value, False)),
+            degraded=bool(ctx.step_degraded.get(agent.name.value, False) or flipped),
         ),
     )
 
@@ -329,7 +337,7 @@ def _deterministic_budget_converge(ctx: PlanContext) -> bool:
     if not allowed or not ctx.schedule:
         return False
     by_id = {c.place_id: c for c in allowed}
-    soft_cap = int(ctx.budget_total * BUDGET_TOLERANCE_RATIO)
+    soft_cap = budget_soft_cap(ctx.budget_total)
     used_ids = {str(item["place_id"]) for item in ctx.schedule}
     unused = sorted(
         (c for c in allowed if c.place_id not in used_ids),

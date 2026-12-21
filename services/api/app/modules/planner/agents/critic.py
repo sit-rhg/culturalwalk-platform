@@ -2,7 +2,7 @@
 
 规则与短路策略：
 1. 第一层确定性铁闸（1ms 必跑）：
-   - ±10% 柔性预算容差：`<= budget_total` 通过；`(budget_total, int(budget_total * 1.10)]`
+   - ±10% 柔性预算容差：`<= budget_total` 通过；`(budget_total, budget_total * 11 // 10]`
      仅记 `severity="warn"`；`> 110%` 记 `severity="error"` 并附替换建议；
    - 白名单校验（`invalid_place`）、重复检查（`duplicate_place`）、单日总时长（停留 + 路途）；
    - 只要第一层出现任何 `severity="error"`，**立即 0ms 短路返回**，跳过 Critic LLM 调用。
@@ -35,6 +35,11 @@ MAX_LEG_METERS_DEFAULT = 12000
 MAX_DAY_MINUTES = 600
 BUDGET_TOLERANCE_RATIO: Final[float] = 1.10
 CRITIC_TIMEOUT_SECONDS: Final[float] = 4.0
+
+
+def budget_soft_cap(budget_total: int) -> int:
+    """精确整数计算 +10% 柔性预算上限，避免 IEEE-754 浮点乘 1.10 少 1 分截断。"""
+    return budget_total * 11 // 10
 
 
 class CriticAgent:
@@ -72,9 +77,11 @@ class CriticAgent:
             ctx.issues = issues
             return ctx
 
-        # 第二层：仅在硬规则全过、首轮评审且用户有明确自然语言偏好时调用 Critic AI 快审。
+        # 第二层：首次通过硬规则且用户有明确自然语言偏好时执行一次 Critic AI 快审。
+        # 不能依赖 critic_round == 0：首轮若因超预算在规则层短路，修好预算后的下一轮仍须审体验避雷。
         pref_text = preference_text_of(ctx.preferences)
-        if ctx.critic_round == 0 and pref_text:
+        if not ctx.ux_reviewed and pref_text:
+            ctx.ux_reviewed = True
             ux_issue = self._run_ai_ux_review(ctx, pref_text, by_place)
             if ux_issue is not None:
                 issues.append(ux_issue)
@@ -188,7 +195,7 @@ def _budget_issue(
     if total <= ctx.budget_total:
         return []
 
-    soft_cap = int(ctx.budget_total * BUDGET_TOLERANCE_RATIO)
+    soft_cap = budget_soft_cap(ctx.budget_total)
     if total <= soft_cap:
         return [
             {
