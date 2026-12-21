@@ -294,3 +294,65 @@ def test_reorder_idempotency_replay_conflict_and_user_isolation(
         json={"place_ids": [str(q2), str(q1)]},
     )
     assert other_user.status_code == 200
+
+
+def test_reorder_swap_in_verified_place_without_price_keeps_source_ids(
+    client: TestClient, db_session: Session
+) -> None:
+    """CD-11 Review 回归：换入无票价文案但有史实出处的已核验点位时，不得丢失 source_ids。"""
+    owner = uuid.uuid4()
+    plan_id, (p1, _, _), _ = _seed_ready_plan(db_session, owner_id=owner)
+
+    hist_src = PlaceSource(title="《长沙市志》", url="https://example.gov.cn/cs-history")
+    db_session.add(hist_src)
+    db_session.flush()
+    no_price_place = Place(
+        name="贾谊故居",
+        district="天心区",
+        lat=Decimal("28.193800"),
+        lon=Decimal("112.972800"),
+        crs="OGC:CRS84",
+        culture_tags=["历史"],
+        status=PlaceStatus.VERIFIED,
+    )
+    db_session.add(no_price_place)
+    db_session.flush()
+    db_session.add(
+        PlaceFact(
+            place_id=no_price_place.id,
+            claim="西汉贾谊任长沙王太傅时的居所。",  # 无票价关键词
+            confidence=FactConfidence.VERIFIED,
+            source_id=hist_src.id,
+        )
+    )
+    db_session.commit()
+
+    resp = client.patch(
+        f"/api/v1/plans/{plan_id}/days/1",
+        headers=_headers(owner, key="cd11-swap-in-no-price"),
+        json={"place_ids": [str(p1), str(no_price_place.id)]},
+    )
+    assert resp.status_code == 200, resp.text
+    d1_items = resp.json()["days_plan"][0]["items"]
+    assert d1_items[1]["place"]["id"] == str(no_price_place.id)
+    db_session.expire_all()
+    saved_item = (
+        db_session.query(ItineraryItem)
+        .join(ItineraryDay, ItineraryItem.day_id == ItineraryDay.id)
+        .filter(
+            ItineraryDay.itinerary_id == plan_id,
+            ItineraryDay.day_index == 1,
+            ItineraryItem.place_id == no_price_place.id,
+        )
+        .one()
+    )
+    assert saved_item.source_ids == [str(hist_src.id)]
+
+    # 同时验证 409 冲突提示文案不再串台写死“分享”
+    conflict = client.patch(
+        f"/api/v1/plans/{plan_id}/days/1",
+        headers=_headers(owner, key="cd11-swap-in-no-price"),
+        json={"place_ids": [str(p1)]},
+    )
+    assert conflict.status_code == 409
+    assert "分享" not in conflict.json()["error"]["message"]

@@ -924,7 +924,7 @@ class PlannerService:
             return None
         if record.request_hash != request_hash:
             raise Conflict(
-                "这个 Idempotency-Key 已经用于另一份行程的分享请求，请换一个新的 key",
+                "这个 Idempotency-Key 已经用于另一份请求，请换一个新的 key",
                 code="IDEMPOTENCY_KEY_REUSED",
                 details=[
                     {
@@ -1209,7 +1209,14 @@ class PlannerService:
                 price_min = quote.min_cents
                 price_max = quote.max_cents
                 confidence = quote.confidence
-                source_ids = list(quote.source_ids)
+                # 与 candidates.py:_source_ids 一致：无票价文案但有核实史料时仍保留来源
+                source_ids = []
+                for sid in (
+                    *quote.source_ids,
+                    *(s for claim in view.claims for s in claim.source_ids),
+                ):
+                    if sid and sid not in source_ids:
+                        source_ids.append(sid)
                 note = quote.reason
 
             new_items.append(
