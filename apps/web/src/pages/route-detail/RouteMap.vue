@@ -24,6 +24,14 @@ const activeLabel = computed(() => {
   }
   return props.pins[props.activePin]
 })
+
+/** SVG 按 DOM 顺序绘制：选中点位排到末尾置顶，避免被后续相邻点遮挡；未选中时保持原序。 */
+const orderedPins = computed(() => {
+  const list = props.pins.map((pin, origIdx) => ({ pin, origIdx }))
+  const active = props.activePin
+  if (active == null || active < 0 || active >= list.length) return list
+  return [...list.slice(0, active), ...list.slice(active + 1), list[active]]
+})
 </script>
 
 <template>
@@ -45,30 +53,31 @@ const activeLabel = computed(() => {
         <polyline v-if="pins.length > 1" :points="trackPoints" class="track" />
 
         <g
-          v-for="(pin, idx) in pins"
-          :key="`${idx}-${pin.index}`"
+          v-for="{ pin, origIdx } in orderedPins"
+          :key="`${origIdx}-${pin.index}`"
           class="pin-group"
           role="button"
           tabindex="0"
           :aria-label="`${pin.index}. ${pin.name}`"
-          @click="emit('select', idx)"
-          @keydown.enter.prevent="emit('select', idx)"
-          @keydown.space.prevent="emit('select', idx)"
+          @click="emit('select', origIdx)"
+          @keydown.enter.prevent="emit('select', origIdx)"
+          @keydown.space.prevent="emit('select', origIdx)"
         >
           <title>{{ pin.index }}. {{ pin.name }}</title>
           <circle
-            v-if="idx === activePin"
+            v-if="origIdx === activePin"
             :cx="pin.x"
             :cy="pin.y"
             r="8.2"
             class="pin-pulse"
           />
+          <circle :cx="pin.x" :cy="pin.y" r="7.2" class="pin-focus-ring" />
           <circle
             :cx="pin.x"
             :cy="pin.y"
-            :r="idx === activePin ? 5.6 : 4.6"
+            :r="origIdx === activePin ? 5.6 : 4.6"
             class="pin-dot"
-            :class="{ 'is-active': idx === activePin }"
+            :class="{ 'is-active': origIdx === activePin }"
           />
           <text :x="pin.x" :y="pin.y + 1.7" class="pin-index">{{ pin.index }}</text>
         </g>
@@ -126,6 +135,26 @@ const activeLabel = computed(() => {
 
 .pin-group {
   cursor: pointer;
+  outline: none;
+}
+
+.pin-group:focus,
+.pin-group:focus-visible {
+  outline: none;
+}
+
+.pin-focus-ring {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 1.1;
+  stroke-dasharray: 2 1.2;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.pin-group:focus-visible .pin-focus-ring {
+  opacity: 0.9;
 }
 
 .pin-pulse {

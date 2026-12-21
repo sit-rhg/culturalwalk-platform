@@ -8,6 +8,7 @@ import {
   confidenceTone,
   dayLabel,
   projectPoints,
+  separateOverlappingPoints,
   startTimeLabel,
 } from '../logic'
 
@@ -82,6 +83,39 @@ describe('buildMapPins', () => {
 
   it('没有坐标的节点全部跳过时返回空数组', () => {
     expect(buildMapPins([item({ place: undefined })])).toEqual([])
+  })
+
+  it('同巷共享坐标或投影极近的多个点位会自动微幅错开，保证全部点位独立可见且不越界', () => {
+    // 模拟白果园—都正街 5 点路线（其中 2/3/4 号点完全同坐标）
+    const pins = buildMapPins([
+      item({ position: 1, place: place({ id: 'p-1', name: '古潭街', lat: 28.194, lon: 112.974 }) }),
+      item({ position: 2, place: place({ id: 'p-2', name: '白果园', lat: 28.19223, lon: 112.97203 }) }),
+      item({ position: 3, place: place({ id: 'p-3', name: '程潜公馆', lat: 28.19223, lon: 112.97203 }) }),
+      item({ position: 4, place: place({ id: 'p-4', name: '湘江评论旧址', lat: 28.19223, lon: 112.97203 }) }),
+      item({ position: 5, place: place({ id: 'p-5', name: '都正街', lat: 28.1918, lon: 112.9778 }) }),
+    ])
+    expect(pins).toHaveLength(5)
+    for (const pin of pins) {
+      expect(pin.x).toBeGreaterThanOrEqual(8)
+      expect(pin.x).toBeLessThanOrEqual(92)
+      expect(pin.y).toBeGreaterThanOrEqual(8)
+      expect(pin.y).toBeLessThanOrEqual(92)
+    }
+    // 任意两点中心距均 >= 10.5（大于普通圆外径 10.2），不会互相压住编号
+    for (let i = 0; i < pins.length; i++) {
+      for (let j = i + 1; j < pins.length; j++) {
+        const dist = Math.hypot(pins[j].x - pins[i].x, pins[j].y - pins[i].y)
+        expect(dist).toBeGreaterThanOrEqual(10.5)
+      }
+    }
+  })
+
+  it('separateOverlappingPoints 对原本间距充足的点位保持原坐标不变', () => {
+    const raw = [
+      { x: 20, y: 30 },
+      { x: 80, y: 70 },
+    ]
+    expect(separateOverlappingPoints(raw)).toEqual(raw)
   })
 })
 
