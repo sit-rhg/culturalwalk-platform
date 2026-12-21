@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest'
 import type { PlanInput } from '@/api/types'
 import { defaultForm, toPlanInput } from '@/modules/planner-form/plan-form'
 
-import { createPlanSubmitter, draftIdFromResponse } from './submit'
+import {
+  createPlanSubmitter,
+  draftIdFromResponse,
+  planFailureMessage,
+  prepareRetryPlan,
+} from './submit'
 
 function payload(overrides: Partial<Parameters<typeof toPlanInput>[0]> = {}): PlanInput {
   return toPlanInput({ ...defaultForm(), ...overrides })
@@ -64,6 +69,55 @@ describe('createPlanSubmitter', () => {
     const changed = submitter.begin(payload({ days: 3 }))
     submitter.end()
     expect(changed).toBe('key-2')
+  })
+
+  it('收到终态调用 reset() 后，相同条件再次提交必须换发新幂等键（防重放 FAILED 死循环）', () => {
+    const submitter = createPlanSubmitter(keyGen())
+
+    const first = submitter.begin(payload())
+    submitter.reset()
+    submitter.end()
+
+    const retryAfterTerminal = submitter.begin(payload())
+    submitter.end()
+
+    expect(first).toBe('key-1')
+    expect(retryAfterTerminal).toBe('key-2')
+  })
+
+  it('显式 forceNewKey 重试时，即便条件未变也强制换发新幂等键', () => {
+    const submitter = createPlanSubmitter(keyGen())
+
+    const first = submitter.begin(payload())
+    submitter.end()
+
+    const forced = submitter.begin(payload(), { forceNewKey: true })
+    submitter.end()
+
+    expect(first).toBe('key-1')
+    expect(forced).toBe('key-2')
+  })
+})
+
+describe('prepareRetryPlan & planFailureMessage', () => {
+  it('重试优先读取并校验当前表单最新条件，而不是沿用失败前的旧快照', () => {
+    const updated = { ...defaultForm(), days: 3, themes: ['历史', '民俗'] }
+    const prepared = prepareRetryPlan(updated)
+    expect(prepared.ok).toBe(true)
+    if (prepared.ok) {
+      expect(prepared.payload.days).toBe(3)
+      expect(prepared.payload.themes).toEqual(['历史', '民俗'])
+    }
+
+    const invalid = prepareRetryPlan({ ...defaultForm(), budgetYuan: 0 })
+    expect(invalid).toEqual({ ok: false, error: '总预算需要大于 0' })
+  })
+
+  it('按错误码给出明确中文原因，避免用户看不懂为何失败', () => {
+    expect(planFailureMessage('PLAN_EMPTY')).toContain('未找到匹配的已核验文化点位')
+    expect(planFailureMessage('BUDGET_EXCEEDED')).toContain('预算不足')
+    expect(planFailureMessage('UNKNOWN_ERR')).toBe('行程生成失败，请调整条件后重试')
+    expect(planFailureMessage(null, '自定义兜底')).toBe('自定义兜底')
   })
 })
 
