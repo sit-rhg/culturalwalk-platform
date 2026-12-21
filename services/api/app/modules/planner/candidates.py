@@ -31,7 +31,8 @@ STAY_MINUTES: dict[str, int] = {
 }
 DEFAULT_STAY_MINUTES = 90
 
-# 一天最多带几个候选：比排班上限多一点，留给挑刺员淘汰。
+# 全量候选池安全上限：保留足够多的已核验点位供 Researcher AI 调研与 Critic 降价兜底。
+CANDIDATES_MAX_POOL = 120
 CANDIDATES_PER_DAY = 5
 
 
@@ -67,9 +68,11 @@ def catalog_candidate_source(db: Session):
                     # 出处必须带上：核价/核源的判断只看 source_ids，这里漏填会让
                     # 每个点位都被标成「待核实」，明明库里已经有来源链接（P-23）。
                     source_ids=_source_ids(claims),
+                    district=place.district,
+                    tags=tuple(tags),
                 )
             )
-            if len(picked) >= ctx.days * CANDIDATES_PER_DAY:
+            if len(picked) >= max(CANDIDATES_MAX_POOL, ctx.days * CANDIDATES_PER_DAY):
                 break
         return picked
 
