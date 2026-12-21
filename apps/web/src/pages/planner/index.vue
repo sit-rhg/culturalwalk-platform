@@ -34,7 +34,12 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
-import { createPlanSubmitter, draftIdFromResponse } from './submit'
+import {
+  createPlanSubmitter,
+  draftIdFromResponse,
+  planFailureMessage,
+  prepareRetryPlan,
+} from './submit'
 
 type Plan = Schemas['Plan']
 type PlanDay = NonNullable<PlanDetail['days_plan']>[number]
@@ -265,13 +270,21 @@ async function openSavedPlan(planId: string, syncUrl = true): Promise<void> {
       const ready = await waitUntilReady(detail, seq)
       if (seq !== planSeq) return
       if (ready.state === 'FAILED') {
-        throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', '该行程生成失败，请重新规划')
+        throw new ApiError(
+          502,
+          ready.error_code ?? 'PLAN_FAILED',
+          planFailureMessage(ready.error_code, '该行程生成失败，请重新规划'),
+        )
       }
       plan.value = ready
       if (ready.share_token) sharePath.value = `/plans/shared/${ready.share_token}`
       phase.value = 'result'
     } else if (detail.state === 'FAILED') {
-      throw new ApiError(502, detail.error_code ?? 'PLAN_FAILED', '该行程生成失败，请重新规划')
+      throw new ApiError(
+        502,
+        detail.error_code ?? 'PLAN_FAILED',
+        planFailureMessage(detail.error_code, '该行程生成失败，请重新规划'),
+      )
     } else {
       plan.value = detail
       if (detail.share_token) sharePath.value = `/plans/shared/${detail.share_token}`
@@ -308,8 +321,8 @@ async function removeSavedPlan(planId: string): Promise<void> {
   }
 }
 
-async function startPlan(payload: PlanInput): Promise<void> {
-  const intentKey = submitter.begin(payload)
+async function startPlan(payload: PlanInput, options?: { forceNewKey?: boolean }): Promise<void> {
+  const intentKey = submitter.begin(payload, options)
   if (!intentKey) return
   submitting.value = true
 
@@ -324,6 +337,7 @@ async function startPlan(payload: PlanInput): Promise<void> {
     errorMessage.value = '登录后才能生成行程'
     errorStatus.value = 401
     submitting.value = false
+    submitter.reset()
     submitter.end()
     return
   }
@@ -336,8 +350,11 @@ async function startPlan(payload: PlanInput): Promise<void> {
     if (seq !== planSeq) return
     const ready = await waitUntilReady(created, seq)
     if (seq !== planSeq) return
+    // 已拿到后端明确终态（READY / FAILED），释放旧幂等键避免再次提交或重试反复重放旧终态
+    submitter.reset()
     if (ready.state === 'FAILED') {
-      throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', '行程生成失败，请调整条件后重试')
+      void loadSavedPlans()
+      throw new ApiError(502, ready.error_code ?? 'PLAN_FAILED', planFailureMessage(ready.error_code))
     }
     plan.value = ready
     if (ready.share_token) sharePath.value = `/plans/shared/${ready.share_token}`
@@ -356,7 +373,13 @@ async function startPlan(payload: PlanInput): Promise<void> {
 }
 
 function retry(): void {
-  if (lastPayload.value) void startPlan(lastPayload.value)
+  const prepared = prepareRetryPlan(form.value)
+  if (!prepared.ok) {
+    errorMessage.value = prepared.error
+    errorStatus.value = 0
+    return
+  }
+  void startPlan(prepared.payload, { forceNewKey: true })
 }
 
 async function convertToDraft(): Promise<void> {
@@ -487,7 +510,15 @@ function choosePreset(preset: PlanPreset): void {
         <div v-if="errorMessage" class="card error-card">
           <p class="error-text" role="alert">{{ errorMessage }}</p>
           <div class="row">
-            <button v-if="lastPayload" class="btn small" type="button" @click="retry">重试</button>
+            <button
+              v-if="lastPayload"
+              class="btn small"
+              type="button"
+              :disabled="submitting"
+              @click="retry"
+            >
+              重试
+            </button>
             <RouterLink v-if="errorStatus === 401" class="btn small ghost" to="/login">去登录</RouterLink>
           </div>
         </div>

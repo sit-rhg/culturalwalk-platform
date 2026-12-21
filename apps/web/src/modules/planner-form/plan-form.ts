@@ -40,15 +40,19 @@ export const DAY_PART_OPTIONS: { value: PlanDayPart; label: string }[] = [
   { value: 'evening', label: '晚上' },
 ]
 
+/** 与 catalog 点位库真实 culture_tags 对齐，避免选定主题在后端零命中报 PLAN_EMPTY */
 export const THEME_OPTIONS: string[] = [
   '历史',
-  '书院',
-  '街巷',
-  '市井',
-  '博物馆',
-  '江景',
-  '亲子',
-  '夜景',
+  '建筑',
+  '红色',
+  '教育',
+  '民俗',
+  '文学',
+  '自然',
+  '非遗',
+  '美食',
+  '宗教',
+  '工业',
 ]
 
 export const TRANSPORT_OPTIONS: { value: PlanTransport; label: string }[] = (
@@ -130,15 +134,15 @@ export interface PlanPreset {
 export const PLAN_PRESETS: readonly PlanPreset[] = [
   {
     label: '周末两日历史初访',
-    patch: { days: 2, people: 2, budgetYuan: 800, themes: ['历史', '书院'], pace: 'normal' },
+    patch: { days: 2, people: 2, budgetYuan: 800, themes: ['历史', '教育'], pace: 'normal' },
   },
   {
     label: '一日老街市井美食',
-    patch: { days: 1, people: 2, budgetYuan: 300, themes: ['街巷', '市井'] },
+    patch: { days: 1, people: 2, budgetYuan: 300, themes: ['民俗', '美食'] },
   },
   {
     label: '亲子江景轻松游',
-    patch: { days: 1, people: 3, budgetYuan: 500, themes: ['亲子', '江景'], pace: 'relaxed' },
+    patch: { days: 1, people: 3, budgetYuan: 500, themes: ['自然', '文学'], pace: 'relaxed' },
   },
   {
     label: '湘江夜游',
@@ -146,7 +150,7 @@ export const PLAN_PRESETS: readonly PlanPreset[] = [
       days: 1,
       people: 2,
       budgetYuan: 300,
-      themes: ['夜景', '江景'],
+      themes: ['文学', '自然', '民俗'],
       dayParts: ['afternoon', 'evening'],
     },
   },

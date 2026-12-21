@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.2
+  version: 2.1.3
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -1961,12 +1961,35 @@ components:
           type: array
           items: { type: string, enum: [walk, metro, bus, taxi, bike] }
         pace: { type: string, enum: [relaxed, normal, packed] }
+        preference_text:
+          type: [string, "null"]
+          maxLength: 200
+          description: 用户一句话自然语言文化偏好或避雷要求
         start_point:
           type: object
           properties:
             lat: { type: number }
             lon: { type: number }
             label: { type: string }
+
+    RouteLeg:
+      type: object
+      required: [from_name, to_name, mode, distance_m, duration_minutes, instruction, polyline]
+      properties:
+        from_name: { type: string }
+        to_name: { type: string }
+        mode: { type: string, enum: [walk, metro, bus, taxi, bike] }
+        distance_m: { type: integer, minimum: 0 }
+        duration_minutes: { type: integer, minimum: 1 }
+        instruction: { type: string }
+        polyline:
+          type: array
+          items:
+            type: array
+            items: { type: number }
+            minItems: 2
+            maxItems: 2
+        degraded: { type: boolean, default: false }
 
     Plan:
       type: object
@@ -2007,6 +2030,7 @@ components:
                 type: object
                 properties:
                   day_index: { type: integer }
+                  intro: { type: [string, "null"] }
                   items:
                     type: array
                     items:
@@ -2025,6 +2049,10 @@ components:
                         price_max: { type: [integer, "null"] }
                         confidence: { type: string, enum: [verified, likely, unverified] }
                         reason: { type: string }
+                        leg_from_prev:
+                          anyOf:
+                            - $ref: "#/components/schemas/RouteLeg"
+                            - type: "null"
 
     PlanShare:
       type: object
@@ -2049,6 +2077,7 @@ components:
             type: object
             properties:
               day_index: { type: integer }
+              intro: { type: [string, "null"] }
               items:
                 type: array
                 items:
@@ -2066,6 +2095,10 @@ components:
                     price_max: { type: [integer, "null"] }
                     confidence: { type: string, enum: [verified, likely, unverified] }
                     reason: { type: string }
+                    leg_from_prev:
+                      anyOf:
+                        - $ref: "#/components/schemas/RouteLeg"
+                        - type: "null"
         created_at: { type: string, format: date-time }
 
     MediaIntent:
