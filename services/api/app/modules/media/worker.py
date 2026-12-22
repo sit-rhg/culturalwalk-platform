@@ -69,10 +69,11 @@ def run_forever(
             logger.exception("本轮媒体扫描失败，稍后继续轮询")
             stop.wait(interval)
             continue
-        if counts.get("scanned", 0) > 0:
+        if counts.get("clean", 0) + counts.get("rejected", 0) > 0:
             logger.info("本轮媒体扫描完成：%s", counts)
         else:
-            # 空队列时等待；用 wait 而不是 sleep，信号到来能立刻醒来退出。
+            # 空队列或整批都是 skipped 时都要退避，避免 0ms 忙等打满数据库；
+            # 用 wait 而不是 sleep，信号到来能立刻醒来退出。
             stop.wait(interval)
 
 

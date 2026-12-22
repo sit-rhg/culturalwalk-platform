@@ -215,6 +215,38 @@ def test_run_forever_logs_transient_error_and_keeps_polling(
     assert "本轮媒体扫描失败" in caplog.text
 
 
+def test_run_forever_backs_off_when_batch_is_all_skipped(
+    store: LocalObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """整批都是 skipped 时没有推进，不能 0ms 忙等。"""
+
+    class _StopAfterOneWait(threading.Event):
+        def __init__(self) -> None:
+            super().__init__()
+            self.wait_calls = 0
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.wait_calls += 1
+            self.set()
+            return True
+
+    stop = _StopAfterOneWait()
+    calls = 0
+
+    def _fake_run_once(**_kwargs: object) -> dict[str, int]:
+        nonlocal calls
+        calls += 1
+        return {"scanned": 0, "clean": 0, "rejected": 0, "skipped": 5}
+
+    monkeypatch.setattr(media_worker, "run_once", _fake_run_once)
+
+    media_worker.run_forever(interval=0, limit=1, store=store, stop_event=stop)
+
+    assert calls == 1
+    assert stop.wait_calls == 1
+
+
 def test_main_once_returns_nonzero_when_scan_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
