@@ -39,6 +39,11 @@ class MediaRepository:
         )
         return self.db.scalar(stmt)
 
+    def get_by_object_key(self, object_key: str) -> MediaAsset | None:
+        """上传接口从签名票据里的 key 反查资产；软删与否都返回，由 service 判定。"""
+        stmt = select(MediaAsset).where(MediaAsset.object_key == object_key)
+        return self.db.scalar(stmt)
+
     def get_deleted_by_idempotency_key(
         self, *, owner_id: uuid.UUID, idempotency_key: str
     ) -> MediaAsset | None:

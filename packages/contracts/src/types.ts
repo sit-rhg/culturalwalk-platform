@@ -2163,6 +2163,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/media/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 本地直传文件接收
+         * @description 仅 `storage_backend=local` 时提供，不需要登录，也不要求 Idempotency-Key：
+         *     上传资格由 `/media/intent` 返回的签名票据约束。校验票据、资产状态、
+         *     流式大小与文件头魔数后，把文件原子写入隔离区；重复上传返回 409。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "multipart/form-data": {
+                        key: string;
+                        "Content-Type": string;
+                        size: string;
+                        expires: string;
+                        signature: string;
+                        /** Format: binary */
+                        file: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description 已写入隔离区 */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                413: components["responses"]["PayloadTooLarge"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/intent": {
         parameters: {
             query?: never;
@@ -3075,6 +3131,15 @@ export interface components {
         };
         /** @description 校验失败 */
         Validation: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description 请求体超过声明大小或系统上限 */
+        PayloadTooLarge: {
             headers: {
                 [name: string]: unknown;
             };

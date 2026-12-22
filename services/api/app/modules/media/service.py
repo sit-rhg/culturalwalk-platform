@@ -22,16 +22,28 @@ import hashlib
 import logging
 import re
 import uuid
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
+from typing import BinaryIO
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.deps import CurrentUser
-from app.core.errors import AppError, Conflict, Forbidden, NotFound, Unauthorized
+from app.core.errors import (
+    AppError,
+    Conflict,
+    Forbidden,
+    NotFound,
+    PayloadTooLarge,
+    Unauthorized,
+    ValidationFailed,
+)
 from app.modules.audit import service as audit
 from app.modules.media.adapters.objects import (
+    LocalObjectStore,
+    ObjectAlreadyExists,
     ObjectNotFound,
     ObjectStore,
     ObjectStoreRejected,
@@ -39,13 +51,21 @@ from app.modules.media.adapters.objects import (
 )
 from app.modules.media.adapters.storage import (
     StorageSigner,
+    UploadSignatureError,
+    UploadTicketExpired,
     default_upload_expiry,
     get_storage_signer,
+    verify_upload_ticket,
 )
 from app.modules.media.models import MediaAsset, MediaZone, ScanState, utcnow
 from app.modules.media.repository import MediaRepository
 from app.modules.media.scan import ScanRejected, scan_image, suffix_for
-from app.modules.media.schemas import MediaAssetOut, MediaIntentIn, MediaIntentOut
+from app.modules.media.schemas import (
+    ALLOWED_MIME,
+    MediaAssetOut,
+    MediaIntentIn,
+    MediaIntentOut,
+)
 
 # 能看别人媒体的角色（编辑端排障）；普通用户只能看自己上传的。
 _REVIEWER_ROLES = frozenset({"admin", "editor"})
@@ -53,6 +73,23 @@ _REVIEWER_ROLES = frozenset({"admin", "editor"})
 logger = logging.getLogger(__name__)
 
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+# 上传流式读取的块大小：足以摊薄系统调用，又不会把大图整块读进内存。
+_UPLOAD_CHUNK_SIZE = 64 * 1024
+# 文件头魔数最多需要 12 字节（WebP 的 RIFF....WEBP）。
+_UPLOAD_MAGIC_BYTES = 12
+# Content-Length 包含 multipart 边界和字段头；留一点余量给这些固定开销。
+_MULTIPART_OVERHEAD_LIMIT = 64 * 1024
+
+
+def _magic_matches(prefix: bytes, mime: str) -> bool:
+    if mime == "image/jpeg":
+        return prefix.startswith(b"\xff\xd8\xff")
+    if mime == "image/png":
+        return prefix.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/webp":
+        return len(prefix) >= 12 and prefix[:4] == b"RIFF" and prefix[8:12] == b"WEBP"
+    return False
 
 
 def _actor_id(actor: CurrentUser) -> uuid.UUID:
@@ -193,6 +230,82 @@ class MediaService:
             request_id=request_id,
         )
         return self._intent_out(asset)
+
+    def accept_local_upload(
+        self,
+        *,
+        fields: Mapping[str, str],
+        stream: BinaryIO,
+        content_length: int | None = None,
+        store: LocalObjectStore | None = None,
+    ) -> None:
+        """本地上传接口：验票、查资产、流式计数并原子写入隔离区。
+
+        上传资格完全由签名票据约束，接口本身不要求登录；文件字节先落到
+        临时文件，全部校验通过后才原子改名，避免残留半截文件或覆盖已有对象。
+        """
+        if settings.storage_backend != "local":
+            raise NotFound("本地上传接口未启用", code="NOT_FOUND")
+
+        try:
+            ticket = verify_upload_ticket(fields)
+        except UploadTicketExpired as exc:
+            raise Forbidden(str(exc), code="MEDIA_UPLOAD_EXPIRED") from exc
+        except UploadSignatureError as exc:
+            raise Forbidden(str(exc), code="MEDIA_INVALID_SIGNATURE") from exc
+
+        object_key = ticket.fields["key"]
+        mime = ticket.fields["Content-Type"]
+        signed_size = int(ticket.fields["size"])
+        if mime not in ALLOWED_MIME:
+            raise ValidationFailed("上传文件类型不受支持", code="MEDIA_MIME_MISMATCH")
+
+        asset = self.repo.get_by_object_key(object_key)
+        if asset is None or asset.deleted_at is not None:
+            raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND")
+        if asset.scan_state is not ScanState.PENDING or asset.zone is not MediaZone.QUARANTINE:
+            raise Conflict(
+                "该文件已上传或已进入扫描流程，不能重复上传", code="MEDIA_ALREADY_UPLOADED"
+            )
+        if asset.mime != mime or asset.size != signed_size:
+            raise Conflict("上传票据与登记的文件信息不一致", code="MEDIA_ALREADY_UPLOADED")
+
+        object_store = store or get_object_store()
+        if not isinstance(object_store, LocalObjectStore):
+            raise NotFound("本地上传接口未启用", code="NOT_FOUND")
+        if (
+            content_length is not None
+            and content_length
+            > min(signed_size, settings.media_max_bytes) + _MULTIPART_OVERHEAD_LIMIT
+        ):
+            raise PayloadTooLarge("上传文件超过声明大小或大小上限")
+        if object_store.exists(object_key):
+            raise Conflict("该文件已经上传，不能重复覆盖", code="MEDIA_ALREADY_UPLOADED")
+
+        def _chunks() -> Iterator[bytes]:
+            total = 0
+            head = bytearray()
+            while True:
+                chunk = stream.read(_UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > signed_size or total > settings.media_max_bytes:
+                    raise PayloadTooLarge("上传文件超过声明大小或大小上限")
+                if len(head) < _UPLOAD_MAGIC_BYTES:
+                    head.extend(chunk[: _UPLOAD_MAGIC_BYTES - len(head)])
+                yield chunk
+            if total == 0 or total != signed_size:
+                raise ValidationFailed("上传文件大小与票据声明不一致", code="MEDIA_SIZE_MISMATCH")
+            if not _magic_matches(bytes(head), mime):
+                raise ValidationFailed(
+                    "文件内容与声明的 Content-Type 不符", code="MEDIA_MIME_MISMATCH"
+                )
+
+        try:
+            object_store.put_stream(object_key, _chunks(), overwrite=False)
+        except ObjectAlreadyExists as exc:
+            raise Conflict("该文件已经上传，不能重复覆盖", code="MEDIA_ALREADY_UPLOADED") from exc
 
     def complete(
         self,

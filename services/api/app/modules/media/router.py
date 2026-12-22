@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 
 from app.core.db import DbDep
 from app.core.deps import CurrentUserDep, IdempotencyKey
@@ -20,6 +20,16 @@ router = APIRouter(prefix="/media", tags=["media"])
 
 def _request_id(request: Request) -> str | None:
     return getattr(request.state, "request_id", None)
+
+
+def _content_length(request: Request) -> int | None:
+    raw = request.headers.get("content-length")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
 
 
 @router.post(
@@ -41,6 +51,35 @@ def create_media_intent(
         idempotency_key=idempotency_key,
         request_id=_request_id(request),
     )
+
+
+@router.post(
+    "/upload",
+    status_code=204,
+    summary="本地直传文件接收（签名票据校验后写入隔离区）",
+)
+def upload_media(
+    request: Request,
+    db: DbDep,
+    file: UploadFile = File(...),
+    key: str = Form(...),
+    content_type: str = Form(..., alias="Content-Type"),
+    size: str = Form(...),
+    expires: str = Form(...),
+    signature: str = Form(...),
+) -> Response:
+    MediaService(db).accept_local_upload(
+        fields={
+            "key": key,
+            "Content-Type": content_type,
+            "size": size,
+            "expires": expires,
+            "signature": signature,
+        },
+        stream=file.file,
+        content_length=_content_length(request),
+    )
+    return Response(status_code=204)
 
 
 @router.post(

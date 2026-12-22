@@ -64,6 +64,8 @@ def main() -> int:
         "/auth/register",
         "/auth/login",
         "/auth/refresh",
+        # 上传接口由签名票据防重放，模拟 S3 直传，不额外要求 Idempotency-Key。
+        "/media/upload",
     }
     for path, item in paths.items():
         post = item.get("post")

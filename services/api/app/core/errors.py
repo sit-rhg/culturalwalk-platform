@@ -82,6 +82,13 @@ class ValidationFailed(AppError):
     code = "VALIDATION_FAILED"
 
 
+class PayloadTooLarge(AppError):
+    """请求体超过声明大小或系统上限（本地上传文件超限时使用）。"""
+
+    http_status = 413
+    code = "MEDIA_TOO_LARGE"
+
+
 class RateLimited(AppError):
     """触发限流保护：返回 HTTP 429 与 Retry-After 提示客户端稍后重试。"""
 
