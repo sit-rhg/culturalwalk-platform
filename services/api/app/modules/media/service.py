@@ -303,7 +303,7 @@ class MediaService:
                 )
 
         try:
-            object_store.put_stream(object_key, _chunks())
+            object_store.put_stream(object_key, _chunks(), overwrite=False)
         except ObjectAlreadyExists as exc:
             raise Conflict("该文件已经上传，不能重复覆盖", code="MEDIA_ALREADY_UPLOADED") from exc
 

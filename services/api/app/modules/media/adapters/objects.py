@@ -72,17 +72,20 @@ class LocalObjectStore:
         return path.read_bytes()
 
     def put(self, key: str, data: bytes) -> None:
-        self.put_stream(key, (data,))
+        # 扫描会用同一份原件重试写入 clean/ 与缩略图；必须允许原子覆盖，
+        # 否则一次半途失败会把合法图片在下一轮误判为 REJECTED。
+        self.put_stream(key, (data,), overwrite=True)
 
-    def put_stream(self, key: str, chunks: Iterable[bytes]) -> None:
+    def put_stream(self, key: str, chunks: Iterable[bytes], *, overwrite: bool = False) -> None:
         """流式落盘：先写同目录临时文件，再原子改名为目标 key。
 
-        只允许新建，不允许覆盖已有对象——否则上传接口可以被用来替换已经
-        扫描通过的 clean 文件。任何异常都在 finally 里清掉临时文件，避免
-        半截上传留在对象存储里。
+        默认只允许新建，不允许覆盖已有对象——上传接口必须显式保持这个策略，
+        否则可以被用来替换已经扫描通过的 clean 文件。put() 供扫描幂等重放，
+        会传 overwrite=True。任何异常都在 finally 里清掉临时文件，避免半截
+        上传留在对象存储里。
         """
         path = self._path(key)
-        if path.exists():
+        if not overwrite and path.exists():
             raise ObjectAlreadyExists(f"对象已存在，拒绝覆盖：{key}")
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temp_name = tempfile.mkstemp(prefix=".upload-", dir=path.parent)
@@ -93,7 +96,7 @@ class LocalObjectStore:
                     handle.write(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if path.exists():
+            if not overwrite and path.exists():
                 raise ObjectAlreadyExists(f"对象已存在，拒绝覆盖：{key}")
             os.replace(temp_path, path)
         finally:
