@@ -1,12 +1,13 @@
 # 媒体资源 · 上传签名适配器
 """把「申请上传」和「对象存储」隔开。
 
-本机/测试环境没有 MinIO，因此默认实现是 **纯本地占位**：
-按 S3 POST Policy 的形状拼出 upload_url / fields / x-amz-signature，
-方便前端照契约联调，但**不连接对象存储、不创建桶、不会真的接受文件**。
+storage_backend=local（本机/演示默认）：用 LocalStorageSigner 签给后端自己的
+POST /api/v1/media/upload，字段用 HMAC-SHA256 绑定对象 key、类型、大小与过期
+时间；上传接口验签后再把字节落进 LocalObjectStore。
 
-接真存储时只换这个文件里的 signer（例如 boto3 `generate_presigned_post`），
-service 与接口契约都不用改。
+storage_backend=s3：用 PlaceholderS3Signer 拼出 S3 POST Policy 形状的
+upload_url / fields / x-amz-signature。接真对象存储时只换这个文件里的 signer
+（例如 boto3 `generate_presigned_post`），service 与接口契约都不用改。
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import base64
 import hashlib
 import hmac
 import json
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -25,6 +28,11 @@ from app.core.config import settings
 UPLOAD_TTL_SECONDS = 900
 
 _DEFAULT_REGION = "us-east-1"
+_LOCAL_SIGNATURE_VERSION = "cw-local-upload-v1"
+_LOCAL_POSITIVE_INT = re.compile(r"^[1-9][0-9]*$")
+_LOCAL_HEX_SIGNATURE = re.compile(r"^[0-9a-f]{64}$")
+_NEWLINE = chr(10)
+_BACKSLASH = chr(92)
 
 
 @dataclass(frozen=True)
@@ -42,6 +50,153 @@ class StorageSigner(Protocol):
     def presign_upload(
         self, *, object_key: str, mime: str, size: int, expires_at: datetime
     ) -> UploadTicket: ...
+
+
+class UploadSignatureError(ValueError):
+    """本地上传票据无效：字段缺失、签名不匹配或对象 key 越界。
+
+    上传接口接住它统一回 403；这里用异常把「不能收」的原因留在适配器层，
+    router 不需要自己重新拼一遍签名规范串。
+    """
+
+
+class UploadTicketExpired(UploadSignatureError):
+    """票据过了 expires 绑定的时间，上传接口应回 403 MEDIA_UPLOAD_EXPIRED。"""
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _local_upload_secret() -> str:
+    # 单独配置优先；没配时退回 JWT 密钥。非 local 环境配置校验已强制 JWT 密钥
+    # 至少 32 字符，避免 demo/prod 用仓库默认值签名可伪造的上传票据。
+    return settings.media_signing_secret or settings.jwt_secret
+
+
+def _local_upload_url() -> str:
+    return f"{settings.api_prefix.strip().rstrip('/')}/media/upload"
+
+
+def _local_canonical_string(*, object_key: str, mime: str, size: int, expires: int) -> str:
+    return _NEWLINE.join([_LOCAL_SIGNATURE_VERSION, object_key, mime, str(size), str(expires)])
+
+
+def _local_signature(*, secret: str, object_key: str, mime: str, size: int, expires: int) -> str:
+    payload = _local_canonical_string(
+        object_key=object_key, mime=mime, size=size, expires=expires
+    ).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+class LocalStorageSigner:
+    """本机/演示用的本地上传签名器（无网络 I/O）。
+
+    上传地址指向后端自己的 POST /api/v1/media/upload，字段里用 HMAC-SHA256
+    绑死对象 key、类型、大小与过期时间；上传接口验签后再把字节落进
+    LocalObjectStore。与 S3 预签名不同，这里没有 policy 字段，验签直接按
+    `cw-local-upload-v1` 规范串重算。
+    """
+
+    def __init__(
+        self,
+        *,
+        secret: str | None = None,
+        api_prefix: str | None = None,
+    ) -> None:
+        self._secret = secret if secret is not None else _local_upload_secret()
+        prefix = (api_prefix if api_prefix is not None else settings.api_prefix).strip().rstrip("/")
+        self._upload_url = f"{prefix}/media/upload"
+
+    def presign_upload(
+        self, *, object_key: str, mime: str, size: int, expires_at: datetime
+    ) -> UploadTicket:
+        expires = int(_as_utc(expires_at).timestamp())
+        signature = _local_signature(
+            secret=self._secret,
+            object_key=object_key,
+            mime=mime,
+            size=size,
+            expires=expires,
+        )
+        fields = {
+            "key": object_key,
+            "Content-Type": mime,
+            "size": str(size),
+            "expires": str(expires),
+            "signature": signature,
+        }
+        return UploadTicket(
+            upload_url=self._upload_url,
+            fields=fields,
+            expires_at=_as_utc(expires_at),
+        )
+
+
+def verify_upload_ticket(fields: Mapping[str, str], *, now: datetime | None = None) -> UploadTicket:
+    """校验本地上传票据，成功返回还原后的 UploadTicket。
+
+    任何字段缺失、key 越界、签名不匹配都抛 UploadSignatureError；签名有效但
+    已过期抛 UploadTicketExpired。先把校验集中在这里，上传接口只负责把异常
+    翻译成契约错误码，后续接 S3 时也只需换 signer。
+    """
+    key = fields.get("key")
+    mime = fields.get("Content-Type")
+    size_raw = fields.get("size")
+    expires_raw = fields.get("expires")
+    signature = fields.get("signature")
+    if not all(
+        isinstance(value, str) and value for value in (key, mime, size_raw, expires_raw, signature)
+    ):
+        raise UploadSignatureError("上传票据缺少必要字段")
+
+    # 签名规范串用换行分隔字段；字段里夹控制字符（尤其是换行）会让两套不同的
+    # 值拼出同一个串。key 还必须落在隔离区，拒绝 .. 与反斜杠。
+    if (
+        not key.startswith("quarantine/")
+        or len(key) <= len("quarantine/")
+        or ".." in key
+        or _BACKSLASH in key
+        or any(ord(char) < 32 for char in key)
+    ):
+        raise UploadSignatureError("上传对象必须位于 quarantine/ 隔离区")
+    if any(ord(char) < 32 for char in mime):
+        raise UploadSignatureError("上传票据的 Content-Type 非法")
+
+    if not _LOCAL_POSITIVE_INT.fullmatch(size_raw) or not _LOCAL_POSITIVE_INT.fullmatch(
+        expires_raw
+    ):
+        raise UploadSignatureError("上传票据的 size/expires 不是合法正整数")
+    if not _LOCAL_HEX_SIGNATURE.fullmatch(signature):
+        raise UploadSignatureError("上传票据缺少合法签名")
+
+    size = int(size_raw)
+    expires = int(expires_raw)
+    expected = _local_signature(
+        secret=_local_upload_secret(),
+        object_key=key,
+        mime=mime,
+        size=size,
+        expires=expires,
+    )
+    if not hmac.compare_digest(signature, expected):
+        raise UploadSignatureError("上传票据签名不匹配")
+
+    try:
+        expires_at = datetime.fromtimestamp(expires, UTC)
+    except (OSError, OverflowError, ValueError) as exc:
+        raise UploadSignatureError("上传票据的过期时间非法") from exc
+    current = _as_utc(now) if now is not None else datetime.now(UTC)
+    if current.tzinfo is not None:
+        current = current.astimezone(UTC)
+    if expires_at <= current:
+        raise UploadTicketExpired("上传地址已过期，请重新申请")
+
+    return UploadTicket(
+        upload_url=_local_upload_url(),
+        fields=dict(fields),
+        expires_at=expires_at,
+    )
 
 
 class PlaceholderS3Signer:
@@ -128,12 +283,14 @@ def signing_key_for(secret_key: str, *, day: str, region: str) -> bytes:
 
 def get_storage_signer() -> StorageSigner:
     """唯一选择实现的地方；签名与读写必须选同一个后端，否则前端传到 A、worker 读 B。"""
-    return PlaceholderS3Signer(
-        endpoint=settings.s3_endpoint,
-        bucket=settings.s3_bucket,
-        access_key=settings.s3_access_key,
-        secret_key=settings.s3_secret_key,
-    )
+    if settings.storage_backend == "s3":
+        return PlaceholderS3Signer(
+            endpoint=settings.s3_endpoint,
+            bucket=settings.s3_bucket,
+            access_key=settings.s3_access_key,
+            secret_key=settings.s3_secret_key,
+        )
+    return LocalStorageSigner()
 
 
 def default_upload_expiry() -> datetime:
