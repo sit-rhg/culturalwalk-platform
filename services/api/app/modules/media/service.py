@@ -22,7 +22,8 @@ import hashlib
 import logging
 import re
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import BinaryIO
 
@@ -108,6 +109,14 @@ def _safe_object_name(filename: str) -> str:
     """对象 key 里只留安全字符；文件名已经过 schema 的 basename 清洗。"""
     cleaned = _UNSAFE_NAME.sub("_", filename).strip("._") or "upload"
     return cleaned[:120]
+
+
+@dataclass(frozen=True, slots=True)
+class PublicMediaFile:
+    """公开读图接口拿到的字节与 Content-Type。"""
+
+    content: bytes
+    media_type: str
 
 
 class MediaService:
@@ -356,6 +365,61 @@ class MediaService:
         if asset.owner_id != _actor_id(actor) and actor.role not in _REVIEWER_ROLES:
             raise Forbidden("只能查看自己上传的文件", code="MEDIA_FORBIDDEN")
         return self._asset_out(asset)
+
+    def read_public_file(
+        self, *, media_id: uuid.UUID, variant: str = "original"
+    ) -> PublicMediaFile:
+        """公开读图：只放行扫描通过、仍在 clean/ 下的对象，其余一律 404。
+
+        统一返回 404 而不是区分“隔离区/已删除/不存在”，避免通过状态码探测
+        别人上传过的资产。对象存储读取失败也按 404 处理，不把内部错误暴露给匿名用户。
+        """
+        asset = self.repo.get(media_id)
+        if (
+            asset is None
+            or asset.zone is not MediaZone.CLEAN
+            or asset.scan_state is not ScanState.CLEAN
+            or not asset.object_key.startswith("clean/")
+        ):
+            raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND")
+        if variant == "thumb":
+            object_key = f"{asset.object_key}.thumb.webp"
+            media_type = "image/webp"
+        elif variant == "original":
+            object_key = asset.object_key
+            media_type = asset.mime
+        else:
+            raise ValidationFailed(
+                "variant 只能是 original 或 thumb",
+                details=[{"field": "variant", "reason": "unsupported_variant"}],
+            )
+        try:
+            content = get_object_store().get(object_key)
+        except (ObjectNotFound, ObjectStoreRejected) as exc:
+            raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND") from exc
+        return PublicMediaFile(content=content, media_type=media_type)
+
+    def get_public_url(self, media_id: uuid.UUID | None) -> str | None:
+        """跨模块只读入口：返回 clean 资产的公开 URL，其余一律 None。"""
+        if media_id is None:
+            return None
+        asset = self.repo.get(media_id)
+        if asset is None or asset.zone is not MediaZone.CLEAN:
+            return None
+        if asset.scan_state is not ScanState.CLEAN or not asset.object_key.startswith("clean/"):
+            return None
+        return self._public_url(asset)
+
+    def get_public_urls(self, media_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """批量取公开 URL；不存在、未扫描通过或已软删的 ID 直接跳过。"""
+        result: dict[uuid.UUID, str] = {}
+        for media_id in media_ids:
+            if media_id in result:
+                continue
+            url = self.get_public_url(media_id)
+            if url is not None:
+                result[media_id] = url
+        return result
 
     def require_referenceable(self, media_id: uuid.UUID) -> MediaAsset:
         """给其他模块用的引用闸门：clean 之前不允许被路线/地点引用或发布。
@@ -632,11 +696,14 @@ class MediaService:
             zone=asset.zone.value,
             scan_state=asset.scan_state.value,
             # 契约要求：clean 之前 url 必须是 null，不能把隔离区地址泄给前端。
-            url=asset.url or (self._public_url(asset) if clean else None),
+            # 统一现算公开 URL：本机切到 local 后，旧行里遗留的 S3 地址也不会再露出去。
+            url=self._public_url(asset) if clean else None,
             width=asset.width,
             height=asset.height,
         )
 
     def _public_url(self, asset: MediaAsset) -> str:
+        if settings.storage_backend == "local":
+            return f"{settings.api_prefix.rstrip('/')}/media/{asset.id}/file"
         endpoint = settings.s3_endpoint.rstrip("/")
         return f"{endpoint}/{settings.s3_bucket}/{asset.object_key}"
