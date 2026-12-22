@@ -785,7 +785,7 @@ def _ensure_route(
             RouteDraft.idempotency_key == spec.key,
         )
     )
-    draft = service.create(
+    created = service.create(
         owner_id=editor.id,
         payload=RouteDraftCreate(
             title=spec.title,
@@ -796,6 +796,11 @@ def _ensure_route(
         ),
         idempotency_key=spec.key,
     )
+    # service.create 返回的是对外的 DTO；演示种子接下来还要写契约没有的 channel
+    # 并直接改 state/route_id，必须拿回 ORM 实体。
+    draft = session.get(RouteDraft, created.id)
+    if draft is None:
+        raise RuntimeError(f"刚创建的演示路线草稿 {created.id} 在库里找不到")
     # 来源通道不进契约（RouteDraftCreate 没有这个字段），演示数据自己落：
     # 必须在 freeze_version 之前设好，否则快照里没有 channel，发布后会被当成用户投稿。
     if draft.channel != spec.channel:
