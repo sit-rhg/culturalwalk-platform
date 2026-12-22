@@ -411,14 +411,20 @@ class MediaService:
         return self._public_url(asset)
 
     def get_public_urls(self, media_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
-        """批量取公开 URL；不存在、未扫描通过或已软删的 ID 直接跳过。"""
+        """批量取公开 URL；不存在、未扫描通过或已软删的 ID 直接跳过。
+
+        一次 `IN (...)` 查齐，供路线封面等列表场景调用，避免逐条查询造成 N+1。
+        """
+        ids = list(dict.fromkeys(media_ids))
+        if not ids:
+            return {}
         result: dict[uuid.UUID, str] = {}
-        for media_id in media_ids:
-            if media_id in result:
+        for asset in self.repo.list_by_ids(ids):
+            if asset.zone is not MediaZone.CLEAN or asset.scan_state is not ScanState.CLEAN:
                 continue
-            url = self.get_public_url(media_id)
-            if url is not None:
-                result[media_id] = url
+            if not asset.object_key.startswith("clean/"):
+                continue
+            result[asset.id] = self._public_url(asset)
         return result
 
     def require_referenceable(self, media_id: uuid.UUID) -> MediaAsset:
@@ -704,6 +710,6 @@ class MediaService:
 
     def _public_url(self, asset: MediaAsset) -> str:
         if settings.storage_backend == "local":
-            return f"{settings.api_prefix.rstrip('/')}/media/{asset.id}/file"
+            return f"{settings.api_prefix.strip().rstrip('/')}/media/{asset.id}/file"
         endpoint = settings.s3_endpoint.rstrip("/")
         return f"{endpoint}/{settings.s3_bucket}/{asset.object_key}"

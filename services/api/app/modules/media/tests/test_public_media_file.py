@@ -142,6 +142,11 @@ def test_public_url_helpers_only_return_clean_assets(
         assert service.get_public_urls(
             [clean.id, clean.id, quarantine.id, deleted.id, uuid.uuid4()]
         ) == {clean.id: f"/api/v1/media/{clean.id}/file"}
+        batch = service.repo.list_by_ids(
+            [clean.id, clean.id, quarantine.id, deleted.id, uuid.uuid4()]
+        )
+        assert {asset.id for asset in batch} == {clean.id, quarantine.id}
+        assert service.repo.list_by_ids([]) == []
 
 
 def test_public_url_keeps_s3_url_when_backend_is_s3(

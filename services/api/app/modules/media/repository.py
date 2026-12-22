@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,6 +28,17 @@ class MediaRepository:
             MediaAsset.deleted_at.is_(None),
         )
         return self.db.scalar(stmt)
+
+    def list_by_ids(self, media_ids: Iterable[uuid.UUID]) -> list[MediaAsset]:
+        """批量取未删除资产，供公开 URL 映射等列表场景避免 N+1。"""
+        ids = list(dict.fromkeys(media_ids))
+        if not ids:
+            return []
+        stmt = select(MediaAsset).where(
+            MediaAsset.id.in_(ids),
+            MediaAsset.deleted_at.is_(None),
+        )
+        return list(self.db.scalars(stmt))
 
     def get_by_idempotency_key(
         self, *, owner_id: uuid.UUID, idempotency_key: str

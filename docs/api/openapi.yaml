@@ -1347,6 +1347,8 @@ paths:
               schema: { type: string, format: binary }
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /media/{media_id}:
     get:
