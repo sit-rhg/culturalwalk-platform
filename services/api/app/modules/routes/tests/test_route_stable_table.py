@@ -20,6 +20,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -58,6 +59,20 @@ def _load_migration_0024() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_backfill_declarations_use_jsonb_on_postgres() -> None:
+    module = _load_migration_0024()
+    tables = module._tables()
+    pg_dialect = postgresql.dialect()
+    for table_name, column_name in (
+        ("routes", "theme_tags"),
+        ("routes", "budget_range"),
+        ("route_versions", "snapshot"),
+        ("route_drafts", "theme_tags"),
+    ):
+        column_type = tables[table_name].c[column_name].type
+        assert isinstance(column_type.dialect_impl(pg_dialect), postgresql.JSONB)
 
 
 @pytest.fixture()
@@ -374,3 +389,84 @@ def test_route_model_defaults_and_indexes() -> None:
     indexes = {item["name"]: item["column_names"] for item in inspector.get_indexes("routes")}
     assert indexes["ix_routes_status_channel"] == ["status", "channel"]
     assert indexes["ix_routes_author_id"] == ["author_id"]
+
+
+@pytest.fixture()
+def pg_migration_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Engine, str]]:
+    """在真 Postgres 的临时 schema 里跑 0023→0024，不污染库里已有表。"""
+    base_url = app_config.settings.database_url
+    if not base_url.startswith("postgresql"):
+        pytest.skip("需要 Postgres：当前 DATABASE_URL 不是 postgresql")
+    admin_engine = create_engine(base_url, future=True, connect_args={"connect_timeout": 2})
+    try:
+        with admin_engine.connect() as conn:
+            conn.execute(sa.text("select 1"))
+    except Exception as exc:  # noqa: BLE001 — 连不上就 skip，不区分具体异常
+        admin_engine.dispose()
+        pytest.skip(f"连不上 Postgres：{exc}")
+
+    schema = f"cw_mig_{uuid.uuid4().hex[:12]}"
+    raw_url = f"{base_url}{'&' if '?' in base_url else '?'}options=-csearch_path={schema}"
+    engine: Engine | None = None
+    try:
+        with admin_engine.begin() as conn:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+        monkeypatch.setattr(app_config.settings, "database_url", raw_url)
+        command.upgrade(_config(raw_url), BASE_REVISION)
+        engine = create_engine(raw_url, future=True)
+        yield engine, raw_url
+    finally:
+        if engine is not None:
+            engine.dispose()
+        with admin_engine.begin() as conn:
+            conn.execute(sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        admin_engine.dispose()
+
+
+def test_upgrade_backfills_non_empty_postgres_database(
+    pg_migration_engine: tuple[Engine, str],
+) -> None:
+    engine, raw_url = pg_migration_engine
+    author_id = uuid.uuid4()
+    route_id = uuid.uuid4()
+    with Session(engine) as session:
+        draft, version, _ = _seed_publication(
+            session,
+            route_id=route_id,
+            author_id=author_id,
+            title="岳麓山文化线",
+            summary="从岳麓书院走到橘子洲",
+            theme_tags=["历史", "非遗"],
+            duration=180,
+            channel="official",
+            state=PublicationState.PUBLISHED,
+        )
+        version_id = version.id
+        draft_id = draft.id
+        session.commit()
+
+    command.upgrade(_config(raw_url), "head")
+
+    with engine.connect() as conn:
+        column_types = dict(
+            conn.execute(
+                sa.text(
+                    "select column_name, data_type from information_schema.columns "
+                    "where table_schema = current_schema() and table_name = 'routes' "
+                    "and column_name in ('theme_tags', 'budget_range')"
+                )
+            ).all()
+        )
+    assert column_types == {"theme_tags": "jsonb", "budget_range": "jsonb"}
+
+    with Session(engine) as session:
+        route = session.get(Route, route_id)
+        assert route is not None
+        assert route.title == "岳麓山文化线"
+        assert route.channel == "official"
+        assert route.status is RouteStatus.PUBLISHED
+        assert route.current_version_id == version_id
+        assert route.theme_tags == ["历史", "非遗"]
+        assert route.slug == f"route-{route_id.hex}"
+        assert session.get(RouteVersion, version_id).route_id == route_id
+        assert session.get(RouteDraft, draft_id).route_id == route_id

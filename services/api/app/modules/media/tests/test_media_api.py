@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import settings
 from app.core.deps import create_access_token
 from app.core.errors import Conflict
 from app.modules.audit.models import AuditLog
@@ -56,18 +57,23 @@ def _actions(session_factory: sessionmaker[Session], object_id: str) -> list[str
 
 
 def test_intent_returns_ticket_and_stays_in_quarantine(
-    client: TestClient, session_factory: sessionmaker[Session]
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     me = uuid.uuid4()
+    monkeypatch.setattr(settings, "storage_backend", "local")
 
     response = _intent(client, me, role="editor")
 
     assert response.status_code == 201
     body = response.json()
     assert set(body) == {"asset_id", "upload_url", "fields", "expires_at"}
-    assert body["upload_url"].startswith("http://localhost:9000/culturalwalk")
+    assert body["upload_url"] == "/api/v1/media/upload"
     assert body["fields"]["key"].startswith(f"quarantine/{me}/")
-    assert body["fields"]["x-amz-signature"]
+    assert body["fields"]["Content-Type"] == "image/jpeg"
+    assert body["fields"]["size"] == "2048"
+    assert body["fields"]["signature"]
     expires_at = datetime.fromisoformat(body["expires_at"])
     assert expires_at > datetime.now(UTC)
 
@@ -79,6 +85,25 @@ def test_intent_returns_ticket_and_stays_in_quarantine(
         assert asset.scan_state is ScanState.PENDING
         assert asset.size == 2048
     assert _actions(session_factory, body["asset_id"]) == ["media.intent.create"]
+
+
+def test_s3_backend_keeps_sigv4_upload_ticket(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "storage_backend", "s3")
+    monkeypatch.setattr(settings, "s3_endpoint", "http://localhost:9000")
+    monkeypatch.setattr(settings, "s3_bucket", "culturalwalk")
+    monkeypatch.setattr(settings, "s3_access_key", "test-access")
+    monkeypatch.setattr(settings, "s3_secret_key", "test-secret")
+    me = uuid.uuid4()
+
+    response = _intent(client, me)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["upload_url"] == "http://localhost:9000/culturalwalk"
+    assert body["fields"]["x-amz-signature"]
+    assert body["fields"]["policy"]
 
 
 def test_intent_is_idempotent(client: TestClient, session_factory: sessionmaker[Session]) -> None:
