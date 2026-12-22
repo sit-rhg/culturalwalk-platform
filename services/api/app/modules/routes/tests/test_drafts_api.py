@@ -88,6 +88,8 @@ def test_create_returns_contract_shape(client: TestClient, user_headers: dict) -
         "route_id",
         "title",
         "summary",
+        "cover_asset_id",
+        "cover_url",
         "theme_tags",
         "duration_minutes",
         "audience",

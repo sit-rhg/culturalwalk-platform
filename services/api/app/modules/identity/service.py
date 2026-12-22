@@ -385,6 +385,7 @@ def _profile_route(row: PublishedAuthorRoute, *, user: User) -> ProfileRouteOut:
         id=row.route_id,
         title=row.title,
         summary=row.summary,
+        cover_url=row.cover_url,
         channel=row.channel,
         author=ProfileAuthorOut(id=user.id, username=user.username),
         theme_tags=list(row.theme_tags),

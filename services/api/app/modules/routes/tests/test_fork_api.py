@@ -34,6 +34,7 @@ from app.modules.routes.models import (
     RouteVersion,
 )
 from app.modules.routes.service import RoutesService
+from app.modules.routes.tests.test_node_media import _add_asset
 
 FORK_API = "/api/v1/routes"
 
@@ -60,6 +61,7 @@ def _seed_published_route(
     owner_id: str = USER_ID,
     title: str = "岳麓山到橘子洲",
     channel: str = "official",
+    cover_asset_id: uuid.UUID | None = None,
 ) -> SeededRoute:
     owner = uuid.UUID(owner_id)
     summary = "从东方红广场上山，下山后坐地铁去橘子洲"
@@ -70,6 +72,7 @@ def _seed_published_route(
         owner_id=owner,
         title=title,
         summary=summary,
+        cover_asset_id=cover_asset_id,
         channel=channel,
         theme_tags=tags,
         duration_minutes=duration,
@@ -111,6 +114,7 @@ def _seed_published_route(
         "channel": channel,
         "title": title,
         "summary": summary,
+        "cover_asset_id": str(cover_asset_id) if cover_asset_id is not None else None,
         "theme_tags": tags,
         "audience": audience,
         "duration_minutes": duration,
@@ -389,3 +393,32 @@ def test_author_fork_can_be_republished_as_next_version(
     old = db_session.get(RouteVersion, seeded.version.id)
     assert old is not None
     assert old.snapshot["title"] == seeded.title
+
+
+def test_author_fork_keeps_cover_and_non_author_clears_it(
+    client: TestClient,
+    db_session: Session,
+    user_headers: dict[str, str],
+    admin_headers: dict[str, str],
+) -> None:
+    """作者拿回自己的封面；非作者不能顺带复制别人的封面资产引用。"""
+    cover_id = _add_asset(db_session)
+    seeded = _seed_published_route(db_session, cover_asset_id=cover_id)
+
+    author = _fork(client, user_headers, seeded.route_id)
+    assert author.status_code == 201, author.text
+    author_body = author.json()
+    assert author_body["cover_asset_id"] == str(cover_id)
+    assert author_body["cover_url"] == f"/api/v1/media/{cover_id}/file"
+    author_copy = db_session.get(RouteDraft, uuid.UUID(author_body["id"]))
+    assert author_copy is not None
+    assert author_copy.cover_asset_id == cover_id
+
+    other = _fork(client, admin_headers, seeded.route_id)
+    assert other.status_code == 201, other.text
+    other_body = other.json()
+    assert other_body["cover_asset_id"] is None
+    assert other_body["cover_url"] is None
+    other_copy = db_session.get(RouteDraft, uuid.UUID(other_body["id"]))
+    assert other_copy is not None
+    assert other_copy.cover_asset_id is None

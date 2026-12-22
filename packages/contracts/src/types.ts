@@ -2746,6 +2746,11 @@ export interface components {
         RouteDraftCreate: {
             title: string;
             summary?: string | null;
+            /**
+             * Format: uuid
+             * @description 可选封面媒体编号，必须是本人名下已扫描通过的 CLEAN 资产
+             */
+            cover_asset_id?: string | null;
             theme_tags?: string[];
             duration_minutes?: number | null;
             /** @description 适合人群（多选），发现页可作为筛选条件 */
@@ -2754,6 +2759,11 @@ export interface components {
         RouteDraftPatch: {
             title?: string;
             summary?: string | null;
+            /**
+             * Format: uuid
+             * @description 显式传 null 表示清空封面；未传则保持原值
+             */
+            cover_asset_id?: string | null;
             theme_tags?: string[];
             duration_minutes?: number | null;
             audience?: components["schemas"]["Audience"][];
@@ -2765,6 +2775,10 @@ export interface components {
             route_id?: string | null;
             title: string;
             summary?: string | null;
+            /** Format: uuid */
+            cover_asset_id?: string | null;
+            /** @description 封面公开读取地址；仅在封面已扫描通过且未删除时返回 */
+            cover_url?: string | null;
             theme_tags?: string[];
             duration_minutes?: number | null;
             audience?: components["schemas"]["Audience"][];

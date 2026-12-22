@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.7
+  version: 2.1.8
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -1817,6 +1817,10 @@ components:
       properties:
         title: { type: string, minLength: 1, maxLength: 60 }
         summary: { type: [string, "null"], maxLength: 300 }
+        cover_asset_id:
+          type: [string, "null"]
+          format: uuid
+          description: 可选封面媒体编号，必须是本人名下已扫描通过的 CLEAN 资产
         theme_tags:
           type: array
           items: { type: string }
@@ -1831,6 +1835,10 @@ components:
       properties:
         title: { type: string, minLength: 1, maxLength: 60 }
         summary: { type: [string, "null"], maxLength: 300 }
+        cover_asset_id:
+          type: [string, "null"]
+          format: uuid
+          description: 显式传 null 表示清空封面；未传则保持原值
         theme_tags:
           type: array
           items: { type: string }
@@ -1847,6 +1855,10 @@ components:
         route_id: { type: [string, "null"], format: uuid }
         title: { type: string }
         summary: { type: [string, "null"] }
+        cover_asset_id: { type: [string, "null"], format: uuid }
+        cover_url:
+          type: [string, "null"]
+          description: 封面公开读取地址；仅在封面已扫描通过且未删除时返回
         theme_tags:
           type: array
           items: { type: string }

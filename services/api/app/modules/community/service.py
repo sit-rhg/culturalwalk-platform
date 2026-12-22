@@ -62,6 +62,7 @@ from app.modules.community.schemas import (
     RouteVersionOut,
 )
 from app.modules.identity.service import IdentityService
+from app.modules.media.service import MediaService
 from app.modules.routes.models import RouteVersion
 from app.modules.routes.schemas import CostSummaryOut
 
@@ -143,6 +144,18 @@ _IDEMPOTENCY_TTL = timedelta(hours=24)
 
 def _normalize_idempotency_key(raw: str) -> str:
     return normalize_idempotency_key(raw)
+
+
+def _parse_uuid(raw: object) -> uuid.UUID | None:
+    """快照里的可选 UUID 字段：缺失/非法都不当成错误，静默返回 None。"""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if not isinstance(raw, str | uuid.UUID):
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        return None
 
 
 def _parse_source_ids(raw: object) -> list[uuid.UUID]:
@@ -713,16 +726,27 @@ class CommunityService:
         comment_counts = self.repo.comment_counts(route_ids)
         favorite_counts = self.repo.favorite_counts(route_ids)
         owners = self.repo.draft_owners([version.draft_id for _, version in pairs])
-        items: list[RouteSummaryOut] = []
+        snapshots: dict[uuid.UUID, dict[str, Any]] = {}
+        cover_ids: list[uuid.UUID] = []
         for route_id, version in pairs:
             snapshot = self.repo.snapshot_of(version)
+            snapshots[route_id] = snapshot
+            cover_id = _parse_uuid(snapshot.get("cover_asset_id"))
+            if cover_id is not None:
+                cover_ids.append(cover_id)
+        # 批量查公开 URL：列表页多条路线共用一次 IN 查询，避免逐条回表。
+        cover_urls = MediaService(self.db).get_public_urls(cover_ids)
+        items: list[RouteSummaryOut] = []
+        for route_id, version in pairs:
+            snapshot = snapshots[route_id]
             author_id = owners.get(version.draft_id)
+            cover_id = _parse_uuid(snapshot.get("cover_asset_id"))
             items.append(
                 RouteSummaryOut(
                     id=route_id,
                     title=str(snapshot.get("title") or ""),
                     summary=_optional_str(snapshot.get("summary")),
-                    cover_url=None,
+                    cover_url=cover_urls.get(cover_id) if cover_id is not None else None,
                     # 来源跟筛选读同一处：快照里的 channel；旧快照没有就按用户投稿。
                     channel=str(snapshot.get("channel") or "user"),
                     author=AuthorOut(id=author_id, username=self._username_of(author_id)),
