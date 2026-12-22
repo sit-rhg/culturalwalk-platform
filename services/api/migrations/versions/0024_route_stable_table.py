@@ -23,6 +23,11 @@ branch_labels: Sequence[str] | None = None
 depends_on: Sequence[str] | None = None
 
 
+def _json_type() -> sa.types.TypeEngine[Any]:
+    """与 DDL 对齐：PG 上这些列是 JSONB，回填绑定时必须按 JSONB 发送。"""
+    return sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), "postgresql")
+
+
 def _tables() -> dict[str, sa.TableClause]:
     """用显式列类型声明要读写的表，避免反射在 SQLite/PG 上类型不一致。"""
     return {
@@ -35,9 +40,9 @@ def _tables() -> dict[str, sa.TableClause]:
             sa.column("title", sa.String()),
             sa.column("summary", sa.String()),
             sa.column("cover_asset_id", sa.Uuid(as_uuid=True)),
-            sa.column("theme_tags", sa.JSON()),
+            sa.column("theme_tags", _json_type()),
             sa.column("duration_minutes", sa.Integer()),
-            sa.column("budget_range", sa.JSON()),
+            sa.column("budget_range", _json_type()),
             sa.column("status", sa.String()),
             sa.column("current_version_id", sa.Uuid(as_uuid=True)),
             sa.column("created_at", sa.DateTime(timezone=True)),
@@ -59,7 +64,7 @@ def _tables() -> dict[str, sa.TableClause]:
             sa.column("id", sa.Uuid(as_uuid=True)),
             sa.column("route_id", sa.Uuid(as_uuid=True)),
             sa.column("draft_id", sa.Uuid(as_uuid=True)),
-            sa.column("snapshot", sa.JSON()),
+            sa.column("snapshot", _json_type()),
             sa.column("created_by", sa.Uuid(as_uuid=True)),
         ),
         "route_drafts": sa.table(
@@ -69,7 +74,7 @@ def _tables() -> dict[str, sa.TableClause]:
             sa.column("route_id", sa.Uuid(as_uuid=True)),
             sa.column("title", sa.String()),
             sa.column("summary", sa.String()),
-            sa.column("theme_tags", sa.JSON()),
+            sa.column("theme_tags", _json_type()),
             sa.column("duration_minutes", sa.Integer()),
             sa.column("channel", sa.String()),
         ),
