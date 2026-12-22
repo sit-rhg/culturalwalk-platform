@@ -433,6 +433,13 @@ class MediaService:
         )
         return self._asset_out(asset)
 
+    def _discard_rejected_object(self, store: ObjectStore, object_key: str) -> None:
+        """拒绝后清掉隔离区脏文件；清理失败只告警，不能阻断拒绝状态落库。"""
+        try:
+            store.delete(object_key)
+        except Exception:  # noqa: BLE001 - 存储清理是尽力而为，失败不应把整批扫描拖垮
+            logger.warning("清理被拒绝媒体的隔离区对象失败：%s", object_key, exc_info=True)
+
     def scan_asset(
         self,
         media_id: uuid.UUID,
@@ -469,9 +476,11 @@ class MediaService:
         try:
             outcome = scan_image(raw, asset.mime)
         except ScanRejected as rejected:
-            return self.mark_rejected(
+            out = self.mark_rejected(
                 asset.id, code=rejected.code, detail=rejected.detail, request_id=request_id
             )
+            self._discard_rejected_object(store, asset.object_key)
+            return out
 
         name = asset.object_key.rsplit("/", 1)[-1].rsplit(".", 1)[0] or "image"
         clean_key = f"clean/{asset.owner_id}/{asset.id}/{name}.{suffix_for(outcome.mime)}"
@@ -495,6 +504,7 @@ class MediaService:
         counts = {"scanned": 0, "clean": 0, "rejected": 0, "skipped": 0}
         for asset in self.repo.list_scanning(limit):
             counts["scanned"] += 1
+            object_key = asset.object_key
             try:
                 with self.db.begin_nested():
                     out = self.scan_asset(asset.id, store=store, request_id=request_id)
@@ -511,6 +521,7 @@ class MediaService:
                         request_id=request_id,
                     )
                     counts["rejected"] += 1
+                    self._discard_rejected_object(store, object_key)
                 except AppError:
                     counts["skipped"] += 1
                 continue
