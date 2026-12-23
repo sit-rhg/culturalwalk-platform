@@ -6,7 +6,7 @@
     planner -> catalog, routes(只读)
     moderation -> routes, audit
     community -> routes(只读), identity
-    discovery -> routes, catalog, community(只读)
+    discovery -> routes, catalog, community(只读), media, moderation
     （只读查询层，不拥有表；公开列表/详情/首页聚合都走它）
     media -> identity
     notifications -> identity

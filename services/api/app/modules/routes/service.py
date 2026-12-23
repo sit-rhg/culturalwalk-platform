@@ -126,6 +126,39 @@ class PublishedAuthorRoute:
     duration_minutes: int | None
 
 
+@dataclass(frozen=True)
+class PublicRouteRow:
+    """公开读路线所需的稳定主表 + 当前版本投影（不暴露 ORM 模型）。"""
+
+    route_id: uuid.UUID
+    version_id: uuid.UUID
+    draft_id: uuid.UUID
+    author_id: uuid.UUID | None
+    title: str
+    summary: str | None
+    channel: str
+    cover_asset_id: uuid.UUID | None
+    theme_tags: tuple[str, ...]
+    audience: tuple[str, ...]
+    duration_minutes: int | None
+    snapshot: Mapping[str, Any]
+    content_hash: str
+    version_no: int
+    version_created_at: datetime
+    version_created_by: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class PublicRouteVersion:
+    """公开版本历史的只读投影。"""
+
+    id: uuid.UUID
+    version_no: int
+    content_hash: str
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
 class RoutesService:
     """依赖注入的官方入口；外部模块只能通过它访问本模块能力。"""
 
@@ -882,6 +915,98 @@ class RoutesService:
                 )
             )
         return items
+
+    # ===== 公开读路线（给 discovery 只读消费，不暴露 ORM） =====
+    def list_public_route_rows(self) -> list[PublicRouteRow]:
+        """返回全部已发布且有当前版本的路线摘要原料。"""
+        rows = self.repo.list_public_route_rows()
+        return [
+            self._public_route_row(route, version, owner_id) for route, version, owner_id in rows
+        ]
+
+    def get_public_route_with_version(self, *, route_id: uuid.UUID) -> PublicRouteRow:
+        """取一条已发布路线当前版本的公开投影；未发布/下线统一 404。"""
+        route = self.get_public_route(route_id=route_id)
+        version = (
+            self.repo.get_version(route.current_version_id)
+            if route.current_version_id is not None
+            else None
+        )
+        if version is None:
+            raise NotFound("路线不存在或尚未发布", code="ROUTE_NOT_FOUND")
+        owner_id: uuid.UUID | None = None
+        if route.author_id is None:
+            draft = self.repo.get(version.draft_id)
+            owner_id = draft.owner_id if draft is not None else None
+        return self._public_route_row(route, version, owner_id)
+
+    def list_versions_by_ids(
+        self, *, route_id: uuid.UUID, version_ids: Iterable[uuid.UUID]
+    ) -> list[PublicRouteVersion]:
+        """按外部给出的版本 id 集合取公开版本历史（已过滤为曾正式发布过的版本）。"""
+        ids = list(dict.fromkeys(version_ids))
+        return [
+            PublicRouteVersion(
+                id=version.id,
+                version_no=version.version_no,
+                content_hash=version.content_hash,
+                created_at=_as_utc(version.created_at),
+                created_by=version.created_by,
+            )
+            for version in self.repo.list_versions_for_route(route_id, ids)
+        ]
+
+    def _public_route_row(
+        self,
+        route: Route,
+        version: RouteVersion,
+        owner_id: uuid.UUID | None,
+    ) -> PublicRouteRow:
+        snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+        raw_title = snapshot.get("title")
+        title = (
+            raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else route.title
+        )
+        raw_summary = snapshot.get("summary")
+        summary_candidate = raw_summary if isinstance(raw_summary, str) else route.summary
+        summary = (
+            summary_candidate if isinstance(summary_candidate, str) and summary_candidate else None
+        )
+        raw_tags = snapshot.get("theme_tags")
+        if isinstance(raw_tags, list):
+            tags = tuple(tag for tag in raw_tags if isinstance(tag, str))
+        else:
+            tags = tuple(tag for tag in (route.theme_tags or []) if isinstance(tag, str))
+        raw_audience = snapshot.get("audience")
+        audience = (
+            tuple(value for value in raw_audience if isinstance(value, str))
+            if isinstance(raw_audience, list)
+            else ()
+        )
+        raw_duration = snapshot.get("duration_minutes")
+        if isinstance(raw_duration, int) and not isinstance(raw_duration, bool):
+            duration: int | None = raw_duration
+        else:
+            duration = route.duration_minutes
+        cover_id = route.cover_asset_id or _snapshot_uuid(snapshot.get("cover_asset_id"))
+        return PublicRouteRow(
+            route_id=route.id,
+            version_id=version.id,
+            draft_id=version.draft_id,
+            author_id=route.author_id or owner_id or version.created_by,
+            title=title,
+            summary=summary,
+            channel=route.channel,
+            cover_asset_id=cover_id,
+            theme_tags=tags,
+            audience=audience,
+            duration_minutes=duration,
+            snapshot=dict(snapshot),
+            content_hash=version.content_hash,
+            version_no=version.version_no,
+            version_created_at=_as_utc(version.created_at),
+            version_created_by=version.created_by,
+        )
 
     # ===== 删除草稿 =====
     def delete(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> None:

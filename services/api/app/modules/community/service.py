@@ -4,24 +4,22 @@
 拥有数据：Comment, Favorite
 明确不做：路线内容修改、举报申诉（二期）
 
-读路线的口径：routes 模块还没提供「已发布路线」的公开读服务（发布 RT-05 也尚未落地），
-当前把 `route_versions.route_id 非空` 当作已发布标记；草稿/待审的版本这列是 NULL，
-所以列表看不到、详情按 404 处理，不泄露存在性。等 routes 侧补齐 service / publications
-表，替换 repository 里的三段查询即可（见 repository.py 文件头）。
+读路线的口径：公开路线读能力已收口到 discovery 模块；本模块的评论/收藏只通过
+RoutesService.get_public_route 判断「路线是否存在且在线」，不直查 routes / moderation 表。
 """
 
 from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.costing import summarize_cost
 from app.core.deps import CurrentUser, normalize_idempotency_key
 from app.core.errors import (
     AppError,
@@ -38,8 +36,6 @@ from app.core.pagination import (
     encode_payload,
 )
 from app.modules.audit.service import AuditService
-from app.modules.catalog.schemas import PlaceDetailOut
-from app.modules.catalog.service import CatalogService
 from app.modules.community.models import (
     Comment,
     CommentStatus,
@@ -49,86 +45,23 @@ from app.modules.community.models import (
 from app.modules.community.repository import (
     CommentPosition,
     CommunityRepository,
-    RoutePosition,
 )
 from app.modules.community.schemas import (
     AuthorOut,
     CommentListOut,
     CommentOut,
-    RouteDayItemOut,
-    RouteDayOut,
-    RouteDetailOut,
-    RouteSummaryOut,
-    RouteVersionOut,
 )
 from app.modules.identity.service import IdentityService
-from app.modules.media.service import MediaService
-from app.modules.routes.models import RouteVersion
-from app.modules.routes.schemas import CostSummaryOut
+from app.modules.routes.service import RoutesService
 
 MAX_COMMENT_LENGTH = 500
 _IDEMPOTENCY_SCOPE_PIN = "comment.pin"
 _IDEMPOTENCY_SCOPE_FAVORITE = "route.favorite"
-# 平台目前只收录长沙；按别的城市筛时返回空页而不是把全量当结果。
-_CITY_ALIASES = frozenset({"changsha", "长沙", "长沙市"})
-# 一次查询最多扫 10 批候选；防止「筛选条件极严 + 大表」时单次请求无限翻页。
-_MAX_SCAN_BATCHES = 10
 
 
 def _as_utc(value: datetime) -> datetime:
     """SQLite 取回来是 naive，出参统一按 UTC 解释，前端拿到的 ISO-8601 才带时区。"""
     return value if value.tzinfo else value.replace(tzinfo=UTC)
-
-
-def _optional_int(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _optional_str(value: Any) -> str | None:
-    return value if isinstance(value, str) else None
-
-
-def _cost_of(snapshot: dict[str, Any]) -> CostSummaryOut:
-    """按快照里各节点的已知价格求和；缺任一端的价格算 unknown，不按 0 计入。
-
-    口径统一在 `app.core.costing`，与 routes 的草稿详情共用，避免同一套规则两份实现。
-    """
-    nodes = [node for node in snapshot.get("nodes") or [] if isinstance(node, dict)]
-    totals = summarize_cost(
-        (_optional_int(node.get("price_min")), _optional_int(node.get("price_max")))
-        for node in nodes
-    )
-    return CostSummaryOut(
-        min_total=totals.min_total,
-        max_total=totals.max_total,
-        unknown_count=totals.unknown_count,
-    )
-
-
-def _parse_duration(value: str | None) -> tuple[int | None, int | None] | None:
-    """把 "0-120" / "120-" 解析成分钟区间；格式错按参数错误 400。"""
-    if not value:
-        return None
-    if value.strip().startswith("-"):
-        raise AppError("时长筛选格式应为 0-120", code="INVALID_DURATION_FILTER")
-    low_text, sep, high_text = value.partition("-")
-    if not sep:
-        raise AppError("时长筛选格式应为 0-120", code="INVALID_DURATION_FILTER")
-    try:
-        low = int(low_text) if low_text.strip() else None
-        high = int(high_text) if high_text.strip() else None
-    except ValueError as exc:
-        raise AppError(
-            "时长筛选格式应为 0-120",
-            code="INVALID_DURATION_FILTER",
-        ) from exc
-    if (low is not None and low < 0) or (high is not None and high < 0):
-        raise AppError("时长筛选不能为负数", code="INVALID_DURATION_FILTER")
-    if low is None and high is None:
-        raise AppError("时长筛选格式应为 0-120", code="INVALID_DURATION_FILTER")
-    if low is not None and high is not None and low > high:
-        raise AppError("时长筛选区间下限不能大于上限", code="INVALID_DURATION_FILTER")
-    return low, high
 
 
 def _actor_id(user: CurrentUser) -> uuid.UUID:
@@ -144,64 +77,6 @@ _IDEMPOTENCY_TTL = timedelta(hours=24)
 
 def _normalize_idempotency_key(raw: str) -> str:
     return normalize_idempotency_key(raw)
-
-
-def _parse_uuid(raw: object) -> uuid.UUID | None:
-    """快照里的可选 UUID 字段：缺失/非法都不当成错误，静默返回 None。"""
-    if raw is None or isinstance(raw, bool):
-        return None
-    if not isinstance(raw, str | uuid.UUID):
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except ValueError:
-        return None
-
-
-def _parse_source_ids(raw: object) -> list[uuid.UUID]:
-    if not isinstance(raw, list):
-        return []
-    result: list[uuid.UUID] = []
-    seen: set[uuid.UUID] = set()
-    for item in raw:
-        try:
-            parsed = item if isinstance(item, uuid.UUID) else uuid.UUID(str(item))
-        except ValueError:
-            continue
-        if parsed not in seen:
-            seen.add(parsed)
-            result.append(parsed)
-    return result
-
-
-def _resolve_node_confidence(
-    place: PlaceDetailOut | None, node_source_ids: list[uuid.UUID]
-) -> Literal["verified", "likely", "unverified"]:
-    """根据节点绑定来源与地点事实聚合计算真实可信度（口径见 docs/03 §1.8）。
-
-    1. 节点显式绑定了 source_ids：仅在该绑定集合内匹配带来源事实；绑定无效或无匹配
-       一律判 unverified，绝不越权继承该地点其他已核实事实。
-    2. 节点 source_ids 为空：兼容 #187 前的历史草稿与种子路线，回退到该地点全部
-       带可追溯来源（fact.sources 非空）的事实；若地点无任何带来源事实仍判 unverified。
-    """
-    if place is None:
-        return "unverified"
-    sourced_facts = [fact for fact in place.facts if fact.sources]
-    if node_source_ids:
-        bound = set(node_source_ids)
-        candidates = [
-            fact
-            for fact in sourced_facts
-            if any(src.id in bound for src in fact.sources if src.id is not None)
-        ]
-    else:
-        candidates = sourced_facts
-    confidences = {fact.confidence for fact in candidates}
-    if "verified" in confidences:
-        return "verified"
-    if "likely" in confidences:
-        return "likely"
-    return "unverified"
 
 
 def _encode_comment_cursor(comment: Comment) -> str:
@@ -227,78 +102,10 @@ def _decode_comment_cursor(cursor: str) -> CommentPosition:
         raise AppError("分页游标无效", code="INVALID_CURSOR") from exc
 
 
-def _encode_route_cursor(position: RoutePosition, sort: str) -> str:
-    """路线列表游标：收藏数 + 发布时间 + route_id，外加排序模式。
-
-    默认按收藏数排，位置里必须带收藏数；带上 sort 是为了把「hot 的游标
-    拿去翻 latest」直接判成坏游标，而不是悄悄错位。收藏数在翻页期间会变，
-    所以 keyset 用的是编码那一刻的值——可能漏，不会重。
-    """
-    favorite_count, at, route_id = position
-    return encode_payload(
-        {
-            "f": favorite_count,
-            "c": _as_utc(at).isoformat(),
-            "i": str(route_id),
-            "s": sort,
-        }
-    )
-
-
-def _decode_route_cursor(cursor: str, sort: str) -> RoutePosition:
-    data = decode_payload(cursor)
-    try:
-        if str(data["s"]) != sort:
-            raise ValueError("排序模式与游标不一致")
-        return int(data["f"]), datetime.fromisoformat(data["c"]), uuid.UUID(str(data["i"]))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise AppError("分页游标无效", code="INVALID_CURSOR") from exc
-
-
 @dataclass(frozen=True)
-class _RouteFilter:
-    """公开列表的筛选条件。JSON 快照字段跨库查询不可移植，统一在 Python 侧过滤。"""
-
-    q: str | None = None
-    theme: str | None = None
-    audience: str | None = None
-    duration: tuple[int | None, int | None] | None = None
-    budget_max: int | None = None
-    channel: str | None = None
-
-    def matches(self, snapshot: dict[str, Any]) -> bool:
-        if self.q:
-            tags_text = " ".join(str(tag) for tag in snapshot.get("theme_tags") or [] if tag)
-            title = snapshot.get("title") or ""
-            summary = snapshot.get("summary") or ""
-            haystack = f"{title}\n{summary}\n{tags_text}"
-            if self.q.casefold() not in haystack.casefold():
-                return False
-        if self.theme:
-            tags = {str(tag).casefold() for tag in snapshot.get("theme_tags") or []}
-            if self.theme.casefold() not in tags:
-                return False
-        if self.audience:
-            # 多选标签：命中任意一个就算适合这类人群，不是全包含。
-            audiences = {str(value) for value in snapshot.get("audience") or []}
-            if self.audience not in audiences:
-                return False
-        if self.duration is not None:
-            minutes = _optional_int(snapshot.get("duration_minutes"))
-            if minutes is None:
-                return False
-            low, high = self.duration
-            if low is not None and minutes < low:
-                return False
-            if high is not None and minutes > high:
-                return False
-        if self.budget_max is not None and _cost_of(snapshot).min_total > self.budget_max:
-            return False
-        # 来源以快照里的 channel 为准（0011 起 route_drafts 有这一列）；
-        # 旧快照没有该字段时按用户投稿处理，不把老数据冒充成官方。
-        if self.channel is None:
-            return True
-        return str(snapshot.get("channel") or "user") == self.channel
+class RouteInteractionCounts:
+    comment_count: int
+    favorite_count: int
 
 
 class CommunityService:
@@ -309,110 +116,6 @@ class CommunityService:
         self.repo = CommunityRepository(db)
         self.audit = AuditService(db)
         self._usernames: dict[uuid.UUID, str | None] = {}
-
-    # ---------- 公开路线 ----------
-
-    def list_routes(
-        self,
-        *,
-        q: str | None = None,
-        theme: str | None = None,
-        audience: str | None = None,
-        city: str | None = None,
-        duration: str | None = None,
-        budget_max: int | None = None,
-        channel: str | None = None,
-        sort: str = "hot",
-        cursor: str | None = None,
-        limit: int = DEFAULT_LIMIT,
-    ) -> tuple[list[RouteSummaryOut], str | None]:
-        limit = max(1, min(limit, MAX_LIMIT))
-        if city and city.strip().casefold() not in _CITY_ALIASES:
-            # 没有任何该城市的数据；给空页而不是悄悄忽略筛选条件。
-            return [], None
-        route_filter = _RouteFilter(
-            q=q.strip() if q else None,
-            theme=theme.strip() if theme else None,
-            audience=audience.strip() if audience else None,
-            duration=_parse_duration(duration),
-            budget_max=budget_max,
-            channel=channel,
-        )
-        after = _decode_route_cursor(cursor, sort) if cursor else None
-
-        matched: list[tuple[uuid.UUID, RouteVersion, datetime, int]] = []
-        scan_after = after
-        exhausted = False
-        batches = 0
-        batch_size = max(limit + 1, DEFAULT_LIMIT)
-        # 先按排序键分页取候选，再在 Python 里按 JSON 快照过滤：
-        # 过滤会淘汰候选，所以循环到凑满 limit+1 条或候选扫完为止。
-        while len(matched) <= limit and not exhausted and batches < _MAX_SCAN_BATCHES:
-            rows = self.repo.latest_published_positions(
-                after=scan_after,
-                limit=batch_size,
-                sort=sort,
-            )
-            batches += 1
-            if len(rows) < batch_size:
-                exhausted = True
-            if not rows:
-                break
-            versions = self.repo.latest_versions([route_id for route_id, _, _ in rows])
-            for route_id, last_at, favorite_count in rows:
-                version = versions.get(route_id)
-                if version is None:
-                    continue
-                if not route_filter.matches(self.repo.snapshot_of(version)):
-                    continue
-                matched.append((route_id, version, last_at, favorite_count))
-                if len(matched) > limit:
-                    break
-            scan_after = (rows[-1][2], rows[-1][1], rows[-1][0])
-
-        page = matched[:limit]
-        if len(matched) > limit:
-            last = page[-1]
-            next_cursor: str | None = _encode_route_cursor((last[3], last[2], last[0]), sort)
-        elif not exhausted and scan_after is not None and scan_after != after:
-            # 批次上限用尽但仍有候选：游标指向已扫到的位置，下一页继续。
-            # 不能因为本页被筛空就返回 None——那会把后面的结果悄悄丢掉。
-            next_cursor = _encode_route_cursor(scan_after, sort)
-        else:
-            next_cursor = None
-        page_summaries = [(route_id, version) for route_id, version, _, _ in page]
-        return self._summaries(page_summaries), next_cursor
-
-    def get_route(
-        self, *, route_id: uuid.UUID, viewer_id: uuid.UUID | None = None
-    ) -> RouteDetailOut:
-        version = self._require_published(route_id)
-        summary = self._summaries([(route_id, version)])[0]
-        is_favorited = False
-        if viewer_id is not None:
-            is_favorited = self.repo.get_favorite(user_id=viewer_id, route_id=route_id) is not None
-        return RouteDetailOut(
-            **summary.model_dump(),
-            version_id=version.id,
-            content_hash=version.content_hash,
-            published_at=_as_utc(self.repo.published_at_of(route_id) or version.created_at),
-            days=self._days(self.repo.snapshot_of(version)),
-            is_favorited=is_favorited,
-        )
-
-    def list_versions(self, *, route_id: uuid.UUID) -> list[RouteVersionOut]:
-        """版本历史：契约要求登录（没有 security: []），但未发布路线仍然 404。"""
-        self._require_published(route_id)
-        return [
-            RouteVersionOut(
-                id=version.id,
-                version_no=version.version_no,
-                content_hash=version.content_hash,
-                created_at=_as_utc(version.created_at),
-                created_by=version.created_by,
-            )
-            for version in self.repo.versions_of(route_id)
-        ]
 
     # ---------- 评论 ----------
 
@@ -588,8 +291,8 @@ class CommunityService:
         comment = self.repo.get_comment(comment_id)
         if comment is None or comment.status != CommentStatus.VISIBLE:
             raise NotFound("评论不存在", code="COMMENT_NOT_FOUND")
-        version = self._require_published(comment.route_id)
-        owner_id = self.repo.draft_owners([version.draft_id]).get(version.draft_id)
+        route = self._require_published(comment.route_id)
+        owner_id = route.author_id
         if owner_id is None or owner_id != actor_id:
             # 403 而不是 404：评论已经公开存在，装作没有反而让作者困惑。
             raise Forbidden("只有路线作者可以置顶评论", code="NOT_ROUTE_AUTHOR")
@@ -712,90 +415,37 @@ class CommunityService:
 
     # ---------- 内部 ----------
 
-    def _require_published(self, route_id: uuid.UUID) -> RouteVersion:
-        version = self.repo.latest_version(route_id)
-        if version is None:
-            # 不存在与未发布同码同文案：不能用 403/409 把「存在但没发」透出去。
-            raise NotFound("路线不存在或未发布", code="ROUTE_NOT_FOUND")
-        return version
+    def _require_published(self, route_id: uuid.UUID) -> Any:
+        return RoutesService(self.db).get_public_route(route_id=route_id)
 
-    def _summaries(self, pairs: list[tuple[uuid.UUID, RouteVersion]]) -> list[RouteSummaryOut]:
-        if not pairs:
-            return []
-        route_ids = [route_id for route_id, _ in pairs]
-        comment_counts = self.repo.comment_counts(route_ids)
-        favorite_counts = self.repo.favorite_counts(route_ids)
-        owners = self.repo.draft_owners([version.draft_id for _, version in pairs])
-        snapshots: dict[uuid.UUID, dict[str, Any]] = {}
-        cover_ids: list[uuid.UUID] = []
-        for route_id, version in pairs:
-            snapshot = self.repo.snapshot_of(version)
-            snapshots[route_id] = snapshot
-            cover_id = _parse_uuid(snapshot.get("cover_asset_id"))
-            if cover_id is not None:
-                cover_ids.append(cover_id)
-        # 批量查公开 URL：列表页多条路线共用一次 IN 查询，避免逐条回表。
-        cover_urls = MediaService(self.db).get_public_urls(cover_ids)
-        items: list[RouteSummaryOut] = []
-        for route_id, version in pairs:
-            snapshot = snapshots[route_id]
-            author_id = owners.get(version.draft_id)
-            cover_id = _parse_uuid(snapshot.get("cover_asset_id"))
-            items.append(
-                RouteSummaryOut(
-                    id=route_id,
-                    title=str(snapshot.get("title") or ""),
-                    summary=_optional_str(snapshot.get("summary")),
-                    cover_url=cover_urls.get(cover_id) if cover_id is not None else None,
-                    # 来源跟筛选读同一处：快照里的 channel；旧快照没有就按用户投稿。
-                    channel=str(snapshot.get("channel") or "user"),
-                    author=AuthorOut(id=author_id, username=self._username_of(author_id)),
-                    theme_tags=[str(tag) for tag in snapshot.get("theme_tags") or []],
-                    audience=[str(value) for value in snapshot.get("audience") or []],
-                    duration_minutes=_optional_int(snapshot.get("duration_minutes")),
-                    cost=_cost_of(snapshot),
-                    comment_count=comment_counts.get(route_id, 0),
-                    favorite_count=favorite_counts.get(route_id, 0),
-                )
+    def route_interaction_counts(
+        self, route_ids: Iterable[uuid.UUID]
+    ) -> dict[uuid.UUID, RouteInteractionCounts]:
+        """批量返回路线评论/收藏数，供 discovery 组装公开卡片。"""
+        ids = list(dict.fromkeys(route_ids))
+        if not ids:
+            return {}
+        comments = self.repo.comment_counts(ids)
+        favorites = self.repo.favorite_counts(ids)
+        return {
+            route_id: RouteInteractionCounts(
+                comment_count=comments.get(route_id, 0),
+                favorite_count=favorites.get(route_id, 0),
             )
-        return items
+            for route_id in ids
+        }
 
-    def _days(self, snapshot: dict[str, Any]) -> list[RouteDayOut]:
-        """把快照节点展开成行程天。
+    def favorite_counts_map(self) -> dict[uuid.UUID, int]:
+        return self.repo.favorite_counts_map()
 
-        快照没有 day_index（RouteNode 也不分天），发布格式只支持单日路线，
-        所以统一返回 day_index=1；将来分天时要先改 routes 的快照结构。
-        """
-        catalog = CatalogService(self.db)
-        items: list[RouteDayItemOut] = []
-        for index, node in enumerate(snapshot.get("nodes") or [], start=1):
-            if not isinstance(node, dict):
-                continue
-            place_id = node.get("place_id")
-            try:
-                place = catalog.get_place(uuid.UUID(str(place_id)))
-            except (NotFound, ValueError):
-                # 公开详情只展示已核验（verified）地点：草稿地点、已下架地点不出现。
-                # 但条目要保留并标 place_missing，否则行程里突然少一站、position
-                # 出现空洞；也不因为「节点里有个无效 place_id」整条路线 500。
-                place = None
-            node_source_ids = _parse_source_ids(node.get("source_ids"))
-            items.append(
-                RouteDayItemOut(
-                    position=_optional_int(node.get("position")) or index,
-                    start_time=None,
-                    stay_minutes=_optional_int(node.get("stay_minutes")) or 0,
-                    transport=_optional_str(node.get("transport")),
-                    place=place,
-                    place_missing=place is None,
-                    note=_optional_str(node.get("note")),
-                    source_ids=node_source_ids,
-                    price_min=_optional_int(node.get("price_min")),
-                    price_max=_optional_int(node.get("price_max")),
-                    confidence=_resolve_node_confidence(place, node_source_ids),
-                )
-            )
-        return [RouteDayOut(day_index=1, items=items)] if items else []
+    def is_favorited(self, user_id: uuid.UUID, route_id: uuid.UUID) -> bool:
+        return self.repo.get_favorite(user_id=user_id, route_id=route_id) is not None
+
+    def usernames_for(self, user_ids: Iterable[uuid.UUID | None]) -> dict[uuid.UUID, str | None]:
+        return {
+            user_id: self._username_of(user_id)
+            for user_id in dict.fromkeys(uid for uid in user_ids if uid is not None)
+        }
 
     def _comment_out(self, comment: Comment) -> CommentOut:
         return CommentOut(
