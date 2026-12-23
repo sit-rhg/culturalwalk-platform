@@ -1434,6 +1434,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 首页聚合 */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description 城市筛选（当前仅收录长沙） */
+                    city?: string;
+                };
+                header?: {
+                    "If-None-Match"?: string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 首页聚合内容（只含已发布路线） */
+                200: {
+                    headers: {
+                        ETag?: string;
+                        "Cache-Control"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HomeResponse"];
+                    };
+                };
+                /** @description 未变更（If-None-Match 命中） */
+                304: {
+                    headers: {
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/routes": {
         parameters: {
             query?: never;
@@ -2816,6 +2867,27 @@ export interface components {
             currency: string;
             /** @description 缺价格的节点数 */
             unknown_count?: number;
+        };
+        HomeTheme: {
+            tag: string;
+            route_count: number;
+        };
+        HomeTopic: {
+            id: string;
+            title: string;
+            subtitle: string;
+            theme: string;
+            route_count: number;
+        };
+        HomeResponse: {
+            /** @description 官方路线，按收藏数降序再按发布时间降序，最多 6 条 */
+            featured_official: components["schemas"]["RouteSummary"][];
+            /** @description 用户投稿，按收藏数降序再按发布时间降序，最多 6 条 */
+            trending_community: components["schemas"]["RouteSummary"][];
+            /** @description 已发布路线 theme_tags 聚合，按路线数降序，最多 12 项 */
+            themes: components["schemas"]["HomeTheme"][];
+            /** @description 基于 theme_tags 确定性聚合的文化专题，最多 5 项 */
+            topics: components["schemas"]["HomeTopic"][];
         };
         RouteSummary: {
             /** Format: uuid */

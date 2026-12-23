@@ -23,6 +23,7 @@ from app.modules.community.schemas import (
     RouteListOut,
     RouteVersionListOut,
 )
+from app.modules.discovery.schemas import HomeResponse
 from app.modules.discovery.service import DiscoveryService
 from app.modules.routes.schemas import Audience
 
@@ -51,6 +52,22 @@ def _payload_etag(payload: BaseModel) -> str:
         separators=(",", ":"),
     )
     return f'"{hashlib.sha256(raw.encode()).hexdigest()[:32]}"'
+
+
+@router.get("/home", summary="首页聚合", response_model=HomeResponse)
+def get_home(
+    response: Response,
+    db: DbDep,
+    city: Annotated[str | None, Query(description="城市筛选（当前仅收录长沙）")] = None,
+    if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
+) -> HomeResponse | Response:
+    payload = DiscoveryService(db).get_home(city=city)
+    etag = _payload_etag(payload)
+    headers = {"ETag": etag, "Cache-Control": _CACHE_CONTROL}
+    if if_none_match is not None and if_none_match.strip() in {etag, etag.strip('"')}:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    response.headers.update(headers)
+    return payload
 
 
 @router.get("/routes", summary="公开路线列表", response_model=RouteListOut)

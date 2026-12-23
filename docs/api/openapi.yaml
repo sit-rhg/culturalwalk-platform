@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.8
+  version: 2.1.9
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -814,6 +814,36 @@ paths:
               schema: { $ref: "#/components/schemas/Publication" }
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /home:
+    get:
+      tags: [routes]
+      summary: 首页聚合
+      security: []
+      parameters:
+        - name: city
+          in: query
+          description: 城市筛选（当前仅收录长沙）
+          schema: { type: string }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: 首页聚合内容（只含已发布路线）
+          headers:
+            ETag:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, example: "public, no-cache" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HomeResponse" }
+        "304":
+          description: 未变更（If-None-Match 命中）
+          headers:
+            ETag:
+              schema: { type: string }
 
   /routes:
     get:
@@ -1912,6 +1942,44 @@ components:
         max_total: { type: integer }
         currency: { type: string, default: CNY }
         unknown_count: { type: integer, description: 缺价格的节点数 }
+
+    HomeTheme:
+      type: object
+      required: [tag, route_count]
+      properties:
+        tag: { type: string }
+        route_count: { type: integer }
+
+    HomeTopic:
+      type: object
+      required: [id, title, subtitle, theme, route_count]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        theme: { type: string }
+        route_count: { type: integer }
+
+    HomeResponse:
+      type: object
+      required: [featured_official, trending_community, themes, topics]
+      properties:
+        featured_official:
+          type: array
+          description: 官方路线，按收藏数降序再按发布时间降序，最多 6 条
+          items: { $ref: "#/components/schemas/RouteSummary" }
+        trending_community:
+          type: array
+          description: 用户投稿，按收藏数降序再按发布时间降序，最多 6 条
+          items: { $ref: "#/components/schemas/RouteSummary" }
+        themes:
+          type: array
+          description: 已发布路线 theme_tags 聚合，按路线数降序，最多 12 项
+          items: { $ref: "#/components/schemas/HomeTheme" }
+        topics:
+          type: array
+          description: 基于 theme_tags 确定性聚合的文化专题，最多 5 项
+          items: { $ref: "#/components/schemas/HomeTopic" }
 
     RouteSummary:
       type: object
