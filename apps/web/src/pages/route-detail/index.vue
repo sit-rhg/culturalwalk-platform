@@ -6,6 +6,7 @@ import type { Schemas } from '@/api/types'
 import { errorMessage as readError, favoriteState } from '@/api/adapters'
 import { fetchRouteDetail, setRouteFavorite } from '@/api/endpoints'
 import CommentThread from '@/modules/comment-thread/index.vue'
+import PlaceQaDrawer from '@/modules/place-qa/PlaceQaDrawer.vue'
 import { ApiError } from '@/shared/api'
 import { audienceLabel } from '@/shared/audience'
 import {
@@ -56,6 +57,7 @@ const favoriteBusy = ref(false)
 const favoriteHint = ref('')
 const favoriteOk = ref(false)
 const activeOffset = ref<number | null>(null)
+const qaPlace = ref<Schemas['PlaceDetail'] | null>(null)
 const photoIndexByOffset = ref<Record<number, number>>({})
 const brokenPhotos = ref<Record<string, boolean>>({})
 let loadSeq = 0
@@ -185,6 +187,14 @@ function focusStop(offset: number | undefined): void {
     const el = document.getElementById(`stop-${offset}`)
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
+}
+
+function openPlaceQa(place: Schemas['PlaceDetail']): void {
+  qaPlace.value = place
+}
+
+function closePlaceQa(): void {
+  qaPlace.value = null
 }
 
 function onCommentCreated(): void {
@@ -446,16 +456,26 @@ async function toggleFavorite(): Promise<void> {
                       <p v-else class="muted no-source">暂无来源</p>
                     </details>
 
-                    <a
-                      v-if="item.place"
-                      class="btn ghost small nav"
-                      :href="amapMarkerUrl(item.place.name, item.place.lat, item.place.lon, item.place.crs)"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <Icon name="map" :size="13" />
-                      在地图里打开
-                    </a>
+                    <div v-if="item.place" class="node-actions">
+                      <button
+                        type="button"
+                        class="btn ghost small"
+                        :aria-label="'问问这站的历史：' + item.place.name"
+                        @click.stop="openPlaceQa(item.place)"
+                      >
+                        <Icon name="chat" :size="13" />
+                        问问这站的历史
+                      </button>
+                      <a
+                        class="btn ghost small nav"
+                        :href="amapMarkerUrl(item.place.name, item.place.lat, item.place.lon, item.place.crs)"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Icon name="map" :size="13" />
+                        在地图里打开
+                      </a>
+                    </div>
                   </div>
                 </div>
               </li>
@@ -513,6 +533,8 @@ async function toggleFavorite(): Promise<void> {
         <CommentThread :route-id="routeId" :can-pin="canPin" @created="onCommentCreated" />
       </section>
     </template>
+
+    <PlaceQaDrawer :open="qaPlace !== null" :place="qaPlace" @close="closePlaceQa" />
   </div>
 </template>
 
@@ -1021,6 +1043,13 @@ async function toggleFavorite(): Promise<void> {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+
+.node-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .sources {
