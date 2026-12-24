@@ -9,6 +9,7 @@ import {
   confidenceTone,
   dayLabel,
   extractDayPolylines,
+  findEntryByPinIndex,
   projectPoints,
   startTimeLabel,
   type PlanDayItem,
@@ -85,6 +86,50 @@ describe('buildMapPins', () => {
 
   it('没有坐标的节点全部跳过时返回空数组', () => {
     expect(buildMapPins([item({ place: undefined })])).toEqual([])
+  })
+
+  it('带出 key/lat/lon/crs/district 元数据并跳过非有限坐标', () => {
+    const pins = buildMapPins([
+      item({
+        position: 1,
+        place: place({ id: 'p-a', name: '岳麓书院', crs: 'GCJ-02', district: '岳麓区' }),
+      }),
+      item({ position: 2, place: place({ id: 'p-bad', name: '坏点1', lat: Number.NaN }) }),
+      item({
+        position: 3,
+        place: place({ id: 'p-bad2', name: '坏点2', lon: Number.POSITIVE_INFINITY }),
+      }),
+      item({
+        position: 4,
+        place: place({ id: 'p-b', name: '爱晚亭', lat: 28.1834, lon: 112.9442 }),
+      }),
+    ])
+    expect(pins.map((pin) => pin.index)).toEqual([1, 4])
+    expect(pins.map((pin) => pin.key)).toEqual(['p-a', 'p-b'])
+    expect(pins[0]).toMatchObject({
+      name: '岳麓书院',
+      key: 'p-a',
+      lat: 28.1855,
+      lon: 112.9513,
+      crs: 'GCJ-02',
+      district: '岳麓区',
+    })
+    expect(pins[1].crs).toBeNull()
+    expect(pins[1].district).toBeNull()
+  })
+})
+
+describe('findEntryByPinIndex', () => {
+  it('只按原始下标精确匹配，不用过滤后数组位置兜底', () => {
+    const entries = [
+      { idx: 0, marker: 'm0' },
+      { idx: 2, marker: 'm2' },
+    ]
+    expect(findEntryByPinIndex(entries, 2)).toBe(entries[1])
+    // 下标 1 在原始 pins 里存在但对应点无效：不能误命中 markerEntries[1]
+    expect(findEntryByPinIndex(entries, 1)).toBeUndefined()
+    expect(findEntryByPinIndex(entries, null)).toBeUndefined()
+    expect(findEntryByPinIndex([], 0)).toBeUndefined()
   })
 })
 

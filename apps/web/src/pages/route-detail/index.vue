@@ -801,13 +801,10 @@ async function toggleFavorite(): Promise<void> {
   min-width: 0;
 }
 
-.map-col {
-  scroll-margin-top: 84px;
-}
-
 .sticky-dock {
   position: sticky;
   top: 76px;
+  scroll-margin-top: 84px;
   display: flex;
   flex-direction: column;
   gap: 12px;

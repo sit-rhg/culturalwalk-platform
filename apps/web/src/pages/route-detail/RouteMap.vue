@@ -11,7 +11,7 @@ import {
 } from '@/modules/route-map/amap-loader'
 import { toAmapCoord } from '@/shared/geo'
 
-import type { MapPin } from './logic'
+import { findEntryByPinIndex, type MapPin } from './logic'
 
 const props = withDefaults(
   defineProps<{
@@ -70,6 +70,7 @@ let markerEntries: { idx: number; pin: MapPin; coord: { lat: number; lon: number
 let routeLines: AmapPolyline[] = []
 let loading = false
 let destroyed = false
+let redrawQueued = false
 
 function createMarkerElement(pin: MapPin, active: boolean): HTMLElement | null {
   if (typeof document === 'undefined') return null
@@ -155,8 +156,23 @@ function refreshActive(pan: boolean): void {
     if (content) entry.marker.setContent(content)
   }
   if (!pan || active == null) return
-  const target = markerEntries.find((entry) => entry.idx === active) ?? markerEntries[active]
+  const target = findEntryByPinIndex(markerEntries, active)
   if (target) map.panTo([target.coord.lon, target.coord.lat])
+}
+
+function scheduleRedraw(): void {
+  if (redrawQueued) return
+  redrawQueued = true
+  queueMicrotask(() => {
+    redrawQueued = false
+    if (destroyed || mode.value !== 'amap' || !map) return
+    if (!validPins.value.length) {
+      fallbackToSvg(false)
+      return
+    }
+    drawOverlays(true)
+    refreshActive(false)
+  })
 }
 
 function destroyMap(): void {
@@ -235,8 +251,7 @@ watch(
       fallbackToSvg(false)
       return
     }
-    drawOverlays(true)
-    refreshActive(false)
+    scheduleRedraw()
   },
   { deep: true },
 )
@@ -244,7 +259,7 @@ watch(
 watch(
   () => props.polylines,
   () => {
-    if (mode.value === 'amap') drawOverlays(true)
+    if (mode.value === 'amap') scheduleRedraw()
   },
   { deep: true },
 )

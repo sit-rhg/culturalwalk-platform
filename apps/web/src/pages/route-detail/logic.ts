@@ -19,7 +19,7 @@ export interface MapPin {
   name: string
   x: number
   y: number
-  /** 稳定标识（目前用 place.id），供地图覆盖物复用 */
+  /** 稳定标识（目前用 place.id），供调用方关联站点，不参与投影计算 */
   key?: string
   /** 原始坐标；有有限数值时 RouteMap 才启用高德模式 */
   lat?: number
@@ -108,6 +108,18 @@ export function buildMapPins(items: RouteItem[]): MapPin[] {
     crs: entry.place.crs ?? null,
     district: entry.place.district ?? null,
   }))
+}
+
+/**
+ * 按点位在原始 props.pins 中的下标精确查找。
+ * markerEntries 会过滤掉无效坐标，数组位置与原始下标不再一致，不能拿它兜底。
+ */
+export function findEntryByPinIndex<T extends { idx: number }>(
+  entries: readonly T[],
+  activeIndex: number | null | undefined,
+): T | undefined {
+  if (activeIndex == null) return undefined
+  return entries.find((entry) => entry.idx === activeIndex)
 }
 
 /** 规划结果页按天复用点位投影；序号取 order，缺失时按当天顺序兜底。 */
