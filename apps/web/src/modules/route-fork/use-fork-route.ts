@@ -76,6 +76,7 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
   const isOpen = ref(false)
   const submitting = ref(false)
   const errorText = ref('')
+  const errorCode = ref<string | null>(null)
   const activeRouteId = ref<string | null>(null)
   const activeIsAuthor = ref(false)
   const idempotencyKey = ref<string | null>(null)
@@ -83,6 +84,7 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
   const outcomeText = ref('')
 
   const confirmMessage = computed(() => forkConfirmMessage(activeIsAuthor.value))
+  const isKeyReused = computed(() => errorCode.value === 'IDEMPOTENCY_KEY_REUSED')
 
   function open(target: ForkTarget): void {
     if (submitting.value) return
@@ -90,12 +92,13 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
       void router.push({ path: '/login', query: { redirect: currentPath() } })
       return
     }
-    // 同一张确认框不因误触再次打开而换 key；关闭后的新确认才换新 key。
-    if (isOpen.value && activeRouteId.value === target.routeId) return
+    // 确认框已打开时不换目标也不换 key；只能先关闭，再发起新的确认。
+    if (isOpen.value) return
     activeRouteId.value = target.routeId
     activeIsAuthor.value = target.isAuthor
     idempotencyKey.value = generateKey()
     errorText.value = ''
+    errorCode.value = null
     outcome.value = null
     outcomeText.value = ''
     isOpen.value = true
@@ -105,6 +108,7 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
     if (submitting.value) return
     isOpen.value = false
     errorText.value = ''
+    errorCode.value = null
     activeRouteId.value = null
     activeIsAuthor.value = false
     idempotencyKey.value = null
@@ -115,14 +119,16 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
   async function confirm(): Promise<void> {
     const routeId = activeRouteId.value
     const key = idempotencyKey.value
-    if (!isOpen.value || submitting.value || !routeId || !key) return
+    if (!isOpen.value || submitting.value || !routeId || !key || isKeyReused.value) return
     submitting.value = true
     errorText.value = ''
+    errorCode.value = null
     let draft: RouteDraft
     try {
       draft = await runFork(routeId, key)
     } catch (error) {
       errorText.value = forkErrorMessage(error)
+      errorCode.value = error instanceof ApiError ? error.code : null
       submitting.value = false
       return
     }
@@ -137,6 +143,8 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
     } finally {
       submitting.value = false
       idempotencyKey.value = null
+      activeRouteId.value = null
+      activeIsAuthor.value = false
     }
   }
 
@@ -144,6 +152,8 @@ export function useForkRoute(options: ForkRouteOptions = {}) {
     isOpen: readonly(isOpen),
     submitting: readonly(submitting),
     errorText: readonly(errorText),
+    errorCode: readonly(errorCode),
+    isKeyReused,
     activeRouteId: readonly(activeRouteId),
     activeIsAuthor: readonly(activeIsAuthor),
     confirmMessage,

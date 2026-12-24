@@ -10,6 +10,7 @@ const props = defineProps<{
   isAuthor: boolean
   submitting: boolean
   error?: string
+  keyReused?: boolean
 }>()
 
 const emit = defineEmits<{ close: []; confirm: [] }>()
@@ -24,6 +25,10 @@ const confirmLabel = computed(() => {
 function requestClose(): void {
   if (!props.submitting) emit('close')
 }
+
+function requestConfirm(): void {
+  if (!props.submitting && !props.keyReused) emit('confirm')
+}
 </script>
 
 <template>
@@ -36,10 +41,21 @@ function requestClose(): void {
     <p class="fork-copy">{{ message }}</p>
     <p v-if="error" class="fork-error" role="alert">{{ error }}</p>
     <template #footer>
-      <button class="btn ghost" type="button" :disabled="submitting" @click="requestClose">取消</button>
-      <button class="btn" type="button" :disabled="submitting" @click="emit('confirm')">
-        {{ confirmLabel }}
+      <button
+        v-if="keyReused"
+        class="btn"
+        type="button"
+        :disabled="submitting"
+        @click="requestClose"
+      >
+        关闭后重新发起
       </button>
+      <template v-else>
+        <button class="btn ghost" type="button" :disabled="submitting" @click="requestClose">取消</button>
+        <button class="btn" type="button" :disabled="submitting" @click="requestConfirm">
+          {{ confirmLabel }}
+        </button>
+      </template>
     </template>
   </Modal>
 </template>

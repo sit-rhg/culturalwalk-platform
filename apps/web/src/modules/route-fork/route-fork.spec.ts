@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import type { Router } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
@@ -15,11 +17,8 @@ import {
   forkOutcomeMessage,
   useForkRoute,
 } from './use-fork-route'
+import ForkConfirmModal from './ForkConfirmModal.vue'
 
-type ForkDraft = Schemas['RouteDraft'] & {
-  channel?: Schemas['RouteSummary']['channel']
-  cover_url?: string | null
-}
 type ForkNodeFixture = (typeof ROUTE_NODES)[string][number] & {
   media_asset_ids?: string[]
   source_ids?: string[]
@@ -31,6 +30,9 @@ const UUID_C = '33333333-3333-4333-8333-333333333333'
 const UUID_D = '44444444-4444-4444-8444-444444444444'
 const UUID_E = '55555555-5555-4555-8555-555555555555'
 const UUID_F = '66666666-6666-4666-8666-666666666666'
+const UUID_G = '77777777-7777-4777-8777-777777777777'
+const UUID_H = '88888888-8888-4888-8888-888888888888'
+const UUID_I = '99999999-9999-4999-8999-999999999999'
 
 function makeDraft(overrides: Partial<Schemas['RouteDraft']> = {}): Schemas['RouteDraft'] {
   return {
@@ -64,6 +66,59 @@ function deferred<T>() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+async function renderModal(props: {
+  error?: string
+  keyReused?: boolean
+}): Promise<string> {
+  const ctx: Parameters<typeof renderToString>[1] = {}
+  const rendered = await renderToString(
+    createSSRApp({
+      render: () =>
+        h(ForkConfirmModal, {
+          open: true,
+          isAuthor: false,
+          submitting: false,
+          ...props,
+        }),
+    }),
+    ctx,
+  )
+  return rendered + (ctx?.teleports?.body ?? '')
+}
+
+async function publishForkedDraft(draftId: string, token: string): Promise<Schemas['Publication']> {
+  const submission = await handleMock<Schemas['Submission']>(
+    'POST',
+    `/route-drafts/${draftId}/submit`,
+    new URLSearchParams(),
+    {},
+    token,
+  )
+  const tasks = await handleMock<{ items: Schemas['ReviewTask'][] }>(
+    'GET',
+    '/review/tasks',
+    new URLSearchParams({ state: 'OPEN' }),
+    undefined,
+    'mock-token:u-900',
+  )
+  const task = tasks.items.find((item) => item.submission_id === submission.id)
+  if (!task?.id) throw new Error('review task missing')
+  await handleMock(
+    'POST',
+    `/review/tasks/${task.id}/decision`,
+    new URLSearchParams(),
+    { action: 'approve' },
+    'mock-token:u-900',
+  )
+  return handleMock<Schemas['Publication']>(
+    'POST',
+    `/submissions/${submission.id}/publish`,
+    new URLSearchParams(),
+    undefined,
+    token,
+  )
 }
 
 function installForkFixture() {
@@ -168,7 +223,10 @@ describe('useForkRoute 确认与重试', () => {
 
     flow.open({ routeId: 'r-yuelu', isAuthor: true })
     flow.open({ routeId: 'r-yuelu', isAuthor: true })
+    flow.open({ routeId: 'r-laocheng', isAuthor: false })
     expect(flow.isOpen.value).toBe(true)
+    expect(flow.activeRouteId.value).toBe('r-yuelu')
+    expect(flow.activeIsAuthor.value).toBe(true)
     expect(keyIndex).toBe(1)
 
     const first = flow.confirm()
@@ -198,6 +256,9 @@ describe('useForkRoute 确认与重试', () => {
     expect(flow.outcome.value).toBe('revision')
     expect(flow.outcomeText.value).toBe(forkOutcomeMessage('revision'))
     expect(flow.isOpen.value).toBe(false)
+    expect(flow.activeRouteId.value).toBeNull()
+    expect(flow.activeIsAuthor.value).toBe(false)
+    expect(flow.isKeyReused.value).toBe(false)
     expect(pushes.at(-1)).toBe('/authoring/d-revision')
 
     flow.open({ routeId: 'r-yuelu', isAuthor: true })
@@ -219,14 +280,17 @@ describe('useForkRoute 确认与重试', () => {
       {
         error: new ApiError(401, 'UNAUTHORIZED', '登录失效'),
         text: '登录已失效，请重新登录后再试。',
+        keyReused: false,
       },
       {
         error: new ApiError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线'),
         text: '路线不存在或已下线',
+        keyReused: false,
       },
       {
         error: new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', '这个 Idempotency-Key 已用于另一条路线'),
         text: '这次确认的 Idempotency-Key 已用于另一条路线，请关闭后重新发起确认。',
+        keyReused: true,
       },
     ]
 
@@ -246,15 +310,80 @@ describe('useForkRoute 确认与重试', () => {
       expect(flow.isOpen.value).toBe(true)
       expect(flow.submitting.value).toBe(false)
       expect(flow.errorText.value).toBe(item.text)
+      expect(flow.isKeyReused.value).toBe(item.keyReused)
     }
+  })
+
+  it('409 幂等键复用后阻止复用旧 key，关闭重开生成新 key 并成功', async () => {
+    const { router, pushes } = makeRouter()
+    const keys = [UUID_G, UUID_H]
+    let keyIndex = 0
+    const fork = vi
+      .fn<(routeId: string, key: string) => Promise<Schemas['RouteDraft']>>()
+      .mockRejectedValueOnce(new ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'key reused'))
+      .mockResolvedValueOnce(makeDraft({ id: 'd-recovered', route_id: null }))
+    const flow = useForkRoute({
+      router,
+      currentPath: '/routes/r-yuelu',
+      loggedIn: () => true,
+      fork,
+      generateKey: () => keys[keyIndex++]!,
+    })
+
+    flow.open({ routeId: 'r-yuelu', isAuthor: false })
+    await flow.confirm()
+    expect(flow.isOpen.value).toBe(true)
+    expect(flow.isKeyReused.value).toBe(true)
+    expect(flow.errorText.value).toContain('关闭后重新发起确认')
+    expect(fork).toHaveBeenCalledTimes(1)
+    expect(fork.mock.calls[0]![1]).toBe(UUID_G)
+
+    await flow.confirm()
+    expect(fork).toHaveBeenCalledTimes(1)
+    expect(keyIndex).toBe(1)
+
+    flow.close()
+    expect(flow.isOpen.value).toBe(false)
+    expect(flow.isKeyReused.value).toBe(false)
+    expect(flow.activeRouteId.value).toBeNull()
+
+    flow.open({ routeId: 'r-yuelu', isAuthor: false })
+    expect(keyIndex).toBe(2)
+    await flow.confirm()
+    expect(fork).toHaveBeenCalledTimes(2)
+    expect(fork.mock.calls[1]![1]).toBe(UUID_H)
+    expect(pushes.at(-1)).toBe('/authoring/d-recovered')
   })
 })
 
+describe('ForkConfirmModal 失败动作', () => {
+  it('409 幂等键复用只提供关闭后重新发起，不提供复用旧 key 的重试', async () => {
+    const html = await renderModal({
+      error: '这次确认的 Idempotency-Key 已用于另一条路线，请关闭后重新发起确认。',
+      keyReused: true,
+    })
+    expect(html).toContain('关闭后重新发起')
+    expect(html).not.toContain('重试')
+  })
+
+  it('401/404 与网络错误仍提供同一次确认内的重试', async () => {
+    for (const error of [
+      '登录已失效，请重新登录后再试。',
+      '原路线不存在或已下线，无法创建草稿。',
+      '网络异常，请检查网络后重试。',
+    ]) {
+      const html = await renderModal({ error, keyReused: false })
+      expect(html).toContain('重试')
+      expect(html).not.toContain('关闭后重新发起')
+    }
+  })
+});
+
 describe('mock /routes/:route_id/fork', () => {
-  it('作者保留 route_id/channel/封面/节点媒体与来源，同 key 重放同一草稿', async () => {
+  it('作者返回严格 RouteDraft；发布保留频道/封面，节点媒体与来源复制，同 key 重放同一草稿', async () => {
     const restore = installForkFixture()
     try {
-      const created = await handleMock<ForkDraft>(
+      const created = await handleMock<Schemas['RouteDraft']>(
         'POST',
         '/routes/r-yuelu/fork',
         new URLSearchParams(),
@@ -262,9 +391,20 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
         { idempotencyKey: UUID_A },
       )
+      expect(Object.keys(created).sort()).toEqual([
+        'audience',
+        'base_version_id',
+        'duration_minutes',
+        'id',
+        'lock_version',
+        'route_id',
+        'state',
+        'summary',
+        'theme_tags',
+        'title',
+        'updated_at',
+      ])
       expect(created.route_id).toBe('r-yuelu')
-      expect(created.channel).toBe('official')
-      expect(created.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
       expect(created.state).toBe('EDITING')
       expect(created.lock_version).toBe(1)
       expect(created.base_version_id).toBe('v-r-yuelu-3')
@@ -281,7 +421,7 @@ describe('mock /routes/:route_id/fork', () => {
       expect(detail.nodes?.[0]?.note).toBeTruthy()
       expect(detail.nodes?.length).toBe(ROUTE_NODES['r-yuelu']!.length)
 
-      const replay = await handleMock<ForkDraft>(
+      const replay = await handleMock<Schemas['RouteDraft']>(
         'POST',
         '/routes/r-yuelu/fork',
         new URLSearchParams(),
@@ -291,15 +431,27 @@ describe('mock /routes/:route_id/fork', () => {
       )
       expect(replay.id).toBe(created.id)
       expect(replay.route_id).toBe('r-yuelu')
+
+      const published = await publishForkedDraft(created.id, 'mock-token:u-900')
+      const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
+        'GET',
+        '/routes',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      const publishedRoute = routes.items.find((route) => route.id === published.route_id)
+      expect(publishedRoute?.channel).toBe('official')
+      expect(publishedRoute?.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
     } finally {
       restore()
     }
   })
 
-  it('非作者 route_id 为空、channel=user、封面清空、节点媒体清空但来源保留', async () => {
+  it('非作者返回严格 RouteDraft，发布为 channel=user 且封面清空，节点媒体清空但来源保留', async () => {
     const restore = installForkFixture()
     try {
-      const created = await handleMock<ForkDraft>(
+      const created = await handleMock<Schemas['RouteDraft']>(
         'POST',
         '/routes/r-yuelu/fork',
         new URLSearchParams(),
@@ -307,9 +459,20 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-001',
         { idempotencyKey: UUID_B },
       )
+      expect(Object.keys(created).sort()).toEqual([
+        'audience',
+        'base_version_id',
+        'duration_minutes',
+        'id',
+        'lock_version',
+        'route_id',
+        'state',
+        'summary',
+        'theme_tags',
+        'title',
+        'updated_at',
+      ])
       expect(created.route_id).toBeNull()
-      expect(created.channel).toBe('user')
-      expect(created.cover_url).toBeNull()
       expect(created.base_version_id).toBe('v-r-yuelu-3')
 
       const detail = await handleMock<Schemas['RouteDraftDetail']>(
@@ -321,13 +484,25 @@ describe('mock /routes/:route_id/fork', () => {
       )
       expect(detail.nodes?.[0]?.media_asset_ids).toEqual([])
       expect(detail.nodes?.[0]?.source_ids).toEqual(['source-a', 'source-b'])
+
+      const published = await publishForkedDraft(created.id, 'mock-token:u-001')
+      const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
+        'GET',
+        '/routes',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-001',
+      )
+      const publishedRoute = routes.items.find((route) => route.id === published.route_id)
+      expect(publishedRoute?.channel).toBe('user')
+      expect(publishedRoute?.cover_url).toBeNull()
     } finally {
       restore()
     }
   })
 
   it('同一 Idempotency-Key 用于另一条路线返回 409 IDEMPOTENCY_KEY_REUSED', async () => {
-    await handleMock<ForkDraft>(
+    await handleMock<Schemas['RouteDraft']>(
       'POST',
       '/routes/r-yuelu/fork',
       new URLSearchParams(),
@@ -336,7 +511,7 @@ describe('mock /routes/:route_id/fork', () => {
       { idempotencyKey: UUID_C },
     )
     await expect(
-      handleMock<ForkDraft>(
+      handleMock<Schemas['RouteDraft']>(
         'POST',
         '/routes/r-laocheng/fork',
         new URLSearchParams(),
@@ -369,6 +544,33 @@ describe('mock /routes/:route_id/fork', () => {
         idempotencyKey: UUID_E,
       }),
     ).rejects.toMatchObject({ status: 404, code: 'ROUTE_NOT_FOUND' })
+  })
+})
+
+describe('mock 请求层幂等键开关', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('idempotent:false 不自动生成 key，显式传入的 key 仍保留', async () => {
+    vi.stubEnv('VITE_USE_MOCK', 'true')
+    vi.resetModules()
+    const apiMod = await import('@/shared/api')
+    apiMod.setToken('mock-token:u-001')
+    try {
+      await expect(
+        apiMod.request('/routes/r-laocheng/fork', { method: 'POST', idempotent: false }),
+      ).rejects.toMatchObject({ status: 422, code: 'VALIDATION_FAILED' })
+
+      const draft = await apiMod.request<Schemas['RouteDraft']>('/routes/r-laocheng/fork', {
+        method: 'POST',
+        idempotent: false,
+        idempotencyKey: UUID_I,
+      })
+      expect(draft.route_id).toBeNull()
+    } finally {
+      apiMod.setToken(null)
+    }
   })
 })
 
