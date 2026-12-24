@@ -11,6 +11,9 @@ export type TopicSeed = {
   theme: ThemeTag
 }
 
+/**
+ * 临时视图类型；PR #279 合入并 pnpm gen 后替换为 Schemas['HomeTopic']。
+ */
 export type HomeTopic = TopicSeed & {
   route_count: number
 }

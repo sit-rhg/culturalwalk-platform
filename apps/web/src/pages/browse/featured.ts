@@ -5,11 +5,17 @@ import type { HomeTopic } from './topics'
 
 export type { HomeTopic } from './topics'
 
+/**
+ * 临时视图类型；PR #279 合入并 pnpm gen 后替换为 Schemas['HomeTheme']。
+ */
 export type HomeTheme = {
   tag: NonNullable<Schemas['RouteSummary']['theme_tags']>[number]
   route_count: number
 }
 
+/**
+ * 临时视图类型；PR #279 合入并 pnpm gen 后替换为 Schemas['HomeResponse']。
+ */
 export type HomeResponse = {
   featured_official: Schemas['RouteSummary'][]
   trending_community: Schemas['RouteSummary'][]
@@ -59,6 +65,32 @@ export function pickFeatured(
   return [...official, ...others].slice(0, limit)
 }
 
+export type QuickTheme = {
+  tag: string
+  route_count: number | null
+}
+
+/**
+ * 构造热门主题按钮：只有 data.themes 明确给出的计数才算已知，
+ * 未知保持 null，加载中或失败时不能把未知伪装成 0。
+ */
+export function buildQuickThemes(
+  preferredThemes: readonly string[],
+  themeCounts: readonly HomeTheme[],
+  fallbackThemes: readonly string[],
+  limit = 6,
+): QuickTheme[] {
+  const counts = new Map(themeCounts.map((item) => [item.tag, item.route_count]))
+  const base = preferredThemes.length
+    ? preferredThemes
+    : themeCounts.length
+      ? themeCounts.map((item) => item.tag)
+      : fallbackThemes
+  return base.slice(0, limit).map((tag) => ({
+    tag,
+    route_count: counts.get(tag) ?? null,
+  }))
+}
 
 const SHOWCASE_ROUTE_LIMIT = 50
 const SHOWCASE_LIMITS = {
@@ -93,7 +125,7 @@ function aggregateThemes(
   const counts = new Map<string, number>()
   const firstSeen: string[] = []
   for (const route of routes) {
-    for (const tag of route.theme_tags ?? []) {
+    for (const tag of new Set(route.theme_tags ?? [])) {
       if (!tag) continue
       if (!counts.has(tag)) firstSeen.push(tag)
       counts.set(tag, (counts.get(tag) ?? 0) + 1)

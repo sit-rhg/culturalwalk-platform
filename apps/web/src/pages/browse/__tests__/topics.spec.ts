@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchRoutePage } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
 import { BASE_BROWSE_THEMES } from '../filters'
-import { loadShowcaseData } from '../featured'
+import { buildQuickThemes, loadShowcaseData } from '../featured'
 import { TOPIC_SEEDS, computeTopics } from '../topics'
+import indexSource from '../index.vue?raw'
+import showcaseSource from '../FeaturedShowcase.vue?raw'
 
 vi.mock('@/api/endpoints', () => ({
   fetchRoutePage: vi.fn(),
@@ -55,6 +57,37 @@ describe('topics', () => {
 
   it('computeTopics 空输入返回空数组', () => {
     expect(computeTopics([])).toEqual([])
+  })
+})
+
+describe('buildQuickThemes', () => {
+  const fallback = ['历史', '建筑', '市井', '美食', '江景', '夜景']
+
+  it('加载中或加载失败时回退主题不带计数，不伪造 0', () => {
+    const themes = buildQuickThemes([], [], fallback)
+    expect(themes.map((theme) => theme.tag)).toEqual(fallback)
+    expect(themes.every((theme) => theme.route_count === null)).toBe(true)
+  })
+
+  it('只给 data.themes 已确认的主题展示计数，未命中为 null，真实 0 保留', () => {
+    const themes = buildQuickThemes(
+      ['历史', '建筑', '红色'],
+      [
+        { tag: '历史', route_count: 2 },
+        { tag: '红色', route_count: 0 },
+      ],
+      fallback,
+    )
+    expect(themes).toEqual([
+      { tag: '历史', route_count: 2 },
+      { tag: '建筑', route_count: null },
+      { tag: '红色', route_count: 0 },
+    ])
+  })
+
+  it('未传预设主题时优先使用已确认的 data.themes', () => {
+    const themes = buildQuickThemes([], [{ tag: '教育', route_count: 3 }], fallback)
+    expect(themes).toEqual([{ tag: '教育', route_count: 3 }])
   })
 })
 
@@ -128,6 +161,18 @@ describe('loadShowcaseData', () => {
     expect(data.topics.every((topic) => topic.route_count >= 1)).toBe(true)
   })
 
+  it('同一路线重复 theme_tags 只计一次，空标签忽略', async () => {
+    vi.mocked(fetchRoutePage).mockResolvedValue({
+      items: [makeRoute('o1', 'official', 1, ['历史', '历史', '建筑', ''])],
+      nextCursor: null,
+    })
+    const data = await loadShowcaseData()
+    expect(data.themes).toEqual([
+      { tag: '历史', route_count: 1 },
+      { tag: '建筑', route_count: 1 },
+    ])
+  })
+
   it('没有命中专题时 topics 为空数组', async () => {
     vi.mocked(fetchRoutePage).mockResolvedValue({
       items: [makeRoute('o1', 'official', 1, ['历史'])],
@@ -135,5 +180,43 @@ describe('loadShowcaseData', () => {
     })
     const data = await loadShowcaseData()
     expect(data.topics).toEqual([])
+  })
+})
+
+describe('browse UI 结构', () => {
+  it('筛选 DOM 顺序与桌面视觉/Tab 顺序一致，且只统计折叠区 4 项', () => {
+    expect(indexSource).toContain('const moreFiltersOpen = ref(false)')
+    expect(indexSource).toContain('更多筛选（已选 {{ secondaryFilterCount }} 项）')
+
+    const start = indexSource.indexOf('<div id="browse-more-filters"')
+    expect(start).toBeGreaterThan(-1)
+    const end = indexSource.indexOf('</div>', start)
+    const markup = indexSource.slice(start, end)
+    const labels = [...markup.matchAll(/<select[^>]*aria-label="([^"]+)"/g)].map(
+      (match) => match[1],
+    )
+    expect(labels).toEqual(['时长', '来源', '适合人群', '预算', '排序'])
+
+    const countBlock =
+      indexSource.match(/const secondaryFilterCount = computed\(([\s\S]*?)\n\)/)?.[1] ?? ''
+    expect(countBlock).toContain('filters.value.duration')
+    expect(countBlock).toContain('filters.value.channel')
+    expect(countBlock).toContain('filters.value.audience')
+    expect(countBlock).toContain('filters.value.budget')
+    expect(countBlock).not.toContain('filters.value.sort')
+
+    // 不再用 CSS order 改写视觉顺序，避免桌面和移动端展开后 Tab 焦点跳序。
+    expect(indexSource).not.toMatch(/\border\s*:/)
+    const mobileCss = indexSource.slice(indexSource.indexOf('@media (max-width: 640px)'))
+    expect(mobileCss).toContain('display: contents')
+    expect(mobileCss).toMatch(/\.secondary-cell\s*\{[^}]*display:\s*none/)
+    expect(mobileCss).not.toMatch(/\.sort-cell\s*\{[^}]*display:\s*none/)
+    expect(mobileCss).toContain('.selects.open .secondary-cell')
+  })
+
+  it('主题按钮仅在计数已知时显示路线数', () => {
+    expect(showcaseSource).toContain('buildQuickThemes')
+    expect(showcaseSource).toMatch(/v-if="item\.route_count !== null"/)
+    expect(showcaseSource).not.toContain('counts.get(tag) ?? 0')
   })
 })

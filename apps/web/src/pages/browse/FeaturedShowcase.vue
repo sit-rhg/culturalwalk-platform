@@ -7,7 +7,7 @@ import { resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import { costText, durationLabel } from '@/shared/format'
 import Icon from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
-import { MARQUEE_SPOTS, loadShowcaseData, pickFeatured } from './featured'
+import { MARQUEE_SPOTS, buildQuickThemes, loadShowcaseData, pickFeatured } from './featured'
 import type { HomeTheme } from './featured'
 import type { HomeTopic } from './topics'
 
@@ -54,18 +54,9 @@ const slides = computed(() => {
 
 const FALLBACK_QUICK_THEMES = ['历史', '建筑', '市井', '美食', '江景', '夜景']
 
-const quickThemes = computed(() => {
-  const counts = new Map(themeCounts.value.map((item) => [item.tag, item.route_count]))
-  const base = props.themes.length
-    ? props.themes
-    : themeCounts.value.length
-      ? themeCounts.value.map((item) => item.tag)
-      : FALLBACK_QUICK_THEMES
-  return base.slice(0, 6).map((tag) => ({
-    tag,
-    route_count: counts.get(tag) ?? 0,
-  }))
-})
+const quickThemes = computed(() =>
+  buildQuickThemes(props.themes, themeCounts.value, FALLBACK_QUICK_THEMES),
+)
 
 const AGENT_CHIPS = [
   { label: '查资料', icon: 'search' as const },
@@ -322,7 +313,9 @@ onBeforeUnmount(() => {
               @click="emit('theme', item.tag)"
             >
               <span class="matrix-label">{{ item.tag }}</span>
-              <span class="matrix-count num">{{ item.route_count }} 条</span>
+              <span v-if="item.route_count !== null" class="matrix-count num">
+                {{ item.route_count }} 条
+              </span>
             </button>
           </div>
         </div>

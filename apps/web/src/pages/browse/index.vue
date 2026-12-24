@@ -55,7 +55,6 @@ const secondaryFilterCount = computed(
       filters.value.channel,
       filters.value.audience,
       filters.value.budget,
-      filters.value.sort,
     ].filter((value) => Boolean(value)).length,
 )
 
@@ -248,14 +247,6 @@ onBeforeUnmount(stopSearchTimer)
           </button>
 
           <div id="browse-more-filters" class="selects" :class="{ open: moreFiltersOpen }">
-            <label class="select-cell sort-cell">
-              <span class="sr-only">排序</span>
-              <select v-model="filters.sort" class="select compact-select" aria-label="排序">
-                <option v-for="option in SORT_OPTIONS" :key="option.value" :value="option.value">
-                  {{ option.label }}
-                </option>
-              </select>
-            </label>
             <label class="select-cell secondary-cell">
               <span class="sr-only">时长</span>
               <select v-model="filters.duration" class="select compact-select" aria-label="时长">
@@ -284,6 +275,14 @@ onBeforeUnmount(stopSearchTimer)
               <span class="sr-only">预算</span>
               <select v-model="filters.budget" class="select compact-select" aria-label="预算">
                 <option v-for="option in BUDGET_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="select-cell sort-cell">
+              <span class="sr-only">排序</span>
+              <select v-model="filters.sort" class="select compact-select" aria-label="排序">
+                <option v-for="option in SORT_OPTIONS" :key="option.value" :value="option.value">
                   {{ option.label }}
                 </option>
               </select>
@@ -453,14 +452,6 @@ onBeforeUnmount(stopSearchTimer)
   flex-wrap: wrap;
 }
 
-.secondary-cell {
-  order: 1;
-}
-
-.sort-cell {
-  order: 2;
-}
-
 .select-cell {
   display: inline-flex;
   min-width: 0;
@@ -540,22 +531,19 @@ onBeforeUnmount(stopSearchTimer)
 
   .more-toggle {
     display: inline-flex;
-    order: 1;
   }
 
-  /* 移动端让排序保持可见，仅折叠其余四个次要筛选；展开后进入下方两列网格。 */
+  /* 移动端让排序保持可见，仅折叠其余四个次要筛选；DOM 与视觉顺序一致，避免焦点跳序。 */
   .selects {
     display: contents;
   }
 
   .sort-cell {
-    order: 2;
     flex: 0 0 96px;
   }
 
   .secondary-cell {
     display: none;
-    order: 3;
     flex: 0 0 calc(50% - 3px);
     min-width: 0;
   }
