@@ -497,7 +497,7 @@ describe('一句话偏好交互', () => {
   it('清空文本立即移除面板与提示，旧定时器不会恢复', async () => {
     vi.useFakeTimers()
     const view = mountForm()
-    await typePreference(view, '北京两天')
+    await typePreference(view, '北京三天')
     await flushParse()
     expect(buttonByText(view.root(), '应用到表单')).toBeTruthy()
     expect(findAll(view.root(), (node) => node.props.class === 'preference-hints')).toHaveLength(1)

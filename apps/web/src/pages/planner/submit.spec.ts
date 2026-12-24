@@ -109,8 +109,12 @@ describe('prepareRetryPlan & planFailureMessage', () => {
       expect(prepared.payload.themes).toEqual(['历史', '民俗'])
     }
 
-    const invalid = prepareRetryPlan({ ...defaultForm(), budgetYuan: 0 })
-    expect(invalid).toEqual({ ok: false, error: '总预算需要大于 0' })
+    const free = prepareRetryPlan({ ...defaultForm(), budgetYuan: 0 })
+    expect(free.ok).toBe(true)
+    if (free.ok) expect(free.payload.budget_total).toBe(0)
+
+    const invalid = prepareRetryPlan({ ...defaultForm(), budgetYuan: -1 })
+    expect(invalid).toEqual({ ok: false, error: '总预算不能小于 0' })
   })
 
   it('按错误码给出明确中文原因，避免用户看不懂为何失败', () => {
