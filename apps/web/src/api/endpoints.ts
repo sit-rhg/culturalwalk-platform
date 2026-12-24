@@ -228,6 +228,15 @@ export async function contributePlaceFact(
   return api.post<PlaceFact>(`/places/${seg(placeId)}/contributions`, input)
 }
 
+export async function askPlaceQa(
+  placeId: string,
+  question: string,
+): Promise<Schemas['PlaceQaOutput']> {
+  return api.post<Schemas['PlaceQaOutput']>(`/places/${seg(placeId)}/qa`, {
+    question: question.trim(),
+  })
+}
+
 /**
  * 整表替换草稿节点。契约把 If-Match 标成必填：不带就是 422，
  * 带了但落后于库里的 lock_version 是 412 STALE_DRAFT_VERSION。
