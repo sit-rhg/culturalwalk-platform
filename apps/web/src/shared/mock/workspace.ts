@@ -301,7 +301,7 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
                 [prevPlace.lat, prevPlace.lon],
                 [place.lat, place.lon],
               ],
-              degraded: false,
+              degraded: true,
             }
           : null,
       }
@@ -328,9 +328,12 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
     share_token: null,
     error_code: null,
     created_at: new Date().toISOString(),
+    // mock 样例带降级标记，便于本地直接验收降级提示条、步骤徽标与路段「估算」标签。
+    degraded: true,
+    degraded_reason: 'map_estimated',
     steps: [
       { agent: 'researcher', status: 'done', duration_ms: 1200 },
-      { agent: 'planner', status: 'done', duration_ms: 2400 },
+      { agent: 'planner', status: 'done', duration_ms: 2400, degraded: true },
       { agent: 'critic', status: 'done', duration_ms: 900 },
       { agent: 'verifier', status: 'done', duration_ms: 700 },
     ],

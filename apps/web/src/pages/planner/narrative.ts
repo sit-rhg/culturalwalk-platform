@@ -1,40 +1,17 @@
 import type { Schemas } from '@/api/types'
 
 type PlanDetail = Schemas['PlanDetail']
+type SharedPlanDetail = Schemas['SharedPlanDetail']
 type PlanDay = NonNullable<PlanDetail['days_plan']>[number]
 type PlanItem = NonNullable<PlanDay['items']>[number]
 type RouteLeg = NonNullable<PlanItem['leg_from_prev']>
 
-interface NarrativePlace {
-  name?: string | null
-  district?: string | null
-  culture_tags?: string[] | null
-  summary?: string | null
-}
-
-export interface NarrativeItem {
-  order?: number
-  place?: NarrativePlace | null
-  place_missing?: boolean
-  stay_minutes?: number
-  reason?: string | null
-  leg_from_prev?: RouteLeg | null
-}
-
-export interface NarrativeDay {
-  day_index?: number
-  intro?: string | null
-  items?: NarrativeItem[]
-}
-
-export interface NarrativePlan {
-  city?: string | null
-  days?: number | null
-  degraded?: boolean
-  degraded_reason?: string | null
-  steps?: { agent?: string | null; status?: string | null; degraded?: boolean }[] | null
-  days_plan?: NarrativeDay[] | null
-}
+export type NarrativeItem = Partial<PlanItem>
+export type NarrativeDay = Partial<PlanDay>
+export type NarrativePlan = Partial<
+  Pick<PlanDetail, 'city' | 'days' | 'steps' | 'days_plan'> &
+    Pick<SharedPlanDetail, 'degraded' | 'degraded_reason'>
+>
 
 export interface DayIntro {
   text: string
@@ -59,15 +36,29 @@ export interface LegSummary {
   label: '估算' | null
 }
 
+// 与 services/api/app/modules/planner/pricing.py 的 REASON_* 常量保持一致。
+const RULE_REASON_CONSTANTS = [
+  '门票价格来自已核实来源',
+  '门票价格来自较可信来源，尚未最终核实',
+  '价格来源未核实，仅供参考',
+  '没有价格来源，待核实',
+  '点位资料缺失，待核实',
+]
+
 const RULE_REASON_PATTERNS: RegExp[] = [
-  /按主题与顺路度/,
-  /按主题/,
+  /按主题[与和、]顺路度/,
   /顺路度编排/,
   /离上一个点/,
   /规则编排|规则兜底|系统编排|默认编排/,
-  /门票价格来自|没有价格来源|价格来源.{0,6}待核实/,
   /按你选的.{0,24}主题匹配/,
 ]
+
+function isRuleReason(raw: string): boolean {
+  return (
+    RULE_REASON_CONSTANTS.some((constant) => raw === constant || raw.startsWith(constant)) ||
+    RULE_REASON_PATTERNS.some((pattern) => pattern.test(raw))
+  )
+}
 
 const DEGRADED_REASON_MESSAGES: Record<string, string> = {
   llm_fallback: 'AI 文案服务暂不可用，已切换规则编排兜底',
@@ -137,11 +128,11 @@ export function resolveDayIntro(day: NarrativeDay | null | undefined, _plan?: Na
     }
   }
 
-  const names = uniqueTexts(items.map((item) => item.place?.name))
-  const districts = uniqueTexts(items.map((item) => item.place?.district))
-  const tags = uniqueTexts(items.flatMap((item) => item.place?.culture_tags ?? []))
+  const names = uniqueTexts(items.map((item) => item?.place?.name))
+  const districts = uniqueTexts(items.map((item) => item?.place?.district))
+  const tags = uniqueTexts(items.flatMap((item) => item?.place?.culture_tags ?? []))
   const totalMinutes = items.reduce((sum, item) => {
-    const stay = Number(item.stay_minutes)
+    const stay = Number(item?.stay_minutes)
     return Number.isFinite(stay) && stay > 0 ? sum + stay : sum
   }, 0)
 
@@ -176,7 +167,7 @@ export function resolveDayIntro(day: NarrativeDay | null | undefined, _plan?: Na
 export function resolveStationReason(item: NarrativeItem | null | undefined): StationReason {
   const raw = cleanText(item?.reason)
   if (raw) {
-    if (RULE_REASON_PATTERNS.some((pattern) => pattern.test(raw))) {
+    if (isRuleReason(raw)) {
       return { text: raw, label: '规则编排说明', source: 'rule' }
     }
     return { text: raw, label: 'AI 推荐理由', source: 'ai' }
