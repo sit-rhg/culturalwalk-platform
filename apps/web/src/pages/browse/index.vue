@@ -42,11 +42,22 @@ const loading = ref(true)
 const loadingMore = ref(false)
 const errorMessage = ref('')
 const loadMoreError = ref('')
+const moreFiltersOpen = ref(false)
 
 const themes = computed(() =>
   rankThemes(themePool.value, filters.value.theme, undefined, BASE_BROWSE_THEMES),
 )
 const active = computed(() => hasActiveFilter(filters.value))
+const secondaryFilterCount = computed(
+  () =>
+    [
+      filters.value.duration,
+      filters.value.channel,
+      filters.value.audience,
+      filters.value.budget,
+      filters.value.sort,
+    ].filter((value) => Boolean(value)).length,
+)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 /** 只认最后一次请求的结果，避免快速改筛选时旧响应把新结果覆盖掉 */
@@ -134,6 +145,7 @@ async function load(reset: boolean): Promise<void> {
 function clearFilters(): void {
   stopSearchTimer()
   searchInput.value = ''
+  moreFiltersOpen.value = false
   filters.value = { ...EMPTY_FILTERS }
   nextCursor.value = null
   items.value = []
@@ -223,47 +235,60 @@ onBeforeUnmount(stopSearchTimer)
           <span v-else class="muted">还没有可用的主题标签</span>
         </div>
 
-        <div class="selects">
-          <label class="select-cell">
-            <span class="sr-only">时长</span>
-            <select v-model="filters.duration" class="select compact-select" aria-label="时长">
-              <option v-for="option in DURATION_OPTIONS" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-          <label class="select-cell">
-            <span class="sr-only">来源</span>
-            <select v-model="filters.channel" class="select compact-select" aria-label="来源">
-              <option v-for="option in CHANNEL_OPTIONS" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-          <label class="select-cell">
-            <span class="sr-only">适合人群</span>
-            <select v-model="filters.audience" class="select compact-select" aria-label="适合人群">
-              <option v-for="option in AUDIENCE_OPTIONS" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-          <label class="select-cell">
-            <span class="sr-only">预算</span>
-            <select v-model="filters.budget" class="select compact-select" aria-label="预算">
-              <option v-for="option in BUDGET_OPTIONS" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-          <label class="select-cell">
-            <span class="sr-only">排序</span>
-            <select v-model="filters.sort" class="select compact-select" aria-label="排序">
-              <option v-for="option in SORT_OPTIONS" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
+        <div class="filter-controls">
+          <button
+            type="button"
+            class="more-toggle"
+            :aria-expanded="moreFiltersOpen"
+            aria-controls="browse-more-filters"
+            @click="moreFiltersOpen = !moreFiltersOpen"
+          >
+            更多筛选（已选 {{ secondaryFilterCount }} 项）
+            <span class="more-caret" aria-hidden="true">{{ moreFiltersOpen ? '收起' : '展开' }}</span>
+          </button>
+
+          <div id="browse-more-filters" class="selects" :class="{ open: moreFiltersOpen }">
+            <label class="select-cell sort-cell">
+              <span class="sr-only">排序</span>
+              <select v-model="filters.sort" class="select compact-select" aria-label="排序">
+                <option v-for="option in SORT_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="select-cell secondary-cell">
+              <span class="sr-only">时长</span>
+              <select v-model="filters.duration" class="select compact-select" aria-label="时长">
+                <option v-for="option in DURATION_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="select-cell secondary-cell">
+              <span class="sr-only">来源</span>
+              <select v-model="filters.channel" class="select compact-select" aria-label="来源">
+                <option v-for="option in CHANNEL_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="select-cell secondary-cell">
+              <span class="sr-only">适合人群</span>
+              <select v-model="filters.audience" class="select compact-select" aria-label="适合人群">
+                <option v-for="option in AUDIENCE_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="select-cell secondary-cell">
+              <span class="sr-only">预算</span>
+              <select v-model="filters.budget" class="select compact-select" aria-label="预算">
+                <option v-for="option in BUDGET_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+          </div>
         </div>
       </div>
     </section>
@@ -413,6 +438,14 @@ onBeforeUnmount(stopSearchTimer)
   padding-bottom: 1px;
 }
 
+.filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
 .selects {
   display: flex;
   align-items: center;
@@ -420,9 +453,59 @@ onBeforeUnmount(stopSearchTimer)
   flex-wrap: wrap;
 }
 
+.secondary-cell {
+  order: 1;
+}
+
+.sort-cell {
+  order: 2;
+}
+
 .select-cell {
   display: inline-flex;
   min-width: 0;
+}
+
+.more-toggle {
+  display: none;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.more-toggle:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.more-toggle:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.more-caret {
+  margin-left: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .compact-select {
@@ -451,10 +534,34 @@ onBeforeUnmount(stopSearchTimer)
     grid-template-columns: 1fr;
   }
 
-  .selects {
+  .filter-controls {
     width: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .more-toggle {
+    display: inline-flex;
+    order: 1;
+  }
+
+  /* 移动端让排序保持可见，仅折叠其余四个次要筛选；展开后进入下方两列网格。 */
+  .selects {
+    display: contents;
+  }
+
+  .sort-cell {
+    order: 2;
+    flex: 0 0 96px;
+  }
+
+  .secondary-cell {
+    display: none;
+    order: 3;
+    flex: 0 0 calc(50% - 3px);
+    min-width: 0;
+  }
+
+  .selects.open .secondary-cell {
+    display: inline-flex;
   }
 
   .compact-select {
