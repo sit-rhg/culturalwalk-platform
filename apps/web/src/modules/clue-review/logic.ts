@@ -38,7 +38,7 @@ export function emptyTitle(status: ClueStatus): string {
 }
 
 export function clueCountText(count: number): string {
-  return `共 ${count} 条`
+  return `已加载 ${count} 条`
 }
 
 /** 输入框计数按用户实际输入截断，不悄悄删空格。 */

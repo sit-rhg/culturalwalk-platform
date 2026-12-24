@@ -88,7 +88,7 @@ describe('文化线索核验纯逻辑', () => {
     expect(statusLabel('verified')).toBe('已通过')
     expect(statusLabel('rejected')).toBe('已驳回')
     expect(emptyTitle('pending')).toContain('暂无待核验')
-    expect(clueCountText(3)).toBe('共 3 条')
+    expect(clueCountText(3)).toBe('已加载 3 条')
   })
 
   it('关键词输入最多 80 字，请求前去掉首尾空白', () => {
@@ -221,11 +221,11 @@ describe('mock 文化线索接口', () => {
       ADMIN_TOKEN,
     )
     expect(firstPage.items).toHaveLength(1)
-    expect(firstPage.next_cursor).toBe('1')
+    expect(firstPage.next_cursor).not.toBeNull()
     const secondPage = await handleMock<Schemas['PendingPlaceFactPage']>(
       'GET',
       '/places/facts/pending',
-      new URLSearchParams({ status: 'pending', limit: '1', cursor: '1' }),
+      new URLSearchParams({ status: 'pending', limit: '1', cursor: firstPage.next_cursor ?? '' }),
       null,
       ADMIN_TOKEN,
     )
@@ -251,6 +251,103 @@ describe('mock 文化线索接口', () => {
         ADMIN_TOKEN,
       ),
     ).rejects.toMatchObject({ status: 422 })
+    await expect(
+      handleMock<unknown>(
+        'GET',
+        '/places/facts/pending',
+        new URLSearchParams({ limit: '51' }),
+        null,
+        ADMIN_TOKEN,
+      ),
+    ).rejects.toMatchObject({ status: 422 })
+    await expect(
+      handleMock<unknown>(
+        'GET',
+        '/places/facts/pending',
+        new URLSearchParams({ cursor: 'not-a-valid-cursor' }),
+        null,
+        ADMIN_TOKEN,
+      ),
+    ).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('有 next_cursor 时审核移除当前页线索后再加载更多不跳项、不重复', async () => {
+    const firstCreated = await handleMock<Schemas['PlaceFact']>(
+      'POST',
+      '/places/p-yuelushuyuan/contributions',
+      EMPTY_QUERY(),
+      {
+        claim: 'A09 分页回归线索甲',
+        source: { title: '分页回归来源甲', url: 'https://example.org/page-a' },
+      },
+      ADMIN_TOKEN,
+    )
+    const secondCreated = await handleMock<Schemas['PlaceFact']>(
+      'POST',
+      '/places/p-yuelushuyuan/contributions',
+      EMPTY_QUERY(),
+      {
+        claim: 'A09 分页回归线索乙',
+        source: { title: '分页回归来源乙', url: 'https://example.org/page-b' },
+      },
+      ADMIN_TOKEN,
+    )
+    expect(firstCreated.confidence).toBe('unverified')
+    expect(secondCreated.confidence).toBe('unverified')
+
+    const firstQuery = new URLSearchParams({
+      status: 'pending',
+      q: 'A09 分页回归',
+      limit: '1',
+    })
+    const firstPage = await handleMock<Schemas['PendingPlaceFactPage']>(
+      'GET',
+      '/places/facts/pending',
+      firstQuery,
+      null,
+      ADMIN_TOKEN,
+    )
+    expect(firstPage.items).toHaveLength(1)
+    expect(firstPage.next_cursor).not.toBeNull()
+    const cursor = firstPage.next_cursor ?? ''
+
+    const nextQuery = new URLSearchParams({
+      status: 'pending',
+      q: 'A09 分页回归',
+      limit: '1',
+      cursor,
+    })
+    const baselineNext = await handleMock<Schemas['PendingPlaceFactPage']>(
+      'GET',
+      '/places/facts/pending',
+      nextQuery,
+      null,
+      ADMIN_TOKEN,
+    )
+    expect(baselineNext.items).toHaveLength(1)
+
+    const removed = firstPage.items[0]
+    await handleMock<PendingPlaceFact>(
+      'PATCH',
+      `/places/${removed.place_id}/facts/${removed.fact_id}`,
+      EMPTY_QUERY(),
+      { action: 'approve', target_confidence: 'likely' },
+      ADMIN_TOKEN,
+    )
+
+    const afterNext = await handleMock<Schemas['PendingPlaceFactPage']>(
+      'GET',
+      '/places/facts/pending',
+      nextQuery,
+      null,
+      ADMIN_TOKEN,
+    )
+    expect(afterNext.items.map((item) => item.fact_id)).toEqual(
+      baselineNext.items.map((item) => item.fact_id),
+    )
+    expect(afterNext.items.some((item) => item.fact_id === removed.fact_id)).toBe(false)
+    const combinedIds = [...firstPage.items, ...afterNext.items].map((item) => item.fact_id)
+    expect(new Set(combinedIds).size).toBe(combinedIds.length)
   })
 
   it('approve 无来源不可 verified；可升格 likely 并记录说明', async () => {
@@ -262,7 +359,7 @@ describe('mock 文化线索接口', () => {
         { action: 'approve', target_confidence: 'verified' },
         ADMIN_TOKEN,
       ),
-    ).rejects.toMatchObject({ status: 422, code: 'SOURCE_REQUIRED' })
+    ).rejects.toMatchObject({ status: 422, code: 'VALIDATION_FAILED' })
 
     const approved = await handleMock<PendingPlaceFact>(
       'PATCH',
@@ -316,6 +413,15 @@ describe('mock 文化线索接口', () => {
   })
 
   it('reject 校验 5–200 字，成功后移到 rejected 并可从三态中查到', async () => {
+    const preApproved = await handleMock<PendingPlaceFact>(
+      'PATCH',
+      '/places/p-yuelushuyuan/facts/f-101',
+      EMPTY_QUERY(),
+      { action: 'approve', target_confidence: 'likely', verify_note: '先标记为较可信待复核' },
+      ADMIN_TOKEN,
+    )
+    expect(preApproved.review_note).toBe('先标记为较可信待复核')
+
     await expect(
       handleMock<unknown>(
         'PATCH',
@@ -348,6 +454,7 @@ describe('mock 文化线索接口', () => {
     )
     expect(rejected.fact_id).toBe('f-101')
     expect(rejected.reject_reason).toBe('来源链接无法核验')
+    expect(rejected.review_note).toBeNull()
     expect(rejected.source?.url).toBe('https://example.org/yuelu-zibei')
 
     const rejectedPage = await handleMock<Schemas['PendingPlaceFactPage']>(
@@ -357,7 +464,9 @@ describe('mock 文化线索接口', () => {
       null,
       ADMIN_TOKEN,
     )
-    expect(rejectedPage.items.some((item) => item.fact_id === 'f-101')).toBe(true)
+    const rejectedItem = rejectedPage.items.find((item) => item.fact_id === 'f-101')
+    expect(rejectedItem).toBeDefined()
+    expect(rejectedItem?.review_note).toBeNull()
 
     const pendingAfter = await handleMock<Schemas['PendingPlaceFactPage']>(
       'GET',
@@ -485,7 +594,7 @@ describe('文化线索核验页面渲染', () => {
     expect(html).toContain('已通过 (verified)')
     expect(html).toContain('已驳回 (rejected)')
     expect(html).toContain('maxlength="80"')
-    expect(html).toContain('共 0 条')
+    expect(html).toContain('已加载 0 条')
     expect(html).not.toContain('演示数据，接口未接入')
   })
 

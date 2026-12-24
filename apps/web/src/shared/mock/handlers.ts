@@ -260,6 +260,41 @@ function cloneClue(item: PendingPlaceFact): PendingPlaceFact {
   return { ...item, source: item.source ? { ...item.source } : null }
 }
 
+interface ClueCursor {
+  updated_at: string
+  fact_id: string
+}
+
+function encodeClueCursor(item: PendingPlaceFact): string {
+  const encoded = btoa(JSON.stringify({ updated_at: item.updated_at, fact_id: item.fact_id }))
+  return encoded.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function decodeClueCursor(raw: string): ClueCursor {
+  try {
+    const base64 = raw.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const parsed = JSON.parse(atob(padded)) as Partial<ClueCursor>
+    if (
+      typeof parsed.updated_at !== 'string' ||
+      typeof parsed.fact_id !== 'string' ||
+      !parsed.fact_id ||
+      Number.isNaN(Date.parse(parsed.updated_at))
+    ) {
+      throw new Error('invalid cursor')
+    }
+    return { updated_at: parsed.updated_at, fact_id: parsed.fact_id }
+  } catch {
+    throw new MockError(400, 'BAD_REQUEST', '分页游标不合法')
+  }
+}
+
+function isAfterClueCursor(item: PendingPlaceFact, cursor: ClueCursor): boolean {
+  const timeOrder = item.updated_at.localeCompare(cursor.updated_at)
+  if (timeOrder !== 0) return timeOrder < 0
+  return item.fact_id.localeCompare(cursor.fact_id) > 0
+}
+
 function bump(draft: RouteDraft): void {
   draft.lock_version += 1
   draft.updated_at = nowIso()
@@ -382,13 +417,24 @@ const table: Array<[string, string, Handler]> = [
       throw new MockError(422, 'VALIDATION_FAILED', '关键词不能超过 80 个字符')
     }
     const q = rawQ.trim().toLowerCase()
-    const limitRaw = Number(query.get('limit') ?? 20)
-    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(Math.floor(limitRaw), 50)) : 20
-    const offsetRaw = Number(query.get('cursor') ?? 0)
-    const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0
-    const all = collectClues(status).filter((item) => matchesClueQuery(item, q))
-    const items = all.slice(offset, offset + limit).map(cloneClue)
-    const next = offset + limit < all.length ? String(offset + limit) : null
+    const limitParam = query.get('limit')
+    let limit = 20
+    if (limitParam !== null) {
+      if (!/^\d+$/.test(limitParam)) {
+        throw new MockError(422, 'VALIDATION_FAILED', '分页参数 limit 必须在 1 到 50 之间')
+      }
+      limit = Number(limitParam)
+      if (limit < 1 || limit > 50) {
+        throw new MockError(422, 'VALIDATION_FAILED', '分页参数 limit 必须在 1 到 50 之间')
+      }
+    }
+    const cursorParam = query.get('cursor')
+    const cursor = cursorParam === null ? null : decodeClueCursor(cursorParam)
+    const all = collectClues(status)
+      .filter((item) => matchesClueQuery(item, q))
+      .filter((item) => !cursor || isAfterClueCursor(item, cursor))
+    const items = all.slice(0, limit).map(cloneClue)
+    const next = all.length > limit ? encodeClueCursor(all[limit - 1]) : null
     return { items, next_cursor: next }
   }],
 
@@ -451,7 +497,7 @@ const table: Array<[string, string, Handler]> = [
         throw new MockError(422, 'VALIDATION_FAILED', '核验说明不能超过 200 字')
       }
       if (target === 'verified' && !fact.sources?.[0]) {
-        throw new MockError(422, 'SOURCE_REQUIRED', '已核实的说法必须带来源')
+        throw new MockError(422, 'VALIDATION_FAILED', '已核实的说法必须带来源')
       }
       const meta = ensureFactMeta(fact.id)
       const noteProvided = typeof rawNote === 'string'
@@ -486,9 +532,11 @@ const table: Array<[string, string, Handler]> = [
       const snapshot: PendingPlaceFact = {
         ...pendingFactView(place, fact),
         reject_reason: reason,
+        review_note: null,
         updated_at: nowIso(),
       }
       meta.reject_reason = reason
+      meta.review_note = null
       meta.updated_at = snapshot.updated_at
       place.facts = facts.filter((item) => item.id !== fact.id)
       state.rejectedFacts.unshift(snapshot)
