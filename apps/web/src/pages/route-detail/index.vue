@@ -6,13 +6,10 @@ import type { Schemas } from '@/api/types'
 import { errorMessage as readError, favoriteState } from '@/api/adapters'
 import { fetchRouteDetail, setRouteFavorite } from '@/api/endpoints'
 import CommentThread from '@/modules/comment-thread/index.vue'
+import RouteCover from '@/modules/route-cover/index.vue'
 import { ApiError } from '@/shared/api'
 import { audienceLabel } from '@/shared/audience'
-import {
-  resolvePlacePhotos,
-  resolvePlacePrimaryPhoto,
-  resolveRouteCover,
-} from '@/shared/demo-photos'
+import { resolvePlacePhotos, resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import {
   channelLabel,
   confidenceLabel,
@@ -146,17 +143,6 @@ const stopOverview = computed(() =>
   }),
 )
 
-const heroPhoto = computed(() => {
-  if (!detail.value) return ''
-  const url = resolveRouteCover({
-    id: detail.value.id ?? routeId.value,
-    title: detail.value.title,
-    coverUrl: detail.value.cover_url,
-    tags: detail.value.theme_tags ?? [],
-  })
-  return url && !brokenPhotos.value[url] ? url : ''
-})
-
 function photosForPlace(name?: string | null): readonly string[] {
   return resolvePlacePhotos(name).filter((url) => !brokenPhotos.value[url])
 }
@@ -284,13 +270,16 @@ async function toggleFavorite(): Promise<void> {
           </div>
 
           <div class="hero-visual">
-            <div v-if="heroPhoto" class="hero-photo-frame">
-              <img
-                :src="heroPhoto"
-                alt=""
+            <div class="hero-photo-frame">
+              <RouteCover
+                :id="detail.id ?? routeId"
+                :title="detail.title"
+                :tags="detail.theme_tags ?? []"
+                :cover-url="detail.cover_url"
+                variant="hero"
+                eager
+                :alt="detail.title || '路线封面'"
                 class="hero-photo"
-                loading="eager"
-                @error="markPhotoBroken(heroPhoto)"
               />
               <span class="hero-photo-tag">高德实景导览</span>
             </div>

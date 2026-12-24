@@ -21,6 +21,24 @@ export interface CoverPattern {
   trackPath: string
 }
 
+/**
+ * 封面 URL 协议白名单：只放行 http(s)、站内绝对路径、data:image 与 blob:。
+ * cover_url 来自后端或用户输入，直接进 <img src> 前必须过这一层。
+ */
+export function sanitizeCoverUrl(url?: string | null): string | null {
+  if (typeof url !== 'string') return null
+  const trimmed = url.trim()
+  if (!trimmed) return null
+  const lower = trimmed.toLowerCase()
+  if (lower.startsWith('https://') || lower.startsWith('http://')) return trimmed
+  // `//host` 与 `/\host` 会被浏览器当成跨站地址，不算站内路径。
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed
+  }
+  if (lower.startsWith('data:image/') || lower.startsWith('blob:')) return trimmed
+  return null
+}
+
 /** FNV-1a 32-bit 哈希：确定性把任意路线 id 映射到非负整数。 */
 export function hashString(input: string): number {
   let hash = 0x811c9dc5
