@@ -16,7 +16,7 @@ import {
   getMockMediaSnapshot,
   writeMockDraftCover,
 } from './media'
-import { PLACES, PLACE_MAP } from './places'
+import { PLACES, PLACE_MAP, ROUTE_NODES, fallbackNodes } from './places'
 import { COMMENTS, ROUTES, buildRouteDetail } from './routes'
 import {
   DEMO_PASSWORD,
@@ -41,8 +41,13 @@ type PlanInput = Schemas['PlanInput']
 type ReviewTask = Schemas['ReviewTask']
 type RouteDraft = Schemas['RouteDraft']
 type RouteDraftDetail = Schemas['RouteDraftDetail']
+type DraftNode = NonNullable<RouteDraftDetail['nodes']>[number]
 type RouteSummary = Schemas['RouteSummary']
 type Submission = Schemas['Submission']
+type ForkDraft = RouteDraft & {
+  channel?: RouteSummary['channel']
+  cover_url?: string | null
+}
 type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
 
@@ -89,6 +94,8 @@ function tokenPair(user: User): TokenPair {
 
 /* ---------------- 内存状态（刷新即还原） ---------------- */
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const state = {
   routes: [...ROUTES],
   comments: [...COMMENTS],
@@ -100,6 +107,7 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, MockPlanDetail>(),
+  forkReplays: new Map<string, { routeId: string; response: ForkDraft }>(),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -199,6 +207,7 @@ interface Ctx {
   query: URLSearchParams
   body: Record<string, unknown>
   user: User | null
+  idempotencyKey?: string
 }
 
 type Handler = (ctx: Ctx, params: Record<string, string>) => unknown | Promise<unknown>
@@ -310,6 +319,65 @@ const table: Array<[string, string, Handler]> = [
     const detail = buildRouteDetail(params.route_id)
     if (!detail) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在')
     return { ...detail, is_favorited: state.favorites.has(params.route_id), comment_count: state.comments.filter((c) => c.route_id === params.route_id).length || detail.comment_count, viewer: user ? user.username : null }
+  }],
+
+  ['POST', '/routes/:route_id/fork', ({ user, idempotencyKey }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '登录已失效，请重新登录')
+    const key = idempotencyKey ?? ''
+    if (!UUID_RE.test(key)) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 必须是 UUID')
+    }
+    const source = state.routes.find((route) => route.id === params.route_id)
+    if (!source) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线')
+    const replayKey = user.id + ':' + key
+    const previous = state.forkReplays.get(replayKey)
+    if (previous) {
+      if (previous.routeId !== source.id) {
+        throw new MockError(409, 'IDEMPOTENCY_KEY_REUSED', '这个 Idempotency-Key 已用于另一条路线，请关闭后重新发起')
+      }
+      return { ...previous.response }
+    }
+    const detail = buildRouteDetail(source.id)
+    const isAuthor = source.author?.id === user.id
+    const draft: ForkDraft = {
+      id: makeId('d'),
+      route_id: isAuthor ? source.id : null,
+      title: source.title,
+      summary: source.summary ?? null,
+      theme_tags: [...(source.theme_tags ?? [])],
+      duration_minutes: source.duration_minutes ?? null,
+      audience: [...(source.audience ?? [])],
+      state: 'EDITING',
+      lock_version: 1,
+      // 与后端一致：作者血缘和独立草稿都记录蓝本版本，便于追溯。
+      base_version_id: detail?.version_id ?? null,
+      updated_at: nowIso(),
+      channel: isAuthor ? source.channel : 'user',
+      cover_url: isAuthor ? source.cover_url ?? null : null,
+    }
+    const nodes: DraftNode[] = []
+    const sourceNodes = ROUTE_NODES[source.id] ?? fallbackNodes()
+    for (const node of sourceNodes) {
+      const extra = node as typeof node & { media_asset_ids?: string[]; source_ids?: string[] }
+      const place = PLACE_MAP[node.placeId]
+      nodes.push({
+        position: nodes.length + 1,
+        place_missing: !place,
+        place: place ?? null,
+        stay_minutes: node.stayMinutes,
+        transport: node.transport,
+        note: node.note ?? null,
+        price_min: node.priceMin ?? null,
+        price_max: node.priceMax ?? null,
+        source_ids: [...(extra.source_ids ?? [])],
+        media_asset_ids: isAuthor ? [...(extra.media_asset_ids ?? [])] : [],
+      })
+    }
+    state.drafts.unshift(draft)
+    state.draftNodes[draft.id] = nodes
+    const response = { ...draft }
+    state.forkReplays.set(replayKey, { routeId: source.id, response })
+    return { ...response }
   }],
 
   ['GET', '/routes/:route_id/comments', (_ctx, params) => {
@@ -820,7 +888,7 @@ export async function handleMock<T>(
   body: unknown,
   token: string | null,
   /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链 */
-  options: { demo?: boolean } = {},
+  options: { demo?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
   await sleep(180 + Math.random() * 220)
   const user = userFromToken(token) ?? (options.demo ? DEMO_USER : null)
@@ -828,6 +896,7 @@ export async function handleMock<T>(
     query,
     body: (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
     user,
+    idempotencyKey: options.idempotencyKey,
   }
   for (const [verb, pattern, handler] of table) {
     if (verb !== method.toUpperCase()) continue
