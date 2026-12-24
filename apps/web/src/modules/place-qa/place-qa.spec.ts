@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeAll, afterEach } from 'vitest'
 import type { Schemas } from '@/api/types'
 import drawerSource from './PlaceQaDrawer.vue?raw'
+import routeDetailSource from '@/pages/route-detail/index.vue?raw'
 
 // shared/api 会在模块加载时读取登录态；Node 环境先补最小 localStorage。
 const memory = new Map<string, string>()
@@ -98,6 +99,11 @@ describe('mock POST /places/:place_id/qa', () => {
     await expect(ask('p-yuelushuyuan', '  a  ')).rejects.toMatchObject({ status: 422 })
     await expect(ask('p-does-not-exist', '这里有什么历史？')).rejects.toMatchObject({ status: 404 })
   })
+
+  it('原型键名不会被当成站点，返回 404', async () => {
+    await expect(ask('constructor', '这里有什么历史？')).rejects.toMatchObject({ status: 404 })
+    await expect(ask('__proto__', '这里有什么历史？')).rejects.toMatchObject({ status: 404 })
+  })
 })
 
 describe('suggestions 与问答纯逻辑', () => {
@@ -122,6 +128,24 @@ describe('suggestions 与问答纯逻辑', () => {
     expect(items.every((item) => item.includes('橘子洲头'))).toBe(true)
   })
 
+  it('超长站点名与标签生成的建议仍在 2..120 字内且唯一、最多 4 条', async () => {
+    const { buildPlaceQaSuggestion, PLACE_QA_MIN_LENGTH, PLACE_QA_MAX_LENGTH } = await import(
+      './suggestions'
+    )
+    const items = buildPlaceQaSuggestion('很长的站点名'.repeat(30), [
+      '考古'.repeat(80),
+      '建筑'.repeat(80),
+      '历史',
+    ])
+    expect(items.length).toBeGreaterThan(0)
+    expect(items.length).toBeLessThanOrEqual(4)
+    expect(new Set(items).size).toBe(items.length)
+    for (const item of items) {
+      expect(item.length).toBeGreaterThanOrEqual(PLACE_QA_MIN_LENGTH)
+      expect(item.length).toBeLessThanOrEqual(PLACE_QA_MAX_LENGTH)
+    }
+  })
+
   it('问题按 trim 后 2..120 字校验，计数同步', async () => {
     const { inspectPlaceQuestion } = await import('./suggestions')
     expect(inspectPlaceQuestion('  a  ')).toMatchObject({ valid: false, length: 1, trimmed: 'a' })
@@ -143,6 +167,27 @@ describe('suggestions 与问答纯逻辑', () => {
     expect(shouldSubmitOnEnter({ key: 'Enter', shiftKey: false, isComposing: false }, true)).toBe(false)
     expect(shouldSubmitOnEnter({ key: 'Enter', shiftKey: true, isComposing: false }, false)).toBe(false)
     expect(shouldSubmitOnEnter({ key: 'Enter', shiftKey: false, isComposing: false }, false)).toBe(true)
+  })
+
+  it('Esc 在 IME 组合输入中不会关闭抽屉', async () => {
+    const { shouldCloseOnEscape } = await import('./suggestions')
+    expect(shouldCloseOnEscape({ key: 'Escape', isComposing: true }, false)).toBe(false)
+    expect(shouldCloseOnEscape({ key: 'Escape', isComposing: false, keyCode: 229 }, false)).toBe(false)
+    expect(shouldCloseOnEscape({ key: 'Escape', isComposing: false }, true)).toBe(false)
+    expect(shouldCloseOnEscape({ key: 'Enter', isComposing: false }, false)).toBe(false)
+    expect(shouldCloseOnEscape({ key: 'Escape', isComposing: false }, false)).toBe(true)
+  })
+
+  it('Tab 焦点陷阱在首尾循环，并能从抽屉外收回焦点', async () => {
+    const { nextFocusableIndex } = await import('./suggestions')
+    expect(nextFocusableIndex(0, -1, false)).toBe(-1)
+    expect(nextFocusableIndex(4, -1, false)).toBe(0)
+    expect(nextFocusableIndex(4, -1, true)).toBe(3)
+    expect(nextFocusableIndex(4, 0, true)).toBe(3)
+    expect(nextFocusableIndex(4, 3, false)).toBe(0)
+    expect(nextFocusableIndex(4, 1, false)).toBe(2)
+    expect(nextFocusableIndex(4, 1, true)).toBe(0)
+    expect(nextFocusableIndex(4, 4, false)).toBe(0)
   })
 
   it('429 RATE_LIMITED 映射为卡面指定文案并可重试', async () => {
@@ -219,7 +264,10 @@ describe('PlaceQaDrawer 结构与可访问性', () => {
     expect(html).toContain('aria-live="polite"')
     expect(html).toContain('maxlength="120"')
     expect(html).toContain('历史渊源是什么？')
-    expect(html).toContain('提问')
+    expect(html).toContain('输入你的问题')
+    expect(html).toContain('发送问题')
+    expect(html).toContain('关闭问答')
+    expect(html).toContain('问问这站的历史')
   })
 
   it('关闭时不渲染 dialog', async () => {
@@ -238,5 +286,25 @@ describe('PlaceQaDrawer 结构与可访问性', () => {
     expect(drawerSource).toContain('max-height: 85vh')
     expect(drawerSource).toContain('width: 420px')
     expect(drawerSource).toMatch(/@media \(min-width: 768px\)/)
+  })
+
+  it('抽屉具备焦点陷阱、显式触发元素还原、输入不被发送禁用与中性引用标签', () => {
+    expect(drawerSource).toContain('nextFocusableIndex')
+    expect(drawerSource).toContain("event.key === 'Tab'")
+    expect(drawerSource).toContain('props.trigger')
+    expect(drawerSource).toContain('panelElement')
+    const textarea = drawerSource.match(/<textarea[\s\S]*?\/>/)?.[0] ?? ''
+    expect(textarea).toContain('maxlength')
+    expect(textarea).not.toContain(':disabled')
+    expect(drawerSource).toContain('<span class="muted qa-citation-label">参考史料</span>')
+    expect(drawerSource).not.toContain('<span class="muted qa-citation-label">已核实史料</span>')
+  })
+
+  it('route-detail 将当前触发按钮传给抽屉并在关闭后归还焦点', () => {
+    expect(routeDetailSource).toContain('shallowRef<HTMLElement | null>(null)')
+    expect(routeDetailSource).toContain(
+      '@click.stop="openPlaceQa(item.place, $event.currentTarget)"',
+    )
+    expect(routeDetailSource).toContain(':trigger="qaTrigger"')
   })
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
@@ -58,6 +58,7 @@ const favoriteHint = ref('')
 const favoriteOk = ref(false)
 const activeOffset = ref<number | null>(null)
 const qaPlace = ref<Schemas['PlaceDetail'] | null>(null)
+const qaTrigger = shallowRef<HTMLElement | null>(null)
 const photoIndexByOffset = ref<Record<number, number>>({})
 const brokenPhotos = ref<Record<string, boolean>>({})
 let loadSeq = 0
@@ -189,12 +190,14 @@ function focusStop(offset: number | undefined): void {
   }
 }
 
-function openPlaceQa(place: Schemas['PlaceDetail']): void {
+function openPlaceQa(place: Schemas['PlaceDetail'], trigger?: EventTarget | null): void {
+  qaTrigger.value = trigger instanceof HTMLElement ? trigger : null
   qaPlace.value = place
 }
 
 function closePlaceQa(): void {
   qaPlace.value = null
+  qaTrigger.value = null
 }
 
 function onCommentCreated(): void {
@@ -461,7 +464,7 @@ async function toggleFavorite(): Promise<void> {
                         type="button"
                         class="btn ghost small"
                         :aria-label="'问问这站的历史：' + item.place.name"
-                        @click.stop="openPlaceQa(item.place)"
+                        @click.stop="openPlaceQa(item.place, $event.currentTarget)"
                       >
                         <Icon name="chat" :size="13" />
                         问问这站的历史
@@ -534,7 +537,12 @@ async function toggleFavorite(): Promise<void> {
       </section>
     </template>
 
-    <PlaceQaDrawer :open="qaPlace !== null" :place="qaPlace" @close="closePlaceQa" />
+    <PlaceQaDrawer
+      :open="qaPlace !== null"
+      :place="qaPlace"
+      :trigger="qaTrigger"
+      @close="closePlaceQa"
+    />
   </div>
 </template>
 

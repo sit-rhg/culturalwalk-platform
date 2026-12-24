@@ -7,15 +7,25 @@ export const PLACE_QA_GROUNDED_EMPTY_TEXT = '现有已核实文献暂未记载�
 export const PLACE_QA_DEGRADED_NOTICE = 'AI 讲解暂不可用，当前为核实史料规则摘要'
 export const PLACE_QA_RATE_LIMITED_NOTICE = '提问太频繁，请稍后再试'
 
+const SUGGESTION_SUBJECT_MAX_LENGTH = 60
+const SUGGESTION_TAG_MAX_LENGTH = 40
+
+function clipSuggestionText(text: string, maxLength: number): string {
+  const trimmed = text.trim()
+  if (trimmed.length <= maxLength) return trimmed
+  return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`
+}
+
 /** 建议只由站点自身字段推导，避免每次打开抽屉随机变化。 */
 export function buildPlaceQaSuggestion(
   name: string,
   cultureTags?: readonly (string | null | undefined)[] | null,
 ): string[] {
-  const subject = name.trim() || '这处站点'
+  // 先限制站点名与标签预算，让不同建议保留各自句式，再统一按问题上限兜底。
+  const subject = clipSuggestionText(name, SUGGESTION_SUBJECT_MAX_LENGTH) || '这处站点'
   const tags: string[] = []
   for (const raw of cultureTags ?? []) {
-    const tag = (raw ?? '').trim()
+    const tag = clipSuggestionText(raw ?? '', SUGGESTION_TAG_MAX_LENGTH)
     if (tag && !tags.includes(tag)) tags.push(tag)
   }
 
@@ -30,7 +40,13 @@ export function buildPlaceQaSuggestion(
   else items.push(`${subject}有哪些代表性的文物或建筑？`)
 
   items.push(`参观${subject}需要多长时间，有哪些注意事项？`)
-  return Array.from(new Set(items)).slice(0, 4)
+  return Array.from(
+    new Set(
+      items
+        .map((item) => clipSuggestionText(item, PLACE_QA_MAX_LENGTH))
+        .filter((item) => item.length >= PLACE_QA_MIN_LENGTH),
+    ),
+  ).slice(0, 4)
 }
 
 export interface PlaceQuestionCheck {
@@ -64,6 +80,21 @@ export function shouldSubmitOnEnter(
 ): boolean {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || composing) return false
   return event.keyCode !== 229
+}
+
+export function shouldCloseOnEscape(
+  event: Pick<KeyboardEvent, 'key' | 'isComposing'> & { keyCode?: number },
+  composing: boolean,
+): boolean {
+  if (event.key !== 'Escape' || event.isComposing || composing) return false
+  return event.keyCode !== 229
+}
+
+export function nextFocusableIndex(count: number, currentIndex: number, shiftKey: boolean): number {
+  if (count <= 0) return -1
+  if (currentIndex < 0 || currentIndex >= count) return shiftKey ? count - 1 : 0
+  if (shiftKey) return currentIndex === 0 ? count - 1 : currentIndex - 1
+  return currentIndex === count - 1 ? 0 : currentIndex + 1
 }
 
 export type PlaceQaErrorKind = 'rate_limit' | 'not_found' | 'network' | 'unknown'

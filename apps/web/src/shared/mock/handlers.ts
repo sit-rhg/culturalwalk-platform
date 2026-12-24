@@ -309,7 +309,7 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['POST', '/places/:place_id/qa', ({ body }, params) => {
-    const place = PLACE_MAP[params.place_id]
+    const place = Object.hasOwn(PLACE_MAP, params.place_id) ? PLACE_MAP[params.place_id] : undefined
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
     const question = String(body.question ?? '').trim()
     if (question.length < 2 || question.length > 120) {
