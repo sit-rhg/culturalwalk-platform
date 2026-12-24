@@ -85,7 +85,7 @@ watch(userId, load)
     <Skeleton v-if="loading" :lines="5" />
 
     <div v-else-if="errorText" class="card">
-      <EmptyState :title="notFound ? '用户不存在' : '加载失败'" :hint="errorText">
+      <EmptyState role="alert" :title="notFound ? '用户不存在' : '加载失败'" :hint="errorText">
         <RouterLink class="btn small" to="/">返回发现页</RouterLink>
       </EmptyState>
     </div>
@@ -155,6 +155,10 @@ watch(userId, load)
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .page-title {
   margin: 0;
 }

@@ -516,11 +516,11 @@ onMounted(async () => {
 
       <!-- Tab 1：审核队列 -->
       <template v-if="activeTab === 'queue'">
-        <p v-if="listError" class="error-text">{{ listError }}</p>
+        <p v-if="listError" class="error-text" role="alert">{{ listError }}</p>
 
         <div class="section-title">审核通知</div>
         <Skeleton v-if="noticesLoading" :lines="2" />
-        <p v-else-if="noticesError" class="error-text">{{ noticesError }}</p>
+        <p v-else-if="noticesError" class="error-text" role="alert">{{ noticesError }}</p>
         <EmptyState
           v-else-if="!notices.length"
           title="暂无审核通知"
@@ -570,7 +570,7 @@ onMounted(async () => {
                 {{ reviewTaskStateLabel(activeTask.state) }}
               </p>
               <Skeleton v-if="detailLoading" :lines="6" />
-              <p v-else-if="detailError" class="error-text">{{ detailError }}</p>
+              <p v-else-if="detailError" class="error-text" role="alert">{{ detailError }}</p>
               <DiffView v-else :previous="previousContent" :current="currentContent" />
             </div>
             <div
@@ -644,7 +644,7 @@ onMounted(async () => {
         </div>
 
         <Skeleton v-if="pubLoading" :lines="4" />
-        <p v-else-if="pubError" class="error-text">{{ pubError }}</p>
+        <p v-else-if="pubError" class="error-text" role="alert">{{ pubError }}</p>
         <EmptyState
           v-else-if="!publications.length"
           title="暂无匹配的发布记录"
@@ -684,7 +684,7 @@ onMounted(async () => {
           </li>
         </ul>
 
-        <p v-if="pubMoreError" class="error-text">{{ pubMoreError }}</p>
+        <p v-if="pubMoreError" class="error-text" role="alert">{{ pubMoreError }}</p>
         <div v-if="!pubLoading && pubCursor" class="more-row">
           <button
             type="button"
@@ -733,7 +733,7 @@ onMounted(async () => {
         </form>
 
         <Skeleton v-if="auditLoading" :lines="5" />
-        <p v-else-if="auditError" class="error-text">{{ auditError }}</p>
+        <p v-else-if="auditError" class="error-text" role="alert">{{ auditError }}</p>
         <EmptyState v-else-if="!auditLogs.length" title="暂无审计日志" hint="调整筛选条件后重试" />
         <ul v-else class="audit-list">
           <li v-for="log in auditLogs" :key="log.id" class="card audit-card">
@@ -752,7 +752,7 @@ onMounted(async () => {
           </li>
         </ul>
 
-        <p v-if="auditMoreError" class="error-text">{{ auditMoreError }}</p>
+        <p v-if="auditMoreError" class="error-text" role="alert">{{ auditMoreError }}</p>
         <div v-if="!auditLoading && auditCursor" class="more-row">
           <button
             type="button"
@@ -773,8 +773,8 @@ onMounted(async () => {
         <span class="label">备注（可空，填了就至少 10 字）</span>
         <textarea v-model="note" class="textarea" placeholder="例如：内容无误，可以发布" />
       </label>
-      <p v-if="noteError" class="error-text">{{ noteError }}</p>
-      <p v-if="actionError" class="error-text">{{ actionError }}</p>
+      <p v-if="noteError" class="error-text" role="alert">{{ noteError }}</p>
+      <p v-if="actionError" class="error-text" role="alert">{{ actionError }}</p>
       <template #footer>
         <button class="btn ghost small" type="button" @click="closeModal">取消</button>
         <button
@@ -793,8 +793,8 @@ onMounted(async () => {
         <span class="label">退回理由（必填）</span>
         <textarea v-model="note" class="textarea" placeholder="写清楚要改什么，作者会收到通知" />
       </label>
-      <p v-if="noteError" class="error-text">{{ noteError }}</p>
-      <p v-if="actionError" class="error-text">{{ actionError }}</p>
+      <p v-if="noteError" class="error-text" role="alert">{{ noteError }}</p>
+      <p v-if="actionError" class="error-text" role="alert">{{ actionError }}</p>
       <template #footer>
         <button class="btn ghost small" type="button" @click="closeModal">取消</button>
         <button
@@ -814,8 +814,8 @@ onMounted(async () => {
         <span class="label">拒绝理由（必填）</span>
         <textarea v-model="note" class="textarea" placeholder="写清楚为什么不通过，作者会收到通知" />
       </label>
-      <p v-if="noteError" class="error-text">{{ noteError }}</p>
-      <p v-if="actionError" class="error-text">{{ actionError }}</p>
+      <p v-if="noteError" class="error-text" role="alert">{{ noteError }}</p>
+      <p v-if="actionError" class="error-text" role="alert">{{ actionError }}</p>
       <template #footer>
         <button class="btn ghost small" type="button" @click="closeModal">取消</button>
         <button
@@ -843,8 +843,8 @@ onMounted(async () => {
           placeholder="例如：景点临时闭馆整修，待恢复开放后重新发布"
         />
       </label>
-      <p v-if="unpubReason && unpubReasonError" class="error-text">{{ unpubReasonError }}</p>
-      <p v-if="unpubError" class="error-text">{{ unpubError }}</p>
+      <p v-if="unpubReason && unpubReasonError" class="error-text" role="alert">{{ unpubReasonError }}</p>
+      <p v-if="unpubError" class="error-text" role="alert">{{ unpubError }}</p>
       <template #footer>
         <button class="btn ghost small" type="button" @click="closeUnpublishModal">取消</button>
         <button
@@ -861,6 +861,10 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .tabs {
   display: inline-flex;
   flex-wrap: wrap;

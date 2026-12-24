@@ -197,7 +197,7 @@ onMounted(() => {
       </div>
 
       <div v-else-if="listError && drafts.length === 0" class="card">
-        <p class="error-text">{{ listError }}</p>
+        <p class="error-text" role="alert">{{ listError }}</p>
         <button class="btn ghost small" type="button" @click="loadDrafts()">重试</button>
       </div>
 
@@ -208,7 +208,7 @@ onMounted(() => {
       />
 
       <div v-else>
-        <p v-if="listError" class="error-text">{{ listError }}</p>
+        <p v-if="listError" class="error-text" role="alert">{{ listError }}</p>
         <div class="draft-grid">
           <article v-for="draft in drafts" :key="draft.id" class="card draft-card">
             <div class="draft-head">
@@ -263,7 +263,7 @@ onMounted(() => {
 
             <div v-if="expandedId === draft.id" class="detail">
               <Skeleton v-if="detailLoading[draft.id]" :lines="2" />
-              <p v-else-if="detailError[draft.id]" class="error-text">
+              <p v-else-if="detailError[draft.id]" class="error-text" role="alert">
                 {{ detailError[draft.id] }}
               </p>
               <div v-else-if="details[draft.id]" class="detail-row num">
@@ -281,7 +281,7 @@ onMounted(() => {
       <p v-if="pendingAction === 'submit'">提交后草稿会被锁定，审核通过前不能再修改，也不能再提交新版本。</p>
       <p v-else>撤回后草稿回到可编辑状态，审核任务同时取消，之后可以重新提交。</p>
       <p class="muted">{{ pendingDraft?.title }}</p>
-      <p v-if="submitError" class="error-text">{{ submitError }}</p>
+      <p v-if="submitError" class="error-text" role="alert">{{ submitError }}</p>
       <template #footer>
         <button class="btn ghost" type="button" :disabled="submitting" @click="closeConfirm">
           再想想
@@ -295,6 +295,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .banner-success {
   display: flex;
   align-items: center;

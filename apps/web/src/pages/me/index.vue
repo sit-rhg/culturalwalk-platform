@@ -221,7 +221,7 @@ watch(isLoggedIn, (logged) => {
     </EmptyState>
 
     <template v-else>
-      <p v-if="errorText" class="error-text">{{ errorText }}</p>
+      <p v-if="errorText" class="error-text" role="alert">{{ errorText }}</p>
 
       <div class="me-top-grid">
         <div class="card profile-card">
@@ -270,7 +270,7 @@ watch(isLoggedIn, (logged) => {
                     </button>
                   </div>
                 </div>
-                <p v-if="bioError" class="error-text">{{ bioError }}</p>
+                <p v-if="bioError" class="error-text" role="alert">{{ bioError }}</p>
               </div>
               <p v-else class="muted" :class="{ 'bio-empty': !me?.bio }">{{ bioText(me?.bio) }}</p>
               <p v-if="bioNotice" class="ok-text">{{ bioNotice }}</p>
@@ -302,7 +302,7 @@ watch(isLoggedIn, (logged) => {
             我的通知
             <span v-if="unreadCount" class="badge unread-badge num">{{ unreadCount }} 条未读</span>
           </h3>
-          <p v-if="actionError" class="error-text">{{ actionError }}</p>
+          <p v-if="actionError" class="error-text" role="alert">{{ actionError }}</p>
           <EmptyState v-if="!notifications.length" title="还没有通知" hint="审核结果会在这里提醒你" />
           <ul v-else class="list">
             <li
@@ -416,6 +416,10 @@ watch(isLoggedIn, (logged) => {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .page-title {
   margin: 0 0 12px;
 }

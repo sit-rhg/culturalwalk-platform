@@ -109,6 +109,7 @@ watch(token, load)
 
     <div v-else-if="errorText" class="card">
       <EmptyState
+        role="alert"
         :title="notFound ? '分享链接无效或已失效' : '行程加载失败'"
         :hint="notFound ? '该行程可能已被作者删除，或分享链接填写有误' : errorText"
       >
@@ -177,6 +178,10 @@ watch(token, load)
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .shared-plan {
   max-width: 920px;
   margin: 0 auto;

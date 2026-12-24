@@ -580,7 +580,7 @@ function choosePreset(preset: PlanPreset): void {
             </button>
           </div>
           <Skeleton v-if="loadingSaved || loadingPlanDetail" :lines="2" />
-          <p v-else-if="savedError" class="error-text">{{ savedError }}</p>
+          <p v-else-if="savedError" class="error-text" role="alert">{{ savedError }}</p>
           <p v-else-if="!savedPlans.length" class="muted saved-empty">
             还没有已保存的行程，在上方填写条件开始第一次规划吧。
           </p>
@@ -851,6 +851,10 @@ function choosePreset(preset: PlanPreset): void {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .planner-workbench {
   display: grid;
   grid-template-columns: 380px minmax(0, 1fr);
