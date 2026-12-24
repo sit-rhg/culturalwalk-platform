@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 审核后台：审核队列 / 已发布路线（下线闭环） / 审计日志（仅管理员）
-import { computed, onMounted, reactive, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+// 审核后台：审核队列 / 文化线索核验 / 已发布路线（下线闭环） / 审计日志（仅管理员）
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError } from '@/api/adapters'
@@ -15,6 +15,7 @@ import {
   publishSubmission,
   unpublishRoute,
 } from '@/api/endpoints'
+import ClueReviewPanel from '@/modules/clue-review/ClueReviewPanel.vue'
 import DiffView from '@/modules/review-queue/diff-view.vue'
 import ReviewQueue from '@/modules/review-queue/index.vue'
 import { snapshotText, snapshotToText } from '@/modules/review-queue/diff'
@@ -40,10 +41,23 @@ type PublicationSummary = Schemas['PublicationSummary']
 type ReviewTask = Schemas['ReviewTask']
 type SubmissionDetail = Schemas['SubmissionDetail']
 
-type AdminTab = 'queue' | 'publications' | 'audit'
+type AdminTab = 'queue' | 'clues' | 'publications' | 'audit'
 
+const route = useRoute()
 const router = useRouter()
-const activeTab = ref<AdminTab>('queue')
+
+function readAdminTab(raw: unknown): AdminTab {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (value === 'clues' || value === 'publications' || value === 'audit') return value
+  return 'queue'
+}
+
+function initialAdminTab(): AdminTab {
+  const tab = readAdminTab(route.query.tab)
+  return tab === 'audit' && !isAdmin.value ? 'queue' : tab
+}
+
+const activeTab = ref<AdminTab>(initialAdminTab())
 
 const tasks = ref<ReviewTask[]>([])
 const loading = ref(true)
@@ -150,9 +164,19 @@ function shortHash(value: string | null | undefined): string {
   return value.slice(0, 12)
 }
 
-function switchTab(tab: AdminTab): void {
+function syncTabQuery(tab: AdminTab): void {
+  const current = readAdminTab(route.query.tab)
+  if (current === tab && (tab !== 'queue' || route.query.tab === undefined)) return
+  const query = { ...route.query }
+  if (tab === 'queue') delete query.tab
+  else query.tab = tab
+  void router.replace({ path: route.path, query })
+}
+
+function switchTab(tab: AdminTab, syncUrl = true): void {
   if (tab === 'audit' && !isAdmin.value) return
   activeTab.value = tab
+  if (syncUrl) syncTabQuery(tab)
   if (tab === 'publications' && !pubLoaded.value) {
     void loadPublications(true)
   }
@@ -160,6 +184,16 @@ function switchTab(tab: AdminTab): void {
     void loadAuditLogs(true)
   }
 }
+
+watch(
+  () => route.query.tab,
+  (value) => {
+    const next = readAdminTab(value)
+    if (next === activeTab.value) return
+    if (next === 'audit' && !isAdmin.value) return
+    switchTab(next, false)
+  },
+)
 
 function upsert(task: ReviewTask): void {
   const index = tasks.value.findIndex((item) => item.id === task.id)
@@ -458,14 +492,17 @@ async function submitDecision(): Promise<void> {
 
 onMounted(async () => {
   await refreshMe()
+  if (activeTab.value === 'audit' && !isAdmin.value) switchTab('queue')
   await Promise.all([loadTasks(), loadNotices()])
+  if (activeTab.value === 'publications' && !pubLoaded.value) void loadPublications(true)
+  if (activeTab.value === 'audit' && isAdmin.value && !auditLoaded.value) void loadAuditLogs(true)
 })
 </script>
 
 <template>
   <div>
     <h2>审核后台</h2>
-    <p class="muted">领取待审任务、管理已发布路线下线与核查操作审计</p>
+    <p class="muted">领取待审任务、核验文化线索、管理已发布路线下线与核查操作审计</p>
 
     <EmptyState v-if="!isLoggedIn" title="请先登录" hint="审核后台需要登录后才能使用">
       <RouterLink class="btn small" to="/login">去登录</RouterLink>
@@ -488,6 +525,16 @@ onMounted(async () => {
           @click="switchTab('queue')"
         >
           审核队列
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tab"
+          :class="{ active: activeTab === 'clues' }"
+          :aria-selected="activeTab === 'clues'"
+          @click="switchTab('clues')"
+        >
+          文化线索核验
         </button>
         <button
           type="button"
@@ -602,7 +649,9 @@ onMounted(async () => {
         </template>
       </template>
 
-      <!-- Tab 2：已发布路线（下线闭环） -->
+      <ClueReviewPanel v-else-if="activeTab === 'clues'" />
+
+      <!-- Tab 3：已发布路线（下线闭环） -->
       <template v-else-if="activeTab === 'publications'">
         <div class="filter-bar">
           <div class="chips">

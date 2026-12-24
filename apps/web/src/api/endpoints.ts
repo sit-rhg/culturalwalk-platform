@@ -10,6 +10,7 @@ import {
   type Comment,
   type DecisionAction,
   type Page,
+  type PendingPlaceFact,
   type PlaceDetail,
   type PlaceFact,
   type Plan,
@@ -226,6 +227,30 @@ export async function contributePlaceFact(
   input: Schemas['PlaceContributionInput'],
 ): Promise<PlaceFact> {
   return api.post<PlaceFact>(`/places/${seg(placeId)}/contributions`, input)
+}
+
+export async function fetchPendingFacts(
+  params: { status?: 'pending' | 'verified' | 'rejected'; q?: string; cursor?: string; limit?: number } = {},
+): Promise<Page<PendingPlaceFact>> {
+  const search = new URLSearchParams()
+  if (params.status) search.set('status', params.status)
+  if (params.q) search.set('q', params.q)
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.limit != null) search.set('limit', String(params.limit))
+  const query = search.toString()
+  const suffix = query ? `?${query}` : ''
+  return toPage(await api.get<RawPage<PendingPlaceFact>>(`/places/facts/pending${suffix}`))
+}
+
+export async function moderatePlaceFact(
+  placeId: string,
+  factId: string,
+  input: Schemas['PlaceFactModerationInput'],
+): Promise<PendingPlaceFact> {
+  return api.patch<PendingPlaceFact>(
+    `/places/${seg(placeId)}/facts/${seg(factId)}`,
+    input,
+  )
 }
 
 /**
