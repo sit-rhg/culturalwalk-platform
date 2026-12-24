@@ -517,7 +517,7 @@ function choosePreset(preset: PlanPreset): void {
   <div class="planner-workbench">
     <aside class="cockpit">
       <div class="cockpit-head">
-        <h2>规划行程</h2>
+        <h1>规划行程</h1>
         <p class="muted">填好条件，四位助手排一版行程，可随时回访、分享或转成自己的草稿。</p>
       </div>
 

@@ -165,7 +165,7 @@ onMounted(() => {
   <div>
     <div class="studio-head">
       <div class="studio-head-main">
-        <h2>我的路线</h2>
+        <h1>我的路线</h1>
         <p class="muted">草稿状态与提交审核</p>
       </div>
       <RouterLink v-if="isLoggedIn" class="btn ghost small" to="/authoring">去创作新草稿</RouterLink>

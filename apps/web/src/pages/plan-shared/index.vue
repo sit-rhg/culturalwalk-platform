@@ -97,7 +97,7 @@ watch(token, load)
   <div class="shared-plan">
     <div class="studio-head">
       <div class="studio-head-main">
-        <h2>分享行程</h2>
+        <h1>分享行程</h1>
         <p class="muted">通过公开链接只读查看行程安排与费用区间。</p>
       </div>
       <RouterLink class="btn ghost small" to="/planner">我也要规划行程</RouterLink>

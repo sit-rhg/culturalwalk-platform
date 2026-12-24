@@ -76,7 +76,7 @@ watch(userId, load)
   <div class="user-profile">
     <div class="studio-head">
       <div class="studio-head-main">
-        <h2 class="page-title">作者主页</h2>
+        <h1 class="page-title">作者主页</h1>
         <p class="muted">公开展示的作者简介与已发布路线</p>
       </div>
       <RouterLink class="btn ghost small" to="/">返回发现页</RouterLink>

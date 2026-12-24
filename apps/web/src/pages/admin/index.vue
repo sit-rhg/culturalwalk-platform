@@ -464,7 +464,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <h2>审核后台</h2>
+    <h1>审核后台</h1>
     <p class="muted">领取待审任务、管理已发布路线下线与核查操作审计</p>
 
     <EmptyState v-if="!isLoggedIn" title="请先登录" hint="审核后台需要登录后才能使用">

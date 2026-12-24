@@ -208,7 +208,7 @@ watch(isLoggedIn, (logged) => {
 
 <template>
   <div>
-    <h2 class="page-title">我的主页</h2>
+    <h1 class="page-title">我的主页</h1>
 
     <Skeleton v-if="loading" :lines="6" />
 

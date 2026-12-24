@@ -637,7 +637,7 @@ onBeforeUnmount(() => draftLoader.cancel())
 <template>
   <div class="authoring">
     <template v-if="!loggedIn || authError">
-      <h2>创作路线</h2>
+      <h1>创作路线</h1>
       <p class="muted">把你的走法写成一条可发布的路线。</p>
       <EmptyState title="请先登录" hint="登录后才能新建和保存草稿。">
         <RouterLink class="btn" to="/login">去登录</RouterLink>
@@ -647,7 +647,7 @@ onBeforeUnmount(() => draftLoader.cancel())
     <template v-else>
       <div class="head">
         <div>
-          <h2>创作路线</h2>
+          <h1>创作路线</h1>
           <p class="muted">编辑草稿元数据、节点顺序与文化来源，保存后即可提交审核。</p>
         </div>
         <button class="btn small" type="button" @click="toggleCreate">
@@ -717,7 +717,7 @@ onBeforeUnmount(() => draftLoader.cancel())
             </button>
           </div>
         </div>
-        <p v-if="createError" class="error-text">{{ createError }}</p>
+        <p v-if="createError" class="error-text" role="alert">{{ createError }}</p>
         <div class="row">
           <button class="btn" type="submit" :disabled="creating">
             {{ creating ? '创建中…' : '创建' }}
@@ -730,7 +730,7 @@ onBeforeUnmount(() => draftLoader.cancel())
         <aside class="card">
           <p class="section-title">我的草稿</p>
           <Skeleton v-if="loadingDrafts" :lines="4" />
-          <p v-else-if="listError" class="error-text">{{ listError }}</p>
+          <p v-else-if="listError" class="error-text" role="alert">{{ listError }}</p>
           <EmptyState v-else-if="!drafts.length" title="还没有草稿" hint="点右上角「新建草稿」开始。" />
           <ul v-else class="drafts">
             <li v-for="draft in drafts" :key="draft.id">
@@ -764,7 +764,9 @@ onBeforeUnmount(() => draftLoader.cancel())
               重试
             </button>
           </EmptyState>
-          <EmptyState v-else-if="!detail" title="从左边选一个草稿" hint="或者先新建一个。" />
+          <EmptyState v-else-if="!detail" title="选一个草稿继续编辑" hint="或者先新建一个。">
+            <button class="btn ghost small" type="button" @click="createOpen = true">新建草稿</button>
+          </EmptyState>
 
           <template v-else>
             <div class="editor-head">
@@ -884,7 +886,7 @@ onBeforeUnmount(() => draftLoader.cancel())
                   </button>
                 </div>
               </div>
-              <p v-if="metaError" class="error-text">{{ metaError }}</p>
+              <p v-if="metaError" class="error-text" role="alert">{{ metaError }}</p>
               <p v-if="metaNotice" class="saved">{{ metaNotice }}</p>
               <div v-if="editable" class="row">
                 <button
@@ -969,7 +971,7 @@ onBeforeUnmount(() => draftLoader.cancel())
 
                   <div v-if="expandedSources[node.uid]" class="sources-body">
                     <Skeleton v-if="placeLoading[node.place_id]" :lines="2" />
-                    <p v-else-if="placeLoadError[node.place_id]" class="error-text">
+                    <p v-else-if="placeLoadError[node.place_id]" class="error-text" role="alert">
                       {{ placeLoadError[node.place_id] }}
                     </p>
                     <template v-else>
@@ -1045,7 +1047,7 @@ onBeforeUnmount(() => draftLoader.cancel())
                               />
                             </label>
                           </div>
-                          <p v-if="contribError[node.uid]" class="error-text">
+                          <p v-if="contribError[node.uid]" class="error-text" role="alert">
                             {{ contribError[node.uid] }}
                           </p>
                           <div class="row">
@@ -1116,11 +1118,11 @@ onBeforeUnmount(() => draftLoader.cancel())
                     取消
                   </button>
                 </div>
-                <p v-if="addError" class="error-text">{{ addError }}</p>
+                <p v-if="addError" class="error-text" role="alert">{{ addError }}</p>
               </div>
             </div>
 
-            <p v-if="detailError" class="error-text">{{ detailError }}</p>
+            <p v-if="detailError" class="error-text" role="alert">{{ detailError }}</p>
             <p v-if="saveNotice" class="saved">{{ saveNotice }}</p>
             <div v-if="editable" class="row save-row">
               <button
