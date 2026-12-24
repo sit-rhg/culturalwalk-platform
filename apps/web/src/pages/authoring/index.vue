@@ -22,9 +22,18 @@ import { AUDIENCE_OPTIONS } from '@/shared/audience'
 import { confidenceLabel, draftStateLabel, shortDate, transportLabel } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
 import { safeUuid } from '@/shared/uuid'
+import MediaUploader from '@/modules/media-upload/MediaUploader.vue'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
+
+import {
+  COVER_CONFLICT_NOTICE,
+  COVER_STAGED_NOTICE,
+  persistDraftCover,
+  readDraftCover,
+  type CoverRef,
+} from './cover'
 
 import {
   THEME_TAG_OPTIONS,
@@ -82,6 +91,27 @@ const metaNotice = ref('')
 const metaError = ref('')
 const deleteModalOpen = ref(false)
 const deleting = ref(false)
+
+/** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
+const cover = ref<CoverRef | null>(null)
+const coverBusy = ref(false)
+const coverSaving = ref(false)
+const coverStaged = ref(false)
+const coverError = ref('')
+
+function syncCoverFromDetail(res: DraftDetail): void {
+  const state = readDraftCover(res, res.id)
+  cover.value = state.cover
+  coverStaged.value = state.staged
+  coverError.value = ''
+}
+
+function clearCoverState(): void {
+  cover.value = null
+  coverStaged.value = false
+  coverError.value = ''
+  coverSaving.value = false
+}
 
 /** 详情加载只认最后一次：切草稿时旧请求直接 abort，晚到的响应不会覆盖新草稿 */
 const draftLoader = createDraftLoader<DraftDetail>((id, signal) =>
@@ -174,6 +204,7 @@ function applyDetail(res: DraftDetail, options: { preserveDirtyMeta?: boolean } 
   if (!options.preserveDirtyMeta || !metaDirty.value) {
     syncMetaForm(res)
   }
+  syncCoverFromDetail(res)
   nodes.value = (res.nodes ?? []).map(toEditableNode)
   savedSnapshot.value = JSON.stringify(buildNodePayload(nodes.value))
   addOpen.value = false
@@ -209,6 +240,7 @@ async function loadDetail(id: string): Promise<void> {
     return
   }
   detail.value = null
+  clearCoverState()
   nodes.value = []
   savedSnapshot.value = ''
   detailError.value = errorText(result.error)
@@ -277,7 +309,7 @@ async function createDraft(): Promise<void> {
 }
 
 async function saveMeta(): Promise<void> {
-  if (!detail.value || !editable.value || savingMeta.value) return
+  if (!detail.value || !editable.value || savingMeta.value || coverBusy.value) return
   metaError.value = ''
   metaNotice.value = ''
   const invalid = validateDraftMeta({
@@ -332,6 +364,47 @@ async function saveMeta(): Promise<void> {
   }
 }
 
+async function onCoverChange(next: CoverRef | null): Promise<void> {
+  const current = detail.value
+  if (!current || !editable.value || coverSaving.value) return
+  const previous = cover.value
+  const previousStaged = coverStaged.value
+  const targetId = current.id
+  coverSaving.value = true
+  coverError.value = ''
+  // 先乐观回显，让「设为封面 / 移除封面」立即有反馈；失败再回滚。
+  cover.value = next
+  coverStaged.value = false
+  try {
+    const result = await persistDraftCover(targetId, current.lock_version, next)
+    const currentDetail = detail.value
+    if (!currentDetail || currentDetail.id !== targetId) return
+    cover.value = result.cover
+    coverStaged.value = result.staged
+    if (result.draft) {
+      detail.value = { ...currentDetail, ...result.draft }
+    }
+  } catch (error) {
+    if (detail.value?.id !== targetId) return
+    cover.value = previous
+    coverStaged.value = previousStaged
+    if (isStaleDraftVersion(error)) {
+      try {
+        const latest = await fetchDraftDetail(targetId)
+        if (detail.value?.id === targetId) applyDetail(latest)
+      } catch {
+        /* 保持错误提示 */
+      }
+      // 必须在 applyDetail 之后赋值，否则会被同步重置清空。
+      coverError.value = COVER_CONFLICT_NOTICE
+    } else {
+      coverError.value = errorText(error)
+    }
+  } finally {
+    if (detail.value?.id === targetId) coverSaving.value = false
+  }
+}
+
 async function confirmDeleteDraft(): Promise<void> {
   if (!detail.value || !deletable.value || deleting.value) return
   deleting.value = true
@@ -354,7 +427,7 @@ async function confirmDeleteDraft(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!detail.value || !editable.value || saving.value) return
+  if (!detail.value || !editable.value || saving.value || coverBusy.value) return
   detailError.value = ''
   saveNotice.value = ''
   const invalid = validateNodes(nodes.value)
@@ -552,6 +625,7 @@ watch(
     } else {
       drafts.value = []
       detail.value = null
+      clearCoverState()
       nodes.value = []
       loadingDetail.value = false
     }
@@ -567,6 +641,7 @@ watch(
       draftLoader.cancel()
       loadingDetail.value = false
       detail.value = null
+      clearCoverState()
       nodes.value = []
       savedSnapshot.value = ''
       saveNotice.value = ''
@@ -737,6 +812,20 @@ onBeforeUnmount(() => draftLoader.cancel())
 
             <!-- 草稿头部元数据编辑区（REQ-06） -->
             <form class="meta-box" @submit.prevent="saveMeta">
+              <MediaUploader
+                :key="detail.id"
+                :model-value="cover"
+                :editable="editable"
+                @update:model-value="onCoverChange"
+                @busy="coverBusy = $event"
+              />
+              <p v-if="coverBusy" class="cover-hint" role="status" aria-live="polite">
+                封面图片处理中，请稍候
+              </p>
+              <p v-if="coverStaged" class="cover-hint" role="status">
+                {{ COVER_STAGED_NOTICE }}
+              </p>
+              <p v-if="coverError" class="error-text">{{ coverError }}</p>
               <div class="field">
                 <label class="label" for="meta-title">路线标题</label>
                 <input
@@ -806,7 +895,7 @@ onBeforeUnmount(() => draftLoader.cancel())
               <p v-if="metaError" class="error-text">{{ metaError }}</p>
               <p v-if="metaNotice" class="saved">{{ metaNotice }}</p>
               <div v-if="editable" class="row">
-                <button class="btn small" type="submit" :disabled="savingMeta">
+                <button class="btn small" type="submit" :disabled="savingMeta || coverBusy">
                   {{ savingMeta ? '保存中…' : '保存基本信息' }}
                 </button>
               </div>
@@ -1038,7 +1127,7 @@ onBeforeUnmount(() => draftLoader.cancel())
             <p v-if="detailError" class="error-text">{{ detailError }}</p>
             <p v-if="saveNotice" class="saved">{{ saveNotice }}</p>
             <div v-if="editable" class="row save-row">
-              <button class="btn" type="button" :disabled="saving" @click="save">
+              <button class="btn" type="button" :disabled="saving || coverBusy" @click="save">
                 {{ saving ? '保存中…' : '保存' }}
               </button>
             </div>
@@ -1374,5 +1463,11 @@ button.btn.ghost.danger-btn {
 button.btn.ghost.danger-btn:hover:not(:disabled) {
   background: var(--danger-soft);
   border-color: var(--danger);
+}
+
+.cover-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
 }
 </style>

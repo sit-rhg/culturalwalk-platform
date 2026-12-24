@@ -3,7 +3,7 @@
  * 页面只拿视图模型，不再自己拼 URL 或读 snake_case。
  */
 import { api } from '@/shared/api'
-import type { Schemas } from '@/api/types'
+import type { paths, Schemas } from '@/api/types'
 
 import {
   type AuditLog,
@@ -289,4 +289,35 @@ export async function sharePlan(planId: string): Promise<PlanShare> {
 
 export async function fetchSharedPlan(shareToken: string): Promise<SharedPlanDetail> {
   return api.get<SharedPlanDetail>(`/plans/shared/${seg(shareToken)}`)
+}
+
+/** /media/intent 的请求体在契约里是内联类型，没有独立的 schema 名字。 */
+export type MediaIntentInput =
+  paths['/media/intent']['post']['requestBody']['content']['application/json']
+
+export async function createMediaIntent(
+  input: MediaIntentInput,
+  idempotencyKey?: string,
+): Promise<Schemas['MediaIntent']> {
+  return api.post<Schemas['MediaIntent']>(
+    '/media/intent',
+    input,
+    idempotencyKey ? { idempotencyKey } : undefined,
+  )
+}
+
+export async function completeMediaUpload(mediaId: string): Promise<Schemas['MediaAsset']> {
+  return api.post<Schemas['MediaAsset']>(`/media/${seg(mediaId)}/complete`)
+}
+
+export async function fetchMediaAsset(
+  mediaId: string,
+  signal?: AbortSignal,
+): Promise<Schemas['MediaAsset']> {
+  return api.get<Schemas['MediaAsset']>(`/media/${seg(mediaId)}`, signal ? { signal } : undefined)
+}
+
+/** 只供后台清理使用；解除封面绑定不能调用它。 */
+export async function deleteMediaAsset(mediaId: string): Promise<void> {
+  await api.del<void>(`/media/${seg(mediaId)}`)
 }
