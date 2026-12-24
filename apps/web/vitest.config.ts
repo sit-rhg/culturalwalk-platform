@@ -14,6 +14,11 @@ export default mergeConfig(
   defineConfig({
     test: {
       exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
+      // node 环境默认用 SSR 转换 SFC（仅生成 ssrRender，并用 useSSRContext 包裹 setup），
+      // 客户端 createRenderer 无法挂载；这份交互用例需要按 web 模式编译客户端 render。
+      testTransformMode: {
+        web: ['**/src/modules/planner-form/planner-form.spec.ts'],
+      },
     },
   }),
 )

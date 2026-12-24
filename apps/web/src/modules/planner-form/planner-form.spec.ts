@@ -30,7 +30,8 @@ function makeNode(
 }
 
 // 仓库不引入 jsdom，这里用 Vue 自带的 createRenderer 搭一个最小宿主，
-// 以便真实触发渲染出来的事件处理器验证交互。
+// 以便真实触发渲染出来的事件处理器验证交互；vitest.config.ts 为该用例启用了 web 转换，
+// 避免 SFC 被编译成只能服务端渲染的 SSR 版本。
 const renderer = createRenderer<FakeNode, FakeNode>({
   patchProp(el, key, _prevValue, nextValue) {
     el.props[key] = nextValue
