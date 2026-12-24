@@ -106,6 +106,26 @@ describe('resolveStationReason', () => {
     expect(resolveStationReason(item({ reason: '没有价格来源，待核实' })).label).toBe('规则编排说明')
   })
 
+  it('识别后端真实兜底常量 REASON_UNTRUSTED 与 REASON_PLACE_MISSING', () => {
+    const untrusted = resolveStationReason(item({ reason: '价格来源未核实，仅供参考' }))
+    expect(untrusted.label).toBe('规则编排说明')
+    expect(untrusted.source).toBe('rule')
+    expect(untrusted.text).toBe('价格来源未核实，仅供参考')
+
+    const placeMissing = resolveStationReason(item({ reason: '点位资料缺失，待核实' }))
+    expect(placeMissing.label).toBe('规则编排说明')
+    expect(placeMissing.source).toBe('rule')
+    expect(placeMissing.text).toBe('点位资料缺失，待核实')
+  })
+
+  it('含「按主题」的真实 AI 理由不得误判为规则编排说明', () => {
+    const reason = '你选择按主题深度游览，这条线把湖湘书院与山水串成一段安静的步行。'
+    const result = resolveStationReason(item({ reason }))
+    expect(result.label).toBe('AI 推荐理由')
+    expect(result.source).toBe('ai')
+    expect(result.text).toBe(reason)
+  })
+
   it('没有理由时按标签整理，并标注据标签整理', () => {
     const result = resolveStationReason(
       item({ reason: '', place: place('岳麓书院', { culture_tags: ['书院', '湖湘文化'] }) }),
