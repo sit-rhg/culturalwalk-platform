@@ -56,6 +56,7 @@ const favoriteBusy = ref(false)
 const favoriteHint = ref('')
 const favoriteOk = ref(false)
 const activeOffset = ref<number | null>(null)
+const mapDockEl = ref<HTMLElement | null>(null)
 const photoIndexByOffset = ref<Record<number, number>>({})
 const brokenPhotos = ref<Record<string, boolean>>({})
 let loadSeq = 0
@@ -178,13 +179,30 @@ const canPin = computed(
   () => Boolean(detail.value?.author?.id) && detail.value?.author?.id === currentUser.value?.id,
 )
 
+function scrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 'auto'
+  }
+  return 'smooth'
+}
+
 function focusStop(offset: number | undefined): void {
   if (offset == null) return
   activeOffset.value = offset
   if (typeof document !== 'undefined') {
     const el = document.getElementById(`stop-${offset}`)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
   }
+}
+
+/** 从时间线节点跳回侧栏/顶部地图，并高亮对应点位。 */
+function locateOnMap(offset: number): void {
+  activeOffset.value = offset
+  mapDockEl.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
 }
 
 function onCommentCreated(): void {
@@ -446,6 +464,16 @@ async function toggleFavorite(): Promise<void> {
                       <p v-else class="muted no-source">暂无来源</p>
                     </details>
 
+                    <button
+                      v-if="item.place && Number.isFinite(item.place.lat) && Number.isFinite(item.place.lon)"
+                      type="button"
+                      class="btn ghost small nav"
+                      @click="locateOnMap(dayOffsets[dIdx] + index)"
+                    >
+                      <Icon name="map" :size="13" />
+                      定位到地图
+                    </button>
+
                     <a
                       v-if="item.place"
                       class="btn ghost small nav"
@@ -464,7 +492,7 @@ async function toggleFavorite(): Promise<void> {
         </div>
 
         <aside class="map-col">
-          <div class="sticky-dock">
+          <div ref="mapDockEl" class="sticky-dock">
             <div class="card map-card">
               <div class="dock-head">
                 <h3 class="section-title flush">点位示意</h3>
@@ -771,6 +799,10 @@ async function toggleFavorite(): Promise<void> {
 .timeline-col,
 .map-col {
   min-width: 0;
+}
+
+.map-col {
+  scroll-margin-top: 84px;
 }
 
 .sticky-dock {

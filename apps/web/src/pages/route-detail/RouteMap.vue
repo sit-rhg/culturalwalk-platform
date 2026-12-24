@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+import {
+  hasAmapKey,
+  loadAmap,
+  type AmapMap,
+  type AmapMarker,
+  type AmapNamespace,
+  type AmapPolyline,
+} from '@/modules/route-map/amap-loader'
+import { toAmapCoord } from '@/shared/geo'
+
 import type { MapPin } from './logic'
 
 const props = withDefaults(
   defineProps<{
     pins: MapPin[]
     activePin?: number | null
+    polylines?: [number, number][][]
+    forceFallback?: boolean
   }>(),
-  { activePin: null },
+  { activePin: null, polylines: () => [], forceFallback: false },
 )
 
 const emit = defineEmits<{
@@ -16,6 +29,12 @@ const emit = defineEmits<{
 
 // 与 projectPoints 的默认 view 保持一致，两边都改才生效
 const VIEW = 100
+const FALLBACK_NOTICE = '在线地图暂不可用，已切换为点位示意图'
+
+const mode = ref<'svg' | 'amap'>('svg')
+const fallbackNotice = ref('')
+const stageEl = ref<HTMLElement | null>(null)
+const mapEl = ref<HTMLElement | null>(null)
 
 const trackPoints = computed(() => props.pins.map((pin) => `${pin.x},${pin.y}`).join(' '))
 const activeLabel = computed(() => {
@@ -24,12 +43,250 @@ const activeLabel = computed(() => {
   }
   return props.pins[props.activePin]
 })
+
+interface ResolvedPin {
+  pin: MapPin
+  idx: number
+  coord: { lat: number; lon: number }
+}
+
+/** 只有带有限坐标的点才能进高德模式；坐标系统一在这里纠偏成 GCJ-02。 */
+const validPins = computed<ResolvedPin[]>(() => {
+  const result: ResolvedPin[] = []
+  props.pins.forEach((pin, idx) => {
+    if (typeof pin.lat !== 'number' || typeof pin.lon !== 'number') return
+    if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lon)) return
+    result.push({ pin, idx, coord: toAmapCoord(pin.lat, pin.lon, pin.crs) })
+  })
+  return result
+})
+
+const modeLabel = computed(() => (mode.value === 'amap' ? '高德地图' : '点位示意图'))
+
+let observer: IntersectionObserver | null = null
+let map: AmapMap | null = null
+let amapCtor: AmapNamespace | null = null
+let markerEntries: { idx: number; pin: MapPin; coord: { lat: number; lon: number }; marker: AmapMarker }[] = []
+let routeLines: AmapPolyline[] = []
+let loading = false
+let destroyed = false
+
+function createMarkerElement(pin: MapPin, active: boolean): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  const el = document.createElement('div')
+  el.className = active ? 'route-pin is-active' : 'route-pin'
+  el.textContent = String(pin.index)
+  el.setAttribute('aria-hidden', 'true')
+  return el
+}
+
+function toAmapPath(line: [number, number][]): [number, number][] {
+  const path: [number, number][] = []
+  for (const point of line) {
+    if (!Array.isArray(point) || point.length < 2) continue
+    const lat = point[0]
+    const lon = point[1]
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue
+    const coord = toAmapCoord(lat, lon)
+    path.push([coord.lon, coord.lat])
+  }
+  return path
+}
+
+function clearOverlays(): void {
+  for (const entry of markerEntries) entry.marker.setMap(null)
+  for (const line of routeLines) line.setMap(null)
+  markerEntries = []
+  routeLines = []
+}
+
+function drawOverlays(fit: boolean): void {
+  if (!map || !amapCtor) return
+  clearOverlays()
+  const AMap = amapCtor
+
+  for (const entry of validPins.value) {
+    const marker = new AMap.Marker({
+      position: new AMap.LngLat(entry.coord.lon, entry.coord.lat),
+      content: createMarkerElement(entry.pin, entry.idx === props.activePin) ?? String(entry.pin.index),
+      anchor: 'center',
+      title: `${entry.pin.index}. ${entry.pin.name}`,
+      zIndex: entry.idx === props.activePin ? 120 : 100,
+    })
+    marker.on('click', () => emit('select', entry.idx))
+    marker.setMap(map)
+    markerEntries.push({ ...entry, marker })
+  }
+
+  const realLines = props.polylines.map(toAmapPath).filter((line) => line.length >= 2)
+  let paths: [number, number][][] = realLines
+  if (!paths.length) {
+    const sequence = validPins.value.map(
+      (entry) => [entry.coord.lon, entry.coord.lat] as [number, number],
+    )
+    paths = sequence.length >= 2 ? [sequence] : []
+  }
+
+  for (const path of paths) {
+    const line = new AMap.Polyline({
+      path,
+      strokeColor: '#2563eb',
+      strokeWeight: 4,
+      strokeOpacity: 0.78,
+      lineJoin: 'round',
+      lineCap: 'round',
+      showDir: false,
+      zIndex: 50,
+    })
+    line.setMap(map)
+    routeLines.push(line)
+  }
+
+  if (fit) {
+    map.setFitView([...markerEntries.map((entry) => entry.marker), ...routeLines])
+  }
+}
+
+function refreshActive(pan: boolean): void {
+  if (!map) return
+  const active = props.activePin
+  for (const entry of markerEntries) {
+    const content = createMarkerElement(entry.pin, entry.idx === active)
+    if (content) entry.marker.setContent(content)
+  }
+  if (!pan || active == null) return
+  const target = markerEntries.find((entry) => entry.idx === active) ?? markerEntries[active]
+  if (target) map.panTo([target.coord.lon, target.coord.lat])
+}
+
+function destroyMap(): void {
+  clearOverlays()
+  if (map) {
+    map.destroy()
+    map = null
+  }
+  amapCtor = null
+}
+
+function fallbackToSvg(showNotice: boolean): void {
+  destroyMap()
+  mode.value = 'svg'
+  if (showNotice) fallbackNotice.value = FALLBACK_NOTICE
+}
+
+async function activateAmap(): Promise<void> {
+  if (loading || destroyed || mode.value === 'amap') return
+  if (props.forceFallback || !hasAmapKey() || !validPins.value.length) return
+  loading = true
+  let AMap: AmapNamespace | null = null
+  try {
+    AMap = await loadAmap()
+  } catch {
+    AMap = null
+  }
+  loading = false
+  if (destroyed) return
+  if (!AMap) {
+    fallbackNotice.value = FALLBACK_NOTICE
+    return
+  }
+  if (props.forceFallback || !validPins.value.length || !mapEl.value) return
+
+  mode.value = 'amap'
+  await nextTick()
+  if (destroyed || !mapEl.value) return
+
+  try {
+    amapCtor = AMap
+    const first = validPins.value[0]
+    map = new AMap.Map(mapEl.value, {
+      zoom: 13,
+      center: [first.coord.lon, first.coord.lat],
+      resizeEnable: true,
+      viewMode: '2D',
+    })
+    drawOverlays(true)
+    refreshActive(false)
+  } catch {
+    fallbackToSvg(true)
+  }
+}
+
+onMounted(() => {
+  if (props.forceFallback || !hasAmapKey() || !validPins.value.length) return
+  if (typeof IntersectionObserver === 'undefined' || !stageEl.value) return
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      observer?.disconnect()
+      observer = null
+      void activateAmap()
+    },
+    { rootMargin: '120px 0px' },
+  )
+  observer.observe(stageEl.value)
+})
+
+watch(
+  () => props.pins,
+  () => {
+    if (mode.value !== 'amap') return
+    if (!validPins.value.length) {
+      fallbackToSvg(false)
+      return
+    }
+    drawOverlays(true)
+    refreshActive(false)
+  },
+  { deep: true },
+)
+
+watch(
+  () => props.polylines,
+  () => {
+    if (mode.value === 'amap') drawOverlays(true)
+  },
+  { deep: true },
+)
+
+watch(
+  () => props.activePin,
+  () => {
+    if (mode.value === 'amap') refreshActive(true)
+  },
+)
+
+watch(
+  () => props.forceFallback,
+  (forced) => {
+    if (!forced) return
+    observer?.disconnect()
+    observer = null
+    if (mode.value === 'amap') fallbackToSvg(false)
+  },
+)
+
+onBeforeUnmount(() => {
+  destroyed = true
+  observer?.disconnect()
+  observer = null
+  destroyMap()
+})
 </script>
 
 <template>
   <figure class="map-wrap">
-    <div class="map-stage">
+    <div ref="stageEl" class="map-stage">
+      <div
+        v-if="mode === 'amap'"
+        ref="mapEl"
+        class="amap-map"
+        role="region"
+        aria-label="路线高德地图"
+      ></div>
+
       <svg
+        v-else
         class="map"
         :viewBox="'0 0 ' + VIEW + ' ' + VIEW"
         role="img"
@@ -74,14 +331,20 @@ const activeLabel = computed(() => {
         </g>
       </svg>
 
-      <div v-if="activeLabel" class="active-pill">
+      <div v-if="activeLabel && mode !== 'amap'" class="active-pill">
         <span class="active-num num">{{ activeLabel.index }}</span>
         <span>{{ activeLabel.name }}</span>
       </div>
+      <span class="mode-note">{{ modeLabel }}</span>
     </div>
 
-    <figcaption class="muted">
+    <p v-if="fallbackNotice" class="fallback-notice" role="status">{{ fallbackNotice }}</p>
+
+    <figcaption v-if="mode !== 'amap'" class="muted">
       仅展示点位，不代表最短路径或实时路况；需要导航请用每个节点的「在地图里打开」。
+    </figcaption>
+    <figcaption v-else class="muted">
+      在线地图由高德提供；路线仅供参考，出行请以实时路况为准。
     </figcaption>
   </figure>
 </template>
@@ -104,6 +367,15 @@ const activeLabel = computed(() => {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: linear-gradient(145deg, #f8fafc 0%, #eff6ff 100%);
+}
+
+.amap-map {
+  width: 100%;
+  height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #eff6ff;
 }
 
 .map-bg {
@@ -182,7 +454,7 @@ const activeLabel = computed(() => {
   font-size: 12px;
   font-weight: 500;
   backdrop-filter: blur(8px);
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 100px);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -201,9 +473,63 @@ const activeLabel = computed(() => {
   flex-shrink: 0;
 }
 
+.mode-note {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.6;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+
+/* 高德 Marker 的内容由 JS 插入，没有 scoped 属性，需用 :deep 命中 */
+:deep(.route-pin) {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--night, #0f172a);
+  color: #fff;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.35);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+
+:deep(.route-pin.is-active) {
+  background: var(--brand, #2563eb);
+  transform: scale(1.25);
+}
+
+.fallback-notice {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #64748b;
+}
+
 figcaption {
   margin-top: 8px;
   font-size: 12px;
   line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pin-pulse {
+    animation: none;
+  }
+
+  :deep(.route-pin) {
+    transition: none;
+  }
 }
 </style>
