@@ -47,6 +47,20 @@ describe('parsePreference 天数', () => {
     expect(result.hints.some((hint) => hint.includes('靠后'))).toBe(true)
   })
 
+  it('日期形态不误判为天数', () => {
+    for (const text of ['5月1日去长沙', '2026年5月1日出发', '10月3日', '五月一日去长沙']) {
+      const result = parsePreference(text, form({ days: 5 }))
+      expect(result.patch.days).toBeUndefined()
+      expect(result.hints.some((hint) => hint.includes('多处天数'))).toBe(false)
+    }
+  })
+
+  it('日期后的游玩天数仍正常解析', () => {
+    const result = parsePreference('5月1日去长沙，玩3天', form({ days: 5 }))
+    expect(result.patch.days).toBe(3)
+    expect(result.hints.some((hint) => hint.includes('多处天数'))).toBe(false)
+  })
+
   it('与当前表单相同的值不产生变动', () => {
     expect(parsePreference('两天', form({ days: 2 })).changes).toEqual([])
   })
@@ -62,19 +76,23 @@ describe('parsePreference 人数', () => {
     ['一个人', 1],
     ['两大两小', 4],
     ['3位朋友', 3],
+    ['12人出行', 12],
   ])('%s -> %i 人', (text, expected) => {
     const result = parsePreference(text, form({ people: 5 }))
     expect(result.patch.people).toBe(expected)
   })
 
-  it('人数超出 1-20 给友好提示且不截断', () => {
-    const high = parsePreference('21人', form())
-    expect(high.patch.people).toBeUndefined()
-    expect(high.hints.some((hint) => hint.includes('1-20'))).toBe(true)
+  it('人数上限对齐契约 12：13 与 20 拒绝且不截断', () => {
+    for (const text of ['13人', '20人']) {
+      const high = parsePreference(text, form())
+      expect(high.patch.people).toBeUndefined()
+      expect(high.changes.find((change) => change.field === 'people')).toBeUndefined()
+      expect(high.hints.some((hint) => hint.includes('1-12'))).toBe(true)
+    }
 
     const low = parsePreference('0人', form())
     expect(low.patch.people).toBeUndefined()
-    expect(low.hints.some((hint) => hint.includes('1-20'))).toBe(true)
+    expect(low.hints.some((hint) => hint.includes('1-12'))).toBe(true)
   })
 
   it('同句冲突取靠后的表达并给提示', () => {
@@ -105,6 +123,29 @@ describe('parsePreference 预算', () => {
     expect(parsePreference('免费逛', form()).patch.budgetYuan).toBe(0)
     expect(parsePreference('0元', form()).patch.budgetYuan).toBe(0)
     expect(parsePreference('零元', form()).patch.budgetYuan).toBe(0)
+  })
+
+  it('明确总额或人均表达后，裸金额不再覆盖预算', () => {
+    const total = parsePreference('总预算800，门票50元', form({ budgetYuan: 999 }))
+    expect(total.patch.budgetYuan).toBe(800)
+    expect(total.hints.some((hint) => hint.includes('多处预算'))).toBe(false)
+
+    const perPerson = parsePreference('人均200，门票50元', form({ people: 2, budgetYuan: 999 }))
+    expect(perPerson.patch.budgetYuan).toBe(400)
+
+    const budget = parsePreference('预算800，打车20元', form({ budgetYuan: 999 }))
+    expect(budget.patch.budgetYuan).toBe(800)
+
+    const free = parsePreference('免费，门票50元', form({ budgetYuan: 999 }))
+    expect(free.patch.budgetYuan).toBe(0)
+  })
+
+  it('“一块去/一块儿”不作为金额', () => {
+    for (const text of ['两人一块去', '两人一块儿去']) {
+      const result = parsePreference(text, form({ budgetYuan: 800 }))
+      expect(result.patch.budgetYuan).toBeUndefined()
+      expect(result.changes.find((change) => change.field === 'budgetYuan')).toBeUndefined()
+    }
   })
 
   it('穷游/省钱提示按人均估算', () => {

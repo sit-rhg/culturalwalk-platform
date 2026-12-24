@@ -21,9 +21,10 @@ describe('validatePlanForm', () => {
     expect(validatePlanForm(defaultForm())).toBe('')
   })
 
-  it('预算必须大于 0', () => {
-    expect(validatePlanForm(form({ budgetYuan: 0 }))).toBe('总预算需要大于 0')
-    expect(validatePlanForm(form({ budgetYuan: -1 }))).toBe('总预算需要大于 0')
+  it('预算允许为 0，但不能为负数或非有限值', () => {
+    expect(validatePlanForm(form({ budgetYuan: 0 }))).toBe('')
+    expect(validatePlanForm(form({ budgetYuan: -1 }))).toBe('总预算不能小于 0')
+    expect(validatePlanForm(form({ budgetYuan: Number.NaN }))).toBe('总预算不能小于 0')
   })
 
   it('天数限制 1-7 且必须是整数', () => {
@@ -57,9 +58,10 @@ describe('validatePlanForm', () => {
 })
 
 describe('toPlanInput', () => {
-  it('预算从元换成整数分', () => {
+  it('预算从元换成整数分，允许 0 元', () => {
     expect(toPlanInput(form({ budgetYuan: 800 })).budget_total).toBe(80000)
     expect(toPlanInput(form({ budgetYuan: 88.8 })).budget_total).toBe(8880)
+    expect(toPlanInput(form({ budgetYuan: 0 })).budget_total).toBe(0)
   })
 
   it('起点为空时不带 start_point，填了就写进 label', () => {

@@ -6,6 +6,8 @@
 
 import {
   PACE_OPTIONS,
+  PEOPLE_MAX,
+  PEOPLE_MIN,
   THEME_OPTIONS,
   type PlannerForm,
   type PlanPace,
@@ -70,8 +72,14 @@ const OTHER_CITIES = [
   '莫斯科', '温哥华', '多伦多', '旧金山',
 ]
 
-const NUMBER_TOKEN = '\\d+(?:\\.\\d+)?|[零〇一二两三四五六七八九十百]+'
+const ARABIC_NUMBER = '\\d+(?:\\.\\d+)?'
+const CHINESE_NUMBER = '[零〇一二两三四五六七八九十百]+'
+const NUMBER_TOKEN = `${ARABIC_NUMBER}|${CHINESE_NUMBER}`
 
+const DATE_RE = new RegExp(
+  `(?:(?:${NUMBER_TOKEN})\\s*年\\s*)?(?:${NUMBER_TOKEN})\\s*月\\s*(?:${NUMBER_TOKEN})\\s*[日号]`,
+  'g',
+)
 const DAY_RE = new RegExp(`(${NUMBER_TOKEN})\\s*[天日]`, 'g')
 const COUPLE_RE = /情侣|夫妻|二人世界|两口子/g
 const SOLO_RE = /独行|独自|单人|一个人/g
@@ -87,7 +95,10 @@ const TOTAL_BUDGET_RE = new RegExp(
   `(?:总预算|预算|总共|一共|总计|总花费)\\s*(?:是|为|大概|约|在)?\\s*(${NUMBER_TOKEN})\\s*(?:元|块钱|块)?`,
   'g',
 )
-const AMOUNT_RE = new RegExp(`(${NUMBER_TOKEN})\\s*(?:元|块钱|块)`, 'g')
+const AMOUNT_RE = new RegExp(
+  `(?:(${ARABIC_NUMBER})\\s*(?:元|块钱|块)|(${CHINESE_NUMBER})\\s*(?:元|块钱))`,
+  'g',
+)
 const FREE_RE = /免费|不要钱|不花钱|零元|零块|白嫖/g
 const SAVING_RE = /穷游|省钱|经济实惠|性价比/
 const WEEKEND_RE = /周末/g
@@ -133,6 +144,11 @@ function parseChineseNumber(token: string): number | null {
 function toNumber(token: string): number | null {
   if (/^\d+(?:\.\d+)?$/.test(token)) return Number(token)
   return parseChineseNumber(token)
+}
+
+/** 用等长空白遮住日期，保证后续匹配下标仍对应原文。 */
+function maskDates(text: string): string {
+  return text.replace(DATE_RE, (match) => ' '.repeat(match.length))
 }
 
 function collect(
@@ -186,10 +202,11 @@ export function parsePreference(text: string, current: PlannerForm): PreferenceP
   const hints: string[] = []
   const patch: Partial<Pick<PlannerForm, PreferenceField>> = {}
 
-  // 天数：阿拉伯/中文数字 + 天/日，周末按 2 天；越界只提示不截断。
+  // 天数：先遮住 5月1日 / 2026年5月1日 等日期，避免把「日」误当游玩天数。
+  const daySource = maskDates(source)
   const dayItems: Occurrence[] = [
-    ...collect(DAY_RE, source, (match) => ({ value: toNumber(match[1]) })),
-    ...collect(WEEKEND_RE, source, () => ({ value: 2 })),
+    ...collect(DAY_RE, daySource, (match) => ({ value: toNumber(match[1]) })),
+    ...collect(WEEKEND_RE, daySource, () => ({ value: 2 })),
   ].sort((a, b) => a.index - b.index)
   if (distinctValues(dayItems) > 1) hints.push('检测到多处天数表达，已采用靠后的表达')
   const chosenDays = dayItems.at(-1)
@@ -201,7 +218,7 @@ export function parsePreference(text: string, current: PlannerForm): PreferenceP
     }
   }
 
-  // 人数：情侣/独行/2大1小/一家三口等，范围 1-20；越界只提示不截断。
+  // 人数：情侣/独行/2大1小/一家三口等，范围对齐契约 PlanInput.people（1-12）。
   const peopleItems: Occurrence[] = [
     ...collect(FAMILY_MOUTH_RE, source, (match) => ({
       value: toNumber(match[1] ?? match[2] ?? ''),
@@ -220,8 +237,12 @@ export function parsePreference(text: string, current: PlannerForm): PreferenceP
   const chosenPeople = peopleItems.at(-1)
   let effectivePeople = current.people
   if (chosenPeople) {
-    if (chosenPeople.value < 1 || chosenPeople.value > 20 || !Number.isInteger(chosenPeople.value)) {
-      hints.push(`人数请控制在 1-20 人之间（识别到 ${chosenPeople.value} 人）`)
+    if (
+      chosenPeople.value < PEOPLE_MIN ||
+      chosenPeople.value > PEOPLE_MAX ||
+      !Number.isInteger(chosenPeople.value)
+    ) {
+      hints.push(`人数请控制在 ${PEOPLE_MIN}-${PEOPLE_MAX} 人之间（识别到 ${chosenPeople.value} 人）`)
     } else {
       effectivePeople = chosenPeople.value
       if (chosenPeople.value !== current.people) patch.people = chosenPeople.value
@@ -237,11 +258,16 @@ export function parsePreference(text: string, current: PlannerForm): PreferenceP
     value: toNumber(match[1]),
     kind: 'total',
   })).filter((item) => !overlaps(item, perPersonItems))
-  const amountItems = collect(AMOUNT_RE, source, (match) => ({
-    value: toNumber(match[1]),
-    kind: 'total',
-  })).filter((item) => !overlaps(item, perPersonItems) && !overlaps(item, totalItems))
   const freeItems = collect(FREE_RE, source, () => ({ value: 0, kind: 'total' }))
+  const hasExplicitBudget =
+    perPersonItems.length > 0 || totalItems.length > 0 || freeItems.length > 0
+  // 裸金额只是兜底；出现总预算/人均/免费后，门票、打车等金额不再覆盖预算。
+  const amountItems = hasExplicitBudget
+    ? []
+    : collect(AMOUNT_RE, source, (match) => ({
+        value: toNumber(match[1] ?? match[2] ?? ''),
+        kind: 'total',
+      })).filter((item) => !overlaps(item, perPersonItems) && !overlaps(item, totalItems))
   const budgetItems = [...perPersonItems, ...totalItems, ...amountItems, ...freeItems].sort(
     (a, b) => a.index - b.index,
   )

@@ -90,8 +90,23 @@ function toggleTransport(value: PlanTransport): void {
   patch({ transport: toggleValue(props.modelValue.transport, value) })
 }
 
+function clearParseTimer(): void {
+  if (parseTimer !== undefined) {
+    clearTimeout(parseTimer)
+    parseTimer = undefined
+  }
+}
+
+function resetParsedState(): void {
+  parsed.value = { patch: {}, changes: [], hints: [] }
+  selectedFields.value = []
+}
+
 function scheduleParse(text: string): void {
-  if (parseTimer !== undefined) clearTimeout(parseTimer)
+  clearParseTimer()
+  // 旧文本的确认面板在防抖窗口内必须立即失效，避免应用/取消命中过期结果。
+  resetParsedState()
+  if (!text.trim()) return
   parseTimer = setTimeout(() => {
     parseTimer = undefined
     const result = parsePreference(text, props.modelValue)
@@ -122,6 +137,7 @@ function toggleSelected(field: PreferenceField): void {
 }
 
 function applyPreference(): void {
+  clearParseTimer()
   const changes = parsed.value.changes.filter((change) => isSelected(change.field))
   if (changes.length === 0) return
   const next: Partial<PlannerForm> = {}
@@ -140,6 +156,7 @@ function applyPreference(): void {
 }
 
 function closePanel(): void {
+  clearParseTimer()
   parsed.value = { patch: {}, changes: [], hints: parsed.value.hints }
   selectedFields.value = []
 }
@@ -158,9 +175,7 @@ function onSubmit(): void {
   emit('submit', toPlanInput(props.modelValue))
 }
 
-onBeforeUnmount(() => {
-  if (parseTimer !== undefined) clearTimeout(parseTimer)
-})
+onBeforeUnmount(clearParseTimer)
 </script>
 
 <template>
@@ -281,7 +296,7 @@ onBeforeUnmount(() => {
           id="planner-budget"
           class="input num"
           type="number"
-          min="1"
+          min="0"
           step="1"
           :value="displayNumber(modelValue.budgetYuan)"
           :disabled="disabled"

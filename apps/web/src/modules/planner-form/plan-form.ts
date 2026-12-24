@@ -99,7 +99,7 @@ export function validatePlanForm(form: PlannerForm): string {
   if (!Number.isInteger(form.people) || form.people < PEOPLE_MIN || form.people > PEOPLE_MAX) {
     return `人数需要在 ${PEOPLE_MIN}-${PEOPLE_MAX} 之间`
   }
-  if (!Number.isFinite(form.budgetYuan) || form.budgetYuan <= 0) return '总预算需要大于 0'
+  if (!Number.isFinite(form.budgetYuan) || form.budgetYuan < 0) return '总预算不能小于 0'
   if (form.startPoint.trim().length > 128) return '出发地点不能超过 128 字'
   if ((form.preferenceText ?? '').trim().length > PREFERENCE_TEXT_MAX) {
     return '偏好说明请控制在 200 字以内'

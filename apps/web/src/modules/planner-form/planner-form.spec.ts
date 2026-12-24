@@ -252,6 +252,7 @@ describe('PlannerForm 渲染', () => {
     expect(daysInput).toBeTruthy()
     expect(peopleInput).toBeTruthy()
     expect(budgetInput).toBeTruthy()
+    expect(budgetInput?.props.min).toBe('0')
     expect(findAll(details, (node) => node.props.id === 'planner-days')).toHaveLength(0)
     expect(buttonByText(root, '生成行程')).toBeTruthy()
     expect(findAll(details, (node) => textOf(node).trim() === '生成行程')).toHaveLength(0)
@@ -412,6 +413,103 @@ describe('一句话偏好交互', () => {
     fire(startInput, 'onInput', { target: { value: '五一广场' } })
     await nextTick()
     expect(textOf(detailsNode(view.root()))).toContain('更多偏好（已选 7 项）')
+  })
+
+  it.each(['免费逛', '0元'])('解析「%s」为 0 元后，确认应用并提交 budget_total=0', async (text) => {
+    vi.useFakeTimers()
+    const view = mountForm()
+    await typePreference(view, text)
+    await flushParse()
+
+    const panel = findOne(view.root(), (node) => node.props.role === 'group')
+    expect(textOf(panel)).toContain('预算：800 元 → 0 元')
+
+    const apply = buttonByText(view.root(), '应用到表单')
+    if (!apply) throw new Error('missing apply button')
+    fire(apply, 'onClick', { target: apply, preventDefault() {} })
+    await nextTick()
+    expect(view.model.value.budgetYuan).toBe(0)
+
+    const form = byTag(view.root(), 'form')
+    fire(form, 'onSubmit', { target: form, preventDefault() {} })
+    await nextTick()
+    expect(view.submitted).toHaveLength(1)
+    expect(view.submitted[0]?.budget_total).toBe(0)
+  })
+
+  it('解析 12 人并确认应用后可以提交', async () => {
+    vi.useFakeTimers()
+    const view = mountForm()
+    await typePreference(view, '12人出行')
+    await flushParse()
+
+    const panel = findOne(view.root(), (node) => node.props.role === 'group')
+    expect(textOf(panel)).toContain('人数：2 人 → 12 人')
+
+    const apply = buttonByText(view.root(), '应用到表单')
+    if (!apply) throw new Error('missing apply button')
+    fire(apply, 'onClick', { target: apply, preventDefault() {} })
+    await nextTick()
+    expect(view.model.value.people).toBe(12)
+
+    const form = byTag(view.root(), 'form')
+    fire(form, 'onSubmit', { target: form, preventDefault() {} })
+    await nextTick()
+    expect(view.submitted).toHaveLength(1)
+    expect(view.submitted[0]?.people).toBe(12)
+  })
+
+  it('修改文本会立即使旧确认面板失效，旧应用/取消不会写表单或恢复旧解析', async () => {
+    vi.useFakeTimers()
+    const view = mountForm({ days: 5 })
+    await typePreference(view, '两天')
+    await flushParse()
+
+    const staleApply = buttonByText(view.root(), '应用到表单')
+    if (!staleApply) throw new Error('missing apply button')
+    await typePreference(view, '三天')
+    expect(buttonByText(view.root(), '应用到表单')).toBeUndefined()
+    expect(buttonByText(view.root(), '取消')).toBeUndefined()
+
+    // 300ms 内触发旧面板的“应用”不能把旧值写进表单，也不能让旧定时器恢复面板。
+    fire(staleApply, 'onClick', { target: staleApply, preventDefault() {} })
+    await nextTick()
+    expect(view.model.value.days).toBe(5)
+    vi.advanceTimersByTime(300)
+    await nextTick()
+    expect(buttonByText(view.root(), '应用到表单')).toBeUndefined()
+
+    await typePreference(view, '两天')
+    await flushParse()
+    const staleCancel = buttonByText(view.root(), '取消')
+    if (!staleCancel) throw new Error('missing cancel button')
+    await typePreference(view, '三天')
+
+    // 300ms 内触发旧面板的“取消”后，旧定时器也不能再弹出确认面板。
+    fire(staleCancel, 'onClick', { target: staleCancel, preventDefault() {} })
+    await nextTick()
+    vi.advanceTimersByTime(300)
+    await nextTick()
+    expect(buttonByText(view.root(), '应用到表单')).toBeUndefined()
+    expect(view.model.value.days).toBe(5)
+  })
+
+  it('清空文本立即移除面板与提示，旧定时器不会恢复', async () => {
+    vi.useFakeTimers()
+    const view = mountForm()
+    await typePreference(view, '北京两天')
+    await flushParse()
+    expect(buttonByText(view.root(), '应用到表单')).toBeTruthy()
+    expect(findAll(view.root(), (node) => node.props.class === 'preference-hints')).toHaveLength(1)
+
+    await typePreference(view, '')
+    expect(buttonByText(view.root(), '应用到表单')).toBeUndefined()
+    expect(findAll(view.root(), (node) => node.props.class === 'preference-hints')).toHaveLength(0)
+
+    vi.advanceTimersByTime(300)
+    await nextTick()
+    expect(buttonByText(view.root(), '应用到表单')).toBeUndefined()
+    expect(view.model.value.days).toBe(2)
   })
 
   it('提交时校验偏好长度并把原文写入 preference_text', async () => {
