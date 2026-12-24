@@ -143,11 +143,13 @@ const {
   coverSaving,
   coverBusy,
   coverError,
+  coverManualSync,
   coverNotice,
   syncFromDetail: syncCoverFromDetail,
   clear: clearCoverState,
   changeCover: onCoverChange,
   flushPending: flushPendingCover,
+  retryPendingSync: retryPendingCover,
   setBusy: setCoverBusy,
 } = useAuthoringCover({
   detail,
@@ -801,9 +803,20 @@ onBeforeUnmount(() => draftLoader.cancel())
               <p v-if="coverBusy" class="cover-hint" role="status" aria-live="polite">
                 封面图片处理中，请稍候
               </p>
-              <p v-if="coverStaged" class="cover-hint" role="status" aria-live="polite">
-                {{ coverNotice }}
-              </p>
+              <div v-if="coverStaged" class="cover-sync-row">
+                <p class="cover-hint" role="status" aria-live="polite">
+                  {{ coverNotice }}
+                </p>
+                <button
+                  v-if="coverManualSync"
+                  class="btn ghost small"
+                  type="button"
+                  :disabled="!editable || coverSaving || saving || savingMeta"
+                  @click="retryPendingCover"
+                >
+                  重试同步
+                </button>
+              </div>
               <p v-if="coverError" class="error-text">{{ coverError }}</p>
               <div class="field">
                 <label class="label" for="meta-title">路线标题</label>
@@ -1457,5 +1470,12 @@ button.btn.ghost.danger-btn:hover:not(:disabled) {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+}
+
+.cover-sync-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 </style>

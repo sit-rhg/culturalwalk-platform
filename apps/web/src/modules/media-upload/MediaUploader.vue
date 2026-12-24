@@ -86,10 +86,13 @@ const hasError = computed(
 )
 
 function openPicker(): void {
+  if (!props.editable) return
   fileInput.value?.click()
 }
 
 function onFileChange(event: Event): void {
+  // 隐藏的 input 仍可能被辅助技术或脚本触发，不可编辑时直接忽略。
+  if (!props.editable) return
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   // 清空 value，保证重新选择同一张图也能触发 change。
@@ -220,6 +223,7 @@ function removeCover(): void {
       accept="image/jpeg,image/png,image/webp"
       aria-label="选择封面图片"
       tabindex="-1"
+      :disabled="!editable"
       @change="onFileChange"
     />
   </section>

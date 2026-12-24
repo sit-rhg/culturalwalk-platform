@@ -15,6 +15,7 @@ import {
 import { writeItem } from '@/shared/storage'
 import {
   COVER_CONFLICT_NOTICE,
+  COVER_MANUAL_SYNC_NOTICE,
   COVER_PENDING_SYNC_NOTICE,
   COVER_STAGED_NOTICE,
   COVER_STORAGE_PREFIX,
@@ -24,9 +25,11 @@ import {
   persistDraftCover,
   readDraftCover,
   readStashedCover,
+  readStashedCoverEntry,
   syncPendingCover,
   useAuthoringCover,
   writeStashedCover,
+  writeStashedCoverEntry,
   type CoverStorage,
 } from '@/pages/authoring/cover'
 
@@ -919,6 +922,7 @@ describe('authoring cover persistence', () => {
     expect(JSON.parse(storage.values.get('cw_draft_cover:d-fallback') ?? '{}')).toEqual({
       asset_id: 'asset-1',
       url: 'https://cdn.test/asset-1.jpg',
+      source: 'legacy',
     })
 
     const read = readDraftCover({}, draftId, { cloudEnabled: false, storage })
@@ -941,6 +945,24 @@ describe('authoring cover persistence', () => {
     expect(readStashedCover('bad', storage)).toBeNull()
     storage.write(coverStorageKey('partial'), JSON.stringify({ asset_id: 'a1' }))
     expect(readStashedCover('partial', storage)).toBeNull()
+  })
+
+  it('旧暂存记录没有 source 时按 legacy 兼容，显式 manual 保持不自动同步标记', () => {
+    const storage = memoryStorage()
+    const cover = { assetId: 'asset-old', url: 'https://cdn.test/old.jpg' }
+    storage.write(
+      coverStorageKey('d-legacy-record'),
+      JSON.stringify({ asset_id: cover.assetId, url: cover.url }),
+    )
+    expect(readStashedCoverEntry('d-legacy-record', storage)).toEqual({
+      cover,
+      source: 'legacy',
+    })
+    writeStashedCoverEntry('d-manual-record', { cover, source: 'manual' }, storage)
+    expect(readStashedCoverEntry('d-manual-record', storage)).toEqual({
+      cover,
+      source: 'manual',
+    })
   })
 
   it('云端模式只向 patchDraft 传 cover_asset_id，移除传 null，不调用 DELETE', async () => {
@@ -1053,15 +1075,15 @@ describe('authoring cover persistence', () => {
     expect(storage.values.has(coverStorageKey(draftId))).toBe(false)
   })
 
-  it('云端保存先落本地暂存：PATCH 成功才删除 key，失败保留新暂存', async () => {
+  it('云端交互式 PATCH 不写自动迁移暂存：在途保留旧状态，成功清理，失败不留下新封面', async () => {
     const storage = memoryStorage()
     const previous = { assetId: 'asset-old', url: 'https://cdn.test/old.jpg' }
     const cover = { assetId: 'asset-new', url: 'https://cdn.test/new.jpg' }
-    writeStashedCover('d-cloud', previous, storage)
+    writeStashedCoverEntry('d-cloud', { cover: previous, source: 'manual' }, storage)
 
     let stashedDuringPatch: unknown = null
     const patch = vi.fn(async () => {
-      stashedDuringPatch = readStashedCover('d-cloud', storage)
+      stashedDuringPatch = readStashedCoverEntry('d-cloud', storage)
       return {
         id: 'd-cloud',
         lock_version: 2,
@@ -1074,10 +1096,12 @@ describe('authoring cover persistence', () => {
       storage,
       patch: patch as never,
     })
-    expect(stashedDuringPatch).toEqual(cover)
+    // 交互式请求不能把自己的新封面写进自动迁移暂存，否则失败回滚后刷新会重放。
+    expect(stashedDuringPatch).toEqual({ cover: previous, source: 'manual' })
     expect(saved.staged).toBe(false)
-    expect(readStashedCover('d-cloud', storage)).toBeNull()
+    expect(readStashedCoverEntry('d-cloud', storage)).toBeNull()
 
+    // 无旧暂存时失败也不留下本次封面，存储与 UI 回滚一致。
     const failingCover = { assetId: 'asset-fail', url: 'https://cdn.test/fail.jpg' }
     const failingPatch = vi.fn(async () => {
       throw new Error('网络失败')
@@ -1089,9 +1113,23 @@ describe('authoring cover persistence', () => {
         patch: failingPatch as never,
       }),
     ).rejects.toMatchObject({ message: '网络失败' })
-    expect(readStashedCover('d-cloud', storage)).toEqual(failingCover)
+    expect(readStashedCoverEntry('d-cloud', storage)).toBeNull()
 
-    // 移除失败时恢复上一份暂存，而不是把已有封面也清掉。
+    // 已有旧暂存时，失败恢复旧状态，且不会把新封面留在存储里。
+    writeStashedCoverEntry('d-cloud', { cover: previous, source: 'legacy' }, storage)
+    await expect(
+      persistDraftCover('d-cloud', 2, failingCover, {
+        cloudEnabled: true,
+        storage,
+        patch: failingPatch as never,
+      }),
+    ).rejects.toMatchObject({ message: '网络失败' })
+    expect(readStashedCoverEntry('d-cloud', storage)).toEqual({
+      cover: previous,
+      source: 'legacy',
+    })
+
+    // 移除失败同样恢复旧暂存，不把已有封面清掉。
     await expect(
       persistDraftCover('d-cloud', 2, null, {
         cloudEnabled: true,
@@ -1099,7 +1137,10 @@ describe('authoring cover persistence', () => {
         patch: failingPatch as never,
       }),
     ).rejects.toMatchObject({ message: '网络失败' })
-    expect(readStashedCover('d-cloud', storage)).toEqual(failingCover)
+    expect(readStashedCoverEntry('d-cloud', storage)).toEqual({
+      cover: previous,
+      source: 'legacy',
+    })
   })
 
   it('开关切换：fallback 暂存被云端 syncPendingCover 一次性 PATCH 并清理', async () => {
@@ -1300,8 +1341,61 @@ describe('useAuthoringCover', () => {
     expect(detail.value?.lock_version).toBe(2)
     expect(detail.value?.summary).toBe('最新摘要')
     expect(detail.value?.nodes).toEqual([{ id: 'local-node', title: '本地未保存' }])
-    // 失败的新封面仍留在本地，刷新页面后作为待同步项再次迁移。
-    expect(readStashedCover('d-412', storage)).toEqual(attempted)
+    // 交互式 412 失败后不保留本次新封面，存储与 UI 回滚一致；刷新不会重放。
+    expect(readStashedCoverEntry('d-412', storage)).toBeNull()
+    const calls = patch.mock.calls.length
+    const reloaded = draftDetail(latest)
+    detail.value = reloaded
+    hook.syncFromDetail(reloaded)
+    expect(hook.cover.value).toBeNull()
+    expect(hook.coverStaged.value).toBe(false)
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(calls)
+  })
+
+  it('云端交互式封面 PATCH 网络失败：回滚 UI、不留新暂存，刷新不重放', async () => {
+    const storage = memoryStorage()
+    const initial = draftDetail({
+      id: 'd-net',
+      lock_version: 2,
+      cover_asset_id: 'a-old',
+      cover_url: 'https://cdn.test/old.jpg',
+      nodes: [{ id: 'keep-me' }],
+    })
+    const attempted = { assetId: 'a-new', url: 'https://cdn.test/new.jpg' }
+    const patch = vi.fn(async () => {
+      throw new Error('网络失败')
+    })
+    const detail = ref<RouteDraftDetail | null>(initial)
+    const hook = useAuthoringCover({
+      detail,
+      editable: ref(true),
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+      formatError: (error) => (error instanceof Error ? error.message : '未知错误'),
+    })
+    hook.syncFromDetail(initial)
+
+    await hook.changeCover(attempted)
+    expect(hook.cover.value).toEqual({
+      assetId: 'a-old',
+      url: 'https://cdn.test/old.jpg',
+    })
+    expect(hook.coverStaged.value).toBe(false)
+    expect(hook.coverManualSync.value).toBe(false)
+    expect(hook.coverNotice.value).toBe('')
+    expect(hook.coverError.value).toBe('网络失败')
+    expect(readStashedCoverEntry('d-net', storage)).toBeNull()
+
+    const calls = patch.mock.calls.length
+    const reloaded = draftDetail(initial)
+    detail.value = reloaded
+    hook.syncFromDetail(reloaded)
+    expect(hook.cover.value).toEqual({
+      assetId: 'a-old',
+      url: 'https://cdn.test/old.jpg',
+    })
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(calls)
   })
 
   it('其他保存进行中时封面操作直接让路，不 PATCH 也不占用保存锁', async () => {
@@ -1364,14 +1458,22 @@ describe('useAuthoringCover', () => {
     expect(storage.values.size).toBe(0)
   })
 
-  it('flushPending：同步失败保留暂存与待同步提示，并解除保存锁', async () => {
+  it('flushPending：legacy 迁移失败后降级 manual，刷新不自动重放，显式重试才 PATCH', async () => {
     const storage = memoryStorage()
     const cover = { assetId: 'a-fail', url: 'https://cdn.test/fail-sync.jpg' }
     writeStashedCover('d-pending', cover, storage)
     const initial = draftDetail({ id: 'd-pending', lock_version: 3 })
     const detail = ref<RouteDraftDetail | null>(initial)
+    let attempt = 0
     const patch = vi.fn(async () => {
-      throw new Error('同步网络中断')
+      attempt += 1
+      if (attempt === 1) throw new Error('同步网络中断')
+      return {
+        id: 'd-pending',
+        lock_version: 4,
+        cover_asset_id: cover.assetId,
+        cover_url: cover.url,
+      }
     })
     const hook = useAuthoringCover({
       detail,
@@ -1386,10 +1488,112 @@ describe('useAuthoringCover', () => {
     expect(patch).toHaveBeenCalledTimes(1)
     expect(hook.cover.value).toEqual(cover)
     expect(hook.coverStaged.value).toBe(true)
-    expect(hook.coverNotice.value).toBe(COVER_PENDING_SYNC_NOTICE)
+    expect(hook.coverManualSync.value).toBe(true)
+    expect(hook.coverNotice.value).toBe(COVER_MANUAL_SYNC_NOTICE)
     expect(hook.coverError.value).toBe('同步网络中断')
     expect(hook.coverSaving.value).toBe(false)
-    expect(readStashedCover('d-pending', storage)).toEqual(cover)
+    expect(readStashedCoverEntry('d-pending', storage)).toEqual({
+      cover,
+      source: 'manual',
+    })
+
+    // 模拟刷新：manual 暂存只展示，不再自动发 PATCH。
+    hook.syncFromDetail(initial)
+    expect(hook.coverManualSync.value).toBe(true)
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(1)
+
+    // 只有用户显式重试才重新 PATCH，成功后清理暂存。
+    await hook.retryPendingSync()
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch).toHaveBeenLastCalledWith(
+      'd-pending',
+      { cover_asset_id: 'a-fail' },
+      3,
+    )
+    expect(hook.coverStaged.value).toBe(false)
+    expect(hook.coverManualSync.value).toBe(false)
+    expect(hook.coverNotice.value).toBe('')
+    expect(detail.value?.lock_version).toBe(4)
+    expect(readStashedCoverEntry('d-pending', storage)).toBeNull()
+  })
+
+  it('flushPending：legacy 迁移遇 412 后降级 manual，刷新不重放，重试使用最新锁版本', async () => {
+    const storage = memoryStorage()
+    const cover = { assetId: 'a-412-sync', url: 'https://cdn.test/412-sync.jpg' }
+    writeStashedCover('d-412-sync', cover, storage)
+    const initial = draftDetail({
+      id: 'd-412-sync',
+      lock_version: 3,
+      nodes: [{ id: 'local-node' }],
+    })
+    const latest = draftDetail({
+      id: 'd-412-sync',
+      lock_version: 5,
+      cover_asset_id: 'a-server',
+      cover_url: 'https://cdn.test/server.jpg',
+      nodes: [{ id: 'server-node' }],
+    })
+    const detail = ref<RouteDraftDetail | null>(initial)
+    let attempt = 0
+    const patch = vi.fn(async () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('412 stale')
+      return {
+        id: 'd-412-sync',
+        lock_version: 6,
+        cover_asset_id: cover.assetId,
+        cover_url: cover.url,
+      }
+    })
+    const fetchLatest = vi.fn(async () => latest)
+    const hook = useAuthoringCover({
+      detail,
+      editable: ref(true),
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+      fetchLatest,
+      staleCheck: () => true,
+      formatError: () => '不应使用的普通错误文案',
+    })
+    hook.syncFromDetail(initial)
+
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith(
+      'd-412-sync',
+      { cover_asset_id: 'a-412-sync' },
+      3,
+    )
+    expect(fetchLatest).toHaveBeenCalledWith('d-412-sync')
+    expect(hook.coverManualSync.value).toBe(true)
+    expect(hook.coverNotice.value).toBe(COVER_MANUAL_SYNC_NOTICE)
+    expect(hook.coverError.value).toBe(COVER_CONFLICT_NOTICE)
+    expect(detail.value?.lock_version).toBe(5)
+    expect(detail.value?.nodes).toEqual([{ id: 'local-node' }])
+    expect(readStashedCoverEntry('d-412-sync', storage)).toEqual({
+      cover,
+      source: 'manual',
+    })
+
+    // 刷新后即使拿到最新的服务端封面，也不能自动重放本地暂存。
+    hook.syncFromDetail(detail.value as RouteDraftDetail)
+    expect(hook.cover.value).toEqual(cover)
+    expect(hook.coverManualSync.value).toBe(true)
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(1)
+
+    await hook.retryPendingSync()
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch).toHaveBeenLastCalledWith(
+      'd-412-sync',
+      { cover_asset_id: 'a-412-sync' },
+      5,
+    )
+    expect(hook.coverStaged.value).toBe(false)
+    expect(hook.coverManualSync.value).toBe(false)
+    expect(detail.value?.lock_version).toBe(6)
+    expect(detail.value?.nodes).toEqual([{ id: 'local-node' }])
+    expect(readStashedCoverEntry('d-412-sync', storage)).toBeNull()
   })
 
   it('flushPending：非云端模式或其他保存进行中时不发 PATCH', async () => {
@@ -1690,6 +1894,8 @@ describe('MediaUploader 组件（SSR）', () => {
     expect(html).toContain('aria-live="polite"')
     expect(html).toContain('accept="image/jpeg,image/png,image/webp"')
     expect(html).toContain('aria-labelledby=')
+    const hiddenInput = html.match(/<input[^>]*class="cover-file"[^>]*>/)?.[0] ?? ''
+    expect(hiddenInput).toContain('disabled')
     expect(html.includes('上传封面')).toBe(false)
     expect(html.includes('更换封面')).toBe(false)
     expect(html.includes('移除封面')).toBe(false)
@@ -1701,6 +1907,9 @@ describe('MediaUploader 组件（SSR）', () => {
       createSSRApp({ render: () => h(MediaUploader, { editable: true }) }),
     )
     expect(emptyHtml).toContain('上传封面')
+    const editableInput = emptyHtml.match(/<input[^>]*class="cover-file"[^>]*>/)?.[0] ?? ''
+    expect(editableInput).not.toBe('')
+    expect(editableInput).not.toContain('disabled')
 
     const modelValue = { assetId: 'a-1', url: 'https://cdn.test/a-1.jpg' }
     const html = await renderToString(
