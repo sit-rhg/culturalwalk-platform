@@ -22,6 +22,8 @@ export interface PlannerForm {
   transport: PlanTransport[]
   pace: PlanPace
   startPoint: string
+  /** 一句话自然语言偏好，原文随 preference_text 提交给后端 AI */
+  preferenceText: string
 }
 
 export const DAYS_MIN = 1
@@ -29,6 +31,7 @@ export const DAYS_MAX = 7
 export const PEOPLE_MIN = 1
 /** 与契约 / 后端 PlanIn 对齐：people 是 1-12，前端拦到 10 会误伤 11-12 人出行 */
 export const PEOPLE_MAX = 12
+export const PREFERENCE_TEXT_MAX = 200
 
 export const CITY_OPTIONS: { value: string; label: string }[] = [
   { value: 'changsha', label: '长沙' },
@@ -78,6 +81,7 @@ export function defaultForm(): PlannerForm {
     transport: ['walk', 'metro'],
     pace: 'normal',
     startPoint: '',
+    preferenceText: '',
   }
 }
 
@@ -97,6 +101,9 @@ export function validatePlanForm(form: PlannerForm): string {
   }
   if (!Number.isFinite(form.budgetYuan) || form.budgetYuan <= 0) return '总预算需要大于 0'
   if (form.startPoint.trim().length > 128) return '出发地点不能超过 128 字'
+  if ((form.preferenceText ?? '').trim().length > PREFERENCE_TEXT_MAX) {
+    return '偏好说明请控制在 200 字以内'
+  }
   return ''
 }
 
@@ -115,6 +122,8 @@ export function toPlanInput(form: PlannerForm): PlanInput {
   }
   const label = form.startPoint.trim()
   if (label) input.start_point = { label }
+  const preference = (form.preferenceText ?? '').trim()
+  if (preference) input.preference_text = preference
   return input
 }
 

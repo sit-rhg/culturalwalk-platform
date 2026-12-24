@@ -262,9 +262,13 @@ export function buildProfile(userId: string): UserProfile | null {
   }
 }
 
-export function buildPlan(input: PlanInput): PlanDetail {
+export type MockPlanDetail = PlanDetail & { preference_text: string | null }
+
+export function buildPlan(input: PlanInput): MockPlanDetail {
   const days = Math.max(1, Math.min(input.days, 7))
   const perDay = input.pace === 'packed' ? 4 : input.pace === 'relaxed' ? 2 : 3
+  const preferenceText = input.preference_text ?? null
+  const preference = preferenceText?.trim() ?? ''
   const daysPlan = Array.from({ length: days }, (_, dayIndex) => {
     const items = Array.from({ length: perDay }, (_, i) => {
       const place = PLACES[(dayIndex * perDay + i) % PLACES.length]
@@ -277,7 +281,11 @@ export function buildPlan(input: PlanInput): PlanDetail {
         price_min: 0,
         price_max: 4000,
         confidence: 'likely' as const,
-        reason: '按你选的「' + (input.themes?.join('、') ?? '历史文化') + '」主题匹配，离上一个点步行 12 分钟。',
+        reason:
+          '按你选的「' +
+          (input.themes?.join('、') ?? '历史文化') +
+          '」主题匹配，离上一个点步行 12 分钟。' +
+          (preference ? '并参考你的偏好：' + preference : ''),
       }
     })
     return { day_index: dayIndex + 1, items }
@@ -290,6 +298,7 @@ export function buildPlan(input: PlanInput): PlanDetail {
     days,
     people: input.people,
     budget_total: input.budget_total,
+    preference_text: preferenceText,
     share_token: null,
     error_code: null,
     created_at: new Date().toISOString(),
