@@ -14,7 +14,9 @@ import {
   canSubmitPlaceQuestion,
   classifyPlaceQaError,
   inspectPlaceQuestion,
+  nextFocusableIndex,
   placeQaResultView,
+  shouldCloseOnEscape,
   shouldSubmitOnEnter,
   type PlaceQaAnswerView,
   type PlaceQaErrorView,
@@ -23,6 +25,7 @@ import {
 const props = defineProps<{
   open: boolean
   place: Schemas['PlaceDetail'] | null
+  trigger?: HTMLElement | null
 }>()
 
 const emit = defineEmits<{
@@ -42,6 +45,7 @@ interface QaTurn {
 const titleId = 'place-qa-title'
 const inputId = 'place-qa-input'
 
+const panelElement = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
 const inputElement = ref<HTMLTextAreaElement | null>(null)
 const question = ref('')
@@ -91,8 +95,45 @@ function unlockBody(): void {
   bodyLocked = false
 }
 
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'textarea:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',')
+
+function drawerFocusables(): HTMLElement[] {
+  const panel = panelElement.value
+  if (!panel) return []
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => !element.hidden && element.getAttribute('aria-hidden') !== 'true',
+  )
+}
+
+function trapFocus(event: KeyboardEvent): void {
+  event.preventDefault()
+  const panel = panelElement.value
+  if (!panel) return
+  const focusables = drawerFocusables()
+  if (!focusables.length) {
+    panel.focus()
+    return
+  }
+  const active = document.activeElement
+  const currentIndex = active instanceof HTMLElement ? focusables.indexOf(active) : -1
+  const nextIndex = nextFocusableIndex(focusables.length, currentIndex, event.shiftKey)
+  focusables[nextIndex]?.focus()
+}
+
 function onWindowKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || !visible.value) return
+  if (!visible.value) return
+  if (event.key === 'Tab') {
+    trapFocus(event)
+    return
+  }
+  if (!shouldCloseOnEscape(event, composing.value)) return
   event.preventDefault()
   emit('close')
 }
@@ -176,7 +217,8 @@ watch(
     if (typeof window === 'undefined' || typeof document === 'undefined') return
     if (isOpen && !wasOpen) {
       const active = document.activeElement
-      openTrigger = active instanceof HTMLElement ? active : null
+      openTrigger =
+        props.trigger ?? (active instanceof HTMLElement ? active : null)
       lockBody()
       window.addEventListener('keydown', onWindowKeydown)
       await nextTick()
@@ -218,6 +260,7 @@ onBeforeUnmount(() => {
   <div v-if="visible && place" class="qa-layer">
     <div class="qa-backdrop" aria-hidden="true" @click="requestClose" />
     <section
+      ref="panelElement"
       class="qa-panel"
       role="dialog"
       aria-modal="true"
@@ -328,7 +371,7 @@ onBeforeUnmount(() => {
                     >
                       {{ confidenceLabel(citation.confidence) }}
                     </span>
-                    <span class="muted qa-citation-label">已核实史料</span>
+                    <span class="muted qa-citation-label">参考史料</span>
                   </div>
                   <p class="qa-claim">{{ citation.claim }}</p>
                   <ul v-if="citation.sources?.length" class="qa-source-list">
@@ -366,7 +409,6 @@ onBeforeUnmount(() => {
           rows="2"
           :maxlength="PLACE_QA_MAX_LENGTH"
           placeholder="输入 2–120 字，例如这处地标的历史渊源"
-          :disabled="sending"
           @keydown="onInputKeydown"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
