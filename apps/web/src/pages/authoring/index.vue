@@ -27,13 +27,7 @@ import EmptyState from '@/shared/ui/EmptyState.vue'
 import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
-import {
-  COVER_CONFLICT_NOTICE,
-  COVER_STAGED_NOTICE,
-  persistDraftCover,
-  readDraftCover,
-  type CoverRef,
-} from './cover'
+import { mergeDraftBaseline, useAuthoringCover } from './cover'
 
 import {
   THEME_TAG_OPTIONS,
@@ -92,27 +86,6 @@ const metaError = ref('')
 const deleteModalOpen = ref(false)
 const deleting = ref(false)
 
-/** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
-const cover = ref<CoverRef | null>(null)
-const coverBusy = ref(false)
-const coverSaving = ref(false)
-const coverStaged = ref(false)
-const coverError = ref('')
-
-function syncCoverFromDetail(res: DraftDetail): void {
-  const state = readDraftCover(res, res.id)
-  cover.value = state.cover
-  coverStaged.value = state.staged
-  coverError.value = ''
-}
-
-function clearCoverState(): void {
-  cover.value = null
-  coverStaged.value = false
-  coverError.value = ''
-  coverSaving.value = false
-}
-
 /** 详情加载只认最后一次：切草稿时旧请求直接 abort，晚到的响应不会覆盖新草稿 */
 const draftLoader = createDraftLoader<DraftDetail>((id, signal) =>
   api.get<DraftDetail>('/route-drafts/' + id, { signal }),
@@ -162,6 +135,26 @@ function errorText(error: unknown): string {
   }
   return '网络异常，请稍后再试'
 }
+
+/** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
+const {
+  cover,
+  coverStaged,
+  coverSaving,
+  coverBusy,
+  coverError,
+  coverNotice,
+  syncFromDetail: syncCoverFromDetail,
+  clear: clearCoverState,
+  changeCover: onCoverChange,
+  flushPending: flushPendingCover,
+  setBusy: setCoverBusy,
+} = useAuthoringCover({
+  detail,
+  editable,
+  isOtherSaving: () => saving.value || savingMeta.value,
+  formatError: errorText,
+})
 
 const metaSnapshot = ref('')
 
@@ -228,6 +221,8 @@ async function loadDrafts(): Promise<void> {
 
 async function loadDetail(id: string): Promise<void> {
   if (!loggedIn.value) return
+  // 切草稿/重载时先作废旧封面请求的序列，避免晚到的响应回写新草稿。
+  clearCoverState()
   loadingDetail.value = true
   detailError.value = ''
   saveNotice.value = ''
@@ -237,6 +232,7 @@ async function loadDetail(id: string): Promise<void> {
   loadingDetail.value = false
   if (result.ok) {
     applyDetail(result.detail)
+    void flushPendingCover()
     return
   }
   detail.value = null
@@ -309,7 +305,14 @@ async function createDraft(): Promise<void> {
 }
 
 async function saveMeta(): Promise<void> {
-  if (!detail.value || !editable.value || savingMeta.value || coverBusy.value) return
+  if (
+    !detail.value ||
+    !editable.value ||
+    savingMeta.value ||
+    coverBusy.value ||
+    coverSaving.value
+  )
+    return
   metaError.value = ''
   metaNotice.value = ''
   const invalid = validateDraftMeta({
@@ -350,58 +353,19 @@ async function saveMeta(): Promise<void> {
       const conflictMsg = '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
       try {
         const latest = await fetchDraftDetail(targetId)
-        if (detail.value?.id === targetId) applyDetail(latest)
+        if (detail.value?.id === targetId) {
+          // 只吸收最新锁版本和基线，保留用户正在编辑的表单与节点。
+          detail.value = mergeDraftBaseline(detail.value, latest)
+        }
       } catch {
         /* 保持错误提示 */
       }
-      // 必须在 applyDetail(syncMetaForm) 之后赋值，否则会被 syncMetaForm 瞬间清空
       metaError.value = conflictMsg
     } else {
       metaError.value = errorText(error)
     }
   } finally {
     savingMeta.value = false
-  }
-}
-
-async function onCoverChange(next: CoverRef | null): Promise<void> {
-  const current = detail.value
-  if (!current || !editable.value || coverSaving.value) return
-  const previous = cover.value
-  const previousStaged = coverStaged.value
-  const targetId = current.id
-  coverSaving.value = true
-  coverError.value = ''
-  // 先乐观回显，让「设为封面 / 移除封面」立即有反馈；失败再回滚。
-  cover.value = next
-  coverStaged.value = false
-  try {
-    const result = await persistDraftCover(targetId, current.lock_version, next)
-    const currentDetail = detail.value
-    if (!currentDetail || currentDetail.id !== targetId) return
-    cover.value = result.cover
-    coverStaged.value = result.staged
-    if (result.draft) {
-      detail.value = { ...currentDetail, ...result.draft }
-    }
-  } catch (error) {
-    if (detail.value?.id !== targetId) return
-    cover.value = previous
-    coverStaged.value = previousStaged
-    if (isStaleDraftVersion(error)) {
-      try {
-        const latest = await fetchDraftDetail(targetId)
-        if (detail.value?.id === targetId) applyDetail(latest)
-      } catch {
-        /* 保持错误提示 */
-      }
-      // 必须在 applyDetail 之后赋值，否则会被同步重置清空。
-      coverError.value = COVER_CONFLICT_NOTICE
-    } else {
-      coverError.value = errorText(error)
-    }
-  } finally {
-    if (detail.value?.id === targetId) coverSaving.value = false
   }
 }
 
@@ -427,7 +391,14 @@ async function confirmDeleteDraft(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!detail.value || !editable.value || saving.value || coverBusy.value) return
+  if (
+    !detail.value ||
+    !editable.value ||
+    saving.value ||
+    coverBusy.value ||
+    coverSaving.value
+  )
+    return
   detailError.value = ''
   saveNotice.value = ''
   const invalid = validateNodes(nodes.value)
@@ -446,8 +417,16 @@ async function save(): Promise<void> {
       saveNotice.value = '已保存'
       await loadDrafts()
     } else if (result.stale) {
-      if (result.draft) applyDetail(result.draft)
-      detailError.value = result.message
+      if (result.draft) {
+        const current = detail.value
+        if (current && current.id === targetId) {
+          // 412 只更新锁版本和基线，保留用户尚未保存的节点编辑。
+          detail.value = mergeDraftBaseline(current, result.draft)
+        }
+      }
+      detailError.value = result.draft
+        ? '草稿已在别处更新，已刷新草稿版本，请核对当前编辑后再保存'
+        : result.message
     } else {
       detailError.value = errorText(result.error)
     }
@@ -815,15 +794,15 @@ onBeforeUnmount(() => draftLoader.cancel())
               <MediaUploader
                 :key="detail.id"
                 :model-value="cover"
-                :editable="editable"
+                :editable="editable && !coverSaving && !saving && !savingMeta"
                 @update:model-value="onCoverChange"
-                @busy="coverBusy = $event"
+                @busy="setCoverBusy"
               />
               <p v-if="coverBusy" class="cover-hint" role="status" aria-live="polite">
                 封面图片处理中，请稍候
               </p>
-              <p v-if="coverStaged" class="cover-hint" role="status">
-                {{ COVER_STAGED_NOTICE }}
+              <p v-if="coverStaged" class="cover-hint" role="status" aria-live="polite">
+                {{ coverNotice }}
               </p>
               <p v-if="coverError" class="error-text">{{ coverError }}</p>
               <div class="field">
@@ -895,7 +874,11 @@ onBeforeUnmount(() => draftLoader.cancel())
               <p v-if="metaError" class="error-text">{{ metaError }}</p>
               <p v-if="metaNotice" class="saved">{{ metaNotice }}</p>
               <div v-if="editable" class="row">
-                <button class="btn small" type="submit" :disabled="savingMeta || coverBusy">
+                <button
+                  class="btn small"
+                  type="submit"
+                  :disabled="savingMeta || coverBusy || coverSaving"
+                >
                   {{ savingMeta ? '保存中…' : '保存基本信息' }}
                 </button>
               </div>
@@ -1127,7 +1110,12 @@ onBeforeUnmount(() => draftLoader.cancel())
             <p v-if="detailError" class="error-text">{{ detailError }}</p>
             <p v-if="saveNotice" class="saved">{{ saveNotice }}</p>
             <div v-if="editable" class="row save-row">
-              <button class="btn" type="button" :disabled="saving || coverBusy" @click="save">
+              <button
+                class="btn"
+                type="button"
+                :disabled="saving || coverBusy || coverSaving"
+                @click="save"
+              >
                 {{ saving ? '保存中…' : '保存' }}
               </button>
             </div>

@@ -20,6 +20,8 @@ export const MEDIA_POLL_MAX_ATTEMPTS = 30
 export const MEDIA_REJECTED_MESSAGE = '图片未通过安全检查，请更换正常实拍照片重试'
 export const MEDIA_TIMEOUT_MESSAGE = '安全扫描耗时较长，请稍后刷新状态或重新上传'
 export const MEDIA_FAILED_MESSAGE = '图片上传失败，请稍后重试'
+export const MEDIA_URL_MISSING_MESSAGE = '上传结果缺少访问地址，请重新上传'
+export const MEDIA_UPLOAD_TIMEOUT_MS = 60_000
 
 export type MediaUploadState =
   | 'idle'
@@ -122,6 +124,8 @@ export interface UploadRequest {
   file: Blob
   signal?: AbortSignal
   onProgress?: (percent: number) => void
+  /** 直传超时（毫秒）；默认 MEDIA_UPLOAD_TIMEOUT_MS。 */
+  timeoutMs?: number
 }
 
 /** 预签名地址是对象存储，不走 shared/api（它只封装 JSON API）。 */
@@ -131,11 +135,15 @@ export function uploadMultipartXhr(input: UploadRequest): Promise<void> {
       reject(new MediaUploadAbortedError())
       return
     }
-    const xhr = new XMLHttpRequest()
-    const form = new FormData()
-    for (const [key, value] of Object.entries(input.fields)) form.append(key, value)
-    form.append('file', input.file)
+    let xhr: XMLHttpRequest
+    try {
+      xhr = new XMLHttpRequest()
+    } catch {
+      reject(new MediaUploadError(MEDIA_FAILED_MESSAGE, 'MEDIA_UPLOAD_FAILED'))
+      return
+    }
 
+    let settled = false
     const cleanup = (): void => {
       xhr.upload.onprogress = null
       xhr.onload = null
@@ -144,37 +152,65 @@ export function uploadMultipartXhr(input: UploadRequest): Promise<void> {
       xhr.ontimeout = null
       input.signal?.removeEventListener('abort', onAbort)
     }
-    const onAbort = (): void => {
-      xhr.abort()
-    }
-    input.signal?.addEventListener('abort', onAbort, { once: true })
-    xhr.upload.onprogress = (event: ProgressEvent): void => {
-      if (!event.lengthComputable || event.total <= 0) return
-      input.onProgress?.(Math.min(100, Math.round((event.loaded / event.total) * 100)))
-    }
-    xhr.onload = (): void => {
+    const finish = (action: () => void): void => {
+      if (settled) return
+      settled = true
       cleanup()
-      if (xhr.status === 200 || xhr.status === 201 || xhr.status === 204) {
-        input.onProgress?.(100)
-        resolve()
+      action()
+    }
+    const onAbort = (): void => {
+      try {
+        xhr.abort()
+      } catch {
+        // abort 失败也必须结束等待，否则 Promise 和监听器会一起泄漏。
+      }
+      finish(() => reject(new MediaUploadAbortedError()))
+    }
+
+    try {
+      const form = new FormData()
+      for (const [key, value] of Object.entries(input.fields)) form.append(key, value)
+      form.append('file', input.file)
+
+      xhr.upload.onprogress = (event: ProgressEvent): void => {
+        if (!event.lengthComputable || event.total <= 0) return
+        input.onProgress?.(Math.min(100, Math.round((event.loaded / event.total) * 100)))
+      }
+      xhr.onload = (): void => {
+        if (xhr.status === 200 || xhr.status === 201 || xhr.status === 204) {
+          input.onProgress?.(100)
+          finish(() => resolve())
+          return
+        }
+        finish(() =>
+          reject(new MediaUploadError(`上传失败（${xhr.status}）`, 'MEDIA_UPLOAD_FAILED')),
+        )
+      }
+      xhr.onerror = (): void => {
+        finish(() =>
+          reject(new MediaUploadError('网络异常，图片上传失败', 'MEDIA_UPLOAD_FAILED')),
+        )
+      }
+      xhr.ontimeout = (): void => {
+        finish(() =>
+          reject(new MediaUploadError('图片上传超时，请重试', 'MEDIA_UPLOAD_TIMEOUT')),
+        )
+      }
+      xhr.onabort = (): void => {
+        finish(() => reject(new MediaUploadAbortedError()))
+      }
+      input.signal?.addEventListener('abort', onAbort, { once: true })
+      if (input.signal?.aborted) {
+        onAbort()
         return
       }
-      reject(new MediaUploadError(`上传失败（${xhr.status}）`, 'MEDIA_UPLOAD_FAILED'))
+      xhr.open('POST', input.uploadUrl)
+      const timeoutMs = input.timeoutMs ?? MEDIA_UPLOAD_TIMEOUT_MS
+      if (timeoutMs > 0) xhr.timeout = timeoutMs
+      xhr.send(form)
+    } catch {
+      finish(() => reject(new MediaUploadError(MEDIA_FAILED_MESSAGE, 'MEDIA_UPLOAD_FAILED')))
     }
-    xhr.onerror = (): void => {
-      cleanup()
-      reject(new MediaUploadError('网络异常，图片上传失败', 'MEDIA_UPLOAD_FAILED'))
-    }
-    xhr.ontimeout = (): void => {
-      cleanup()
-      reject(new MediaUploadError('图片上传超时，请重试', 'MEDIA_UPLOAD_TIMEOUT'))
-    }
-    xhr.onabort = (): void => {
-      cleanup()
-      reject(new MediaUploadAbortedError())
-    }
-    xhr.open('POST', input.uploadUrl)
-    xhr.send(form)
   })
 }
 
@@ -248,6 +284,8 @@ export interface UploadMediaOptions extends UploadMediaDeps {
   idempotencyKey?: string
   pollIntervalMs?: number
   pollMaxAttempts?: number
+  /** 预签名直传超时（毫秒）；不传使用 MEDIA_UPLOAD_TIMEOUT_MS。 */
+  uploadTimeoutMs?: number
   onProgress?: (percent: number) => void
   onPhase?: (phase: 'uploading' | 'scanning') => void
   onAssetId?: (assetId: string) => void
@@ -319,6 +357,7 @@ export async function uploadMedia(options: UploadMediaOptions): Promise<UploadMe
       fields,
       file: options.file,
       signal: options.signal,
+      timeoutMs: options.uploadTimeoutMs,
       onProgress: options.onProgress,
     })
   }
@@ -342,7 +381,7 @@ export async function uploadMedia(options: UploadMediaOptions): Promise<UploadMe
   if (polled.outcome === 'clean') {
     const url = polled.asset?.url ?? ''
     if (!url) {
-      throw new MediaUploadError('上传结果缺少访问地址，请重新上传', 'MEDIA_URL_MISSING')
+      throw new MediaUploadError(MEDIA_URL_MISSING_MESSAGE, 'MEDIA_URL_MISSING')
     }
     return { state: 'clean', assetId, asset: polled.asset as Schemas['MediaAsset'], url }
   }

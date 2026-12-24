@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 
 import type { UploadedMedia } from './media-client'
 import { useMediaUpload } from './use-media-upload'
@@ -41,6 +41,7 @@ const {
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const imgBroken = ref(false)
+const titleId = useId()
 
 const previewSrc = computed(() =>
   state.value === 'idle' ? (props.modelValue?.url ?? '') : displayUrl.value,
@@ -112,9 +113,9 @@ function removeCover(): void {
 </script>
 
 <template>
-  <section class="cover-card" aria-labelledby="cover-title">
+  <section class="cover-card" :aria-labelledby="titleId">
     <div class="cover-head">
-      <h3 id="cover-title" class="cover-title">{{ title }}</h3>
+      <h3 :id="titleId" class="cover-title">{{ title }}</h3>
       <p class="cover-hint">{{ hint }}</p>
     </div>
 

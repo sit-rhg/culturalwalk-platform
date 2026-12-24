@@ -12,7 +12,7 @@ export const MOCK_MEDIA_MAX_BYTES = 10 * 1024 * 1024
 export const MOCK_MEDIA_POLLS_TO_CLEAN = 2
 
 const MOCK_MEDIA_TTL_MS = 15 * 60 * 1000
-const MOCK_COVERS_KEY = 'cw_mock_draft_covers'
+export const MOCK_COVERS_KEY = 'cw_mock_draft_covers'
 
 export const MOCK_MEDIA_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
 export type MockMediaMime = (typeof MOCK_MEDIA_MIME_TYPES)[number]

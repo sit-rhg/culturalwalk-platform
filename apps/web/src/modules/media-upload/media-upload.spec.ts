@@ -1,17 +1,32 @@
+import { createSSRApp, h, ref } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { RouteDraftDetail } from '@/api/adapters'
 import { MockError, handleMock } from '@/shared/mock/handlers'
 import {
+  MOCK_COVERS_KEY,
   clearMockDraftCovers,
+  getMockMediaSnapshot,
+  readMockDraftCover,
   resetMockMedia,
   writeMockDraftCover,
 } from '@/shared/mock/media'
+import { writeItem } from '@/shared/storage'
 import {
+  COVER_CONFLICT_NOTICE,
+  COVER_PENDING_SYNC_NOTICE,
+  COVER_STAGED_NOTICE,
   COVER_STORAGE_PREFIX,
+  coverStagedNotice,
   coverStorageKey,
+  mergeDraftBaseline,
   persistDraftCover,
   readDraftCover,
   readStashedCover,
+  syncPendingCover,
+  useAuthoringCover,
+  writeStashedCover,
   type CoverStorage,
 } from '@/pages/authoring/cover'
 
@@ -21,6 +36,8 @@ import {
   MEDIA_POLL_MAX_ATTEMPTS,
   MEDIA_REJECTED_MESSAGE,
   MEDIA_TIMEOUT_MESSAGE,
+  MEDIA_UPLOAD_TIMEOUT_MS,
+  MEDIA_URL_MISSING_MESSAGE,
   MediaUploadAbortedError,
   MediaUploadError,
   pollMediaAsset,
@@ -77,6 +94,15 @@ function deferred<T>(): Deferred<T> {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+function draftDetail(overrides: Record<string, unknown> = {}): RouteDraftDetail {
+  return {
+    id: 'd-1',
+    lock_version: 1,
+    nodes: [],
+    ...overrides,
+  } as unknown as RouteDraftDetail
 }
 
 /* ------------------------------------------------------------------ */
@@ -292,6 +318,24 @@ describe('uploadMedia', () => {
     expect(sleep).toHaveBeenCalledTimes(MEDIA_POLL_MAX_ATTEMPTS)
   })
 
+  it('clean 但缺少访问地址时抛出 MEDIA_URL_MISSING，不返回空 url', async () => {
+    await expect(
+      uploadMedia({
+        file: makeFile(),
+        createIntent: async () => ({ asset_id: 'a-nourl', upload_url: 'https://upload.test/x' }),
+        upload: async () => {},
+        complete: async () => ({ id: 'a-nourl', scan_state: 'scanning' }),
+        fetchAsset: async () => ({ id: 'a-nourl', scan_state: 'clean' }),
+        sleep: async () => {},
+      }),
+    ).rejects.toMatchObject({
+      name: 'MediaUploadError',
+      code: 'MEDIA_URL_MISSING',
+      message: MEDIA_URL_MISSING_MESSAGE,
+    })
+    expect(MEDIA_URL_MISSING_MESSAGE).toBe('上传结果缺少访问地址，请重新上传')
+  })
+
   it('mock:// 上传地址走本地模拟上传，不依赖 XHR', async () => {
     const progress: number[] = []
     const result = await uploadMedia({
@@ -336,6 +380,8 @@ describe('uploadMedia', () => {
 class FakeXHR {
   static instances: FakeXHR[] = []
   static nextStatus = 200
+  static throwOnOpen = false
+  static throwOnSend = false
 
   upload: { onprogress: ((event: ProgressEvent) => void) | null } = { onprogress: null }
   status = 0
@@ -343,19 +389,26 @@ class FakeXHR {
   url = ''
   body: unknown = null
   aborted = false
+  timeout = 0
   onload: (() => void) | null = null
   onerror: (() => void) | null = null
   onabort: (() => void) | null = null
   ontimeout: (() => void) | null = null
 
+  constructor() {
+    // 构造即登记，open/send 同步抛错时测试仍能检查监听器是否清理。
+    FakeXHR.instances.push(this)
+  }
+
   open(method: string, url: string): void {
+    if (FakeXHR.throwOnOpen) throw new Error('open failed')
     this.method = method
     this.url = url
   }
 
   send(body: unknown): void {
     this.body = body
-    FakeXHR.instances.push(this)
+    if (FakeXHR.throwOnSend) throw new Error('send failed')
   }
 
   abort(): void {
@@ -368,6 +421,14 @@ class FakeXHR {
     this.onload?.()
   }
 
+  emitError(): void {
+    this.onerror?.()
+  }
+
+  emitTimeout(): void {
+    this.ontimeout?.()
+  }
+
   emitProgress(loaded: number, total: number): void {
     this.upload.onprogress?.({
       lengthComputable: true,
@@ -377,14 +438,46 @@ class FakeXHR {
   }
 }
 
+class FakeSignal {
+  aborted = false
+  readonly listeners = new Set<() => void>()
+  addCount = 0
+  removeCount = 0
+
+  addEventListener(type: string, listener: () => void): void {
+    if (type !== 'abort') return
+    this.addCount += 1
+    this.listeners.add(listener)
+  }
+
+  removeEventListener(type: string, listener: () => void): void {
+    if (type !== 'abort') return
+    this.removeCount += 1
+    this.listeners.delete(listener)
+  }
+
+  abort(): void {
+    this.aborted = true
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  asSignal(): AbortSignal {
+    return this as unknown as AbortSignal
+  }
+}
+
 describe('uploadMultipartXhr', () => {
   beforeEach(() => {
     FakeXHR.instances = []
     FakeXHR.nextStatus = 200
+    FakeXHR.throwOnOpen = false
+    FakeXHR.throwOnSend = false
     vi.stubGlobal('XMLHttpRequest', FakeXHR)
   })
 
   afterEach(() => {
+    FakeXHR.throwOnOpen = false
+    FakeXHR.throwOnSend = false
     vi.unstubAllGlobals()
   })
 
@@ -436,6 +529,144 @@ describe('uploadMultipartXhr', () => {
     controller.abort()
     expect(xhr.aborted).toBe(true)
     await expect(promise).rejects.toBeInstanceOf(MediaUploadAbortedError)
+    expect(xhr.onabort).toBeNull()
+    expect(xhr.onload).toBeNull()
+  })
+
+  it('默认/自定义直传超时写入 xhr.timeout，超时后清理事件与 signal 监听', async () => {
+    const signal = new FakeSignal()
+    const promise = uploadMultipartXhr({
+      uploadUrl: 'https://upload.test/presigned',
+      fields: {},
+      file: makeFile(),
+      signal: signal.asSignal(),
+      timeoutMs: 1234,
+    })
+    const xhr = FakeXHR.instances.at(-1) as FakeXHR
+    expect(xhr.timeout).toBe(1234)
+    expect(signal.addCount).toBe(1)
+    xhr.emitTimeout()
+    await expect(promise).rejects.toMatchObject({
+      name: 'MediaUploadError',
+      code: 'MEDIA_UPLOAD_TIMEOUT',
+      message: '图片上传超时，请重试',
+    })
+    expect(xhr.upload.onprogress).toBeNull()
+    expect(xhr.onload).toBeNull()
+    expect(xhr.onerror).toBeNull()
+    expect(xhr.onabort).toBeNull()
+    expect(xhr.ontimeout).toBeNull()
+    expect(signal.listeners.size).toBe(0)
+    expect(signal.removeCount).toBe(1)
+  })
+
+  it('未显式指定超时时使用默认值，并在成功后移除 signal 监听', async () => {
+    const signal = new FakeSignal()
+    const promise = uploadMultipartXhr({
+      uploadUrl: 'https://upload.test/presigned',
+      fields: {},
+      file: makeFile(),
+      signal: signal.asSignal(),
+    })
+    const xhr = FakeXHR.instances.at(-1) as FakeXHR
+    expect(xhr.timeout).toBe(MEDIA_UPLOAD_TIMEOUT_MS)
+    expect(MEDIA_UPLOAD_TIMEOUT_MS).toBe(60_000)
+    xhr.finish(200)
+    await expect(promise).resolves.toBeUndefined()
+    expect(xhr.upload.onprogress).toBeNull()
+    expect(xhr.onload).toBeNull()
+    expect(xhr.onerror).toBeNull()
+    expect(xhr.onabort).toBeNull()
+    expect(xhr.ontimeout).toBeNull()
+    expect(signal.listeners.size).toBe(0)
+    expect(signal.removeCount).toBe(1)
+  })
+
+  it('网络错误（onerror）拒绝并清理监听器', async () => {
+    const signal = new FakeSignal()
+    const promise = uploadMultipartXhr({
+      uploadUrl: 'https://upload.test/presigned',
+      fields: {},
+      file: makeFile(),
+      signal: signal.asSignal(),
+    })
+    const xhr = FakeXHR.instances.at(-1) as FakeXHR
+    xhr.emitError()
+    await expect(promise).rejects.toMatchObject({
+      code: 'MEDIA_UPLOAD_FAILED',
+      message: '网络异常，图片上传失败',
+    })
+    expect(xhr.upload.onprogress).toBeNull()
+    expect(xhr.onload).toBeNull()
+    expect(xhr.onerror).toBeNull()
+    expect(xhr.onabort).toBeNull()
+    expect(xhr.ontimeout).toBeNull()
+    expect(signal.listeners.size).toBe(0)
+    expect(signal.removeCount).toBe(1)
+  })
+
+  it('open/send 同步抛错时也 reject 并完成清理', async () => {
+    for (const mode of ['open', 'send']) {
+      const signal = new FakeSignal()
+      FakeXHR.throwOnOpen = mode === 'open'
+      FakeXHR.throwOnSend = mode === 'send'
+      const promise = uploadMultipartXhr({
+        uploadUrl: 'https://upload.test/presigned',
+        fields: { key: 'k1' },
+        file: makeFile(),
+        signal: signal.asSignal(),
+      })
+      const xhr = FakeXHR.instances.at(-1) as FakeXHR
+      await expect(promise).rejects.toMatchObject({
+        code: 'MEDIA_UPLOAD_FAILED',
+        message: '图片上传失败，请稍后重试',
+      })
+      expect(xhr.upload.onprogress).toBeNull()
+      expect(xhr.onload).toBeNull()
+      expect(xhr.onerror).toBeNull()
+      expect(xhr.onabort).toBeNull()
+      expect(xhr.ontimeout).toBeNull()
+      expect(signal.listeners.size).toBe(0)
+      expect(signal.removeCount).toBe(1)
+      FakeXHR.throwOnOpen = false
+      FakeXHR.throwOnSend = false
+    }
+  })
+
+  it('AbortSignal 主动取消后清理事件与 signal 监听', async () => {
+    const signal = new FakeSignal()
+    const promise = uploadMultipartXhr({
+      uploadUrl: 'https://upload.test/presigned',
+      fields: {},
+      file: makeFile(),
+      signal: signal.asSignal(),
+    })
+    const xhr = FakeXHR.instances.at(-1) as FakeXHR
+    signal.abort()
+    expect(xhr.aborted).toBe(true)
+    await expect(promise).rejects.toBeInstanceOf(MediaUploadAbortedError)
+    expect(xhr.upload.onprogress).toBeNull()
+    expect(xhr.onload).toBeNull()
+    expect(xhr.onerror).toBeNull()
+    expect(xhr.onabort).toBeNull()
+    expect(xhr.ontimeout).toBeNull()
+    expect(signal.listeners.size).toBe(0)
+    expect(signal.removeCount).toBe(1)
+  })
+
+  it('传入已取消的 signal 时不创建 XHR、不注册监听', async () => {
+    const signal = new FakeSignal()
+    signal.abort()
+    await expect(
+      uploadMultipartXhr({
+        uploadUrl: 'https://upload.test/presigned',
+        fields: {},
+        file: makeFile(),
+        signal: signal.asSignal(),
+      }),
+    ).rejects.toBeInstanceOf(MediaUploadAbortedError)
+    expect(FakeXHR.instances.length).toBe(0)
+    expect(signal.addCount).toBe(0)
   })
 })
 
@@ -590,6 +821,79 @@ describe('useMediaUpload', () => {
     expect(hook.state.value).toBe('timeout')
     expect(hook.error.value).toBe('网络中断')
   })
+
+  it('clean 结果缺少 url 时进入 failed 并展示缺地址文案，而不是 timeout', async () => {
+    const uploader = vi.fn(
+      async (): Promise<UploadMediaResult> => ({
+        state: 'clean',
+        assetId: 'u-nourl',
+        asset: { id: 'u-nourl', scan_state: 'clean' },
+        url: '',
+      }),
+    )
+    const hook = useMediaUpload({ uploader })
+
+    await hook.selectFile(makeFile())
+    expect(hook.state.value).toBe('failed')
+    expect(hook.error.value).toBe(MEDIA_URL_MISSING_MESSAGE)
+    expect(hook.assetId.value).toBe('u-nourl')
+    expect(hook.assetUrl.value).toBe('')
+    expect(hook.busy.value).toBe(false)
+  })
+
+  it('刷新状态得到 clean 但缺 url 时同样进入 failed，不落入 timeout', async () => {
+    const uploader = vi.fn(
+      async (): Promise<UploadMediaResult> => ({
+        state: 'timeout',
+        assetId: 't-nourl',
+        asset: null,
+        message: MEDIA_TIMEOUT_MESSAGE,
+      }),
+    )
+    const poller = vi.fn(
+      async (): Promise<PollMediaResult> => ({
+        outcome: 'clean',
+        asset: { id: 't-nourl', scan_state: 'clean' },
+        attempts: 1,
+      }),
+    )
+    const hook = useMediaUpload({ uploader, poller })
+
+    await hook.selectFile(makeFile())
+    expect(hook.state.value).toBe('timeout')
+    await hook.refreshStatus()
+    expect(hook.state.value).toBe('failed')
+    expect(hook.error.value).toBe(MEDIA_URL_MISSING_MESSAGE)
+    expect(hook.assetUrl.value).toBe('')
+  })
+
+  it('retry 复用同一次选择的 idempotencyKey，换图才生成新 key', async () => {
+    const keys: Array<string | undefined> = []
+    let calls = 0
+    const uploader = vi.fn(async (options: UploadMediaOptions): Promise<UploadMediaResult> => {
+      keys.push(options.idempotencyKey)
+      calls += 1
+      if (calls === 1) throw new MediaUploadError('网络异常', 'MEDIA_UPLOAD_FAILED')
+      return cleanResult(`ok-${calls}`)
+    })
+    const hook = useMediaUpload({ uploader })
+
+    await hook.selectFile(makeFile('one.jpg'))
+    expect(hook.state.value).toBe('failed')
+    expect(keys.length).toBe(1)
+    expect(keys[0]).toBeTruthy()
+    expect(hook.idempotencyKey.value).toBe(keys[0])
+
+    await hook.retry()
+    expect(hook.state.value).toBe('clean')
+    expect(keys.length).toBe(2)
+    expect(keys[1]).toBe(keys[0])
+
+    await hook.selectFile(makeFile('two.jpg'))
+    expect(keys.length).toBe(3)
+    expect(keys[2]).toBeTruthy()
+    expect(keys[2] === keys[0]).toBe(false)
+  })
 })
 
 /* ------------------------------------------------------------------ */
@@ -712,6 +1016,411 @@ describe('authoring cover persistence', () => {
       patch: patch as never,
     })
     expect(saved.cover).toEqual(cover)
+  })
+
+  it('云端暂存视为待同步：草稿未回显时优先生效，已回显同资产时清理遗留 key', () => {
+    const storage = memoryStorage()
+    const draftId = 'd-migrate'
+    const cover = { assetId: 'asset-1', url: 'https://cdn.test/asset-1.jpg' }
+    writeStashedCover(draftId, cover, storage)
+
+    expect(readDraftCover({}, draftId, { cloudEnabled: true, storage })).toEqual({
+      cover,
+      staged: true,
+    })
+    expect(
+      readDraftCover(
+        {
+          id: draftId,
+          cover_asset_id: 'asset-old',
+          cover_url: 'https://cdn.test/old.jpg',
+        },
+        draftId,
+        { cloudEnabled: true, storage },
+      ),
+    ).toEqual({ cover, staged: true })
+
+    const echoed = readDraftCover(
+      {
+        id: draftId,
+        cover_asset_id: cover.assetId,
+        cover_url: cover.url,
+      },
+      draftId,
+      { cloudEnabled: true, storage },
+    )
+    expect(echoed).toEqual({ cover, staged: false })
+    expect(storage.values.has(coverStorageKey(draftId))).toBe(false)
+  })
+
+  it('云端保存先落本地暂存：PATCH 成功才删除 key，失败保留新暂存', async () => {
+    const storage = memoryStorage()
+    const previous = { assetId: 'asset-old', url: 'https://cdn.test/old.jpg' }
+    const cover = { assetId: 'asset-new', url: 'https://cdn.test/new.jpg' }
+    writeStashedCover('d-cloud', previous, storage)
+
+    let stashedDuringPatch: unknown = null
+    const patch = vi.fn(async () => {
+      stashedDuringPatch = readStashedCover('d-cloud', storage)
+      return {
+        id: 'd-cloud',
+        lock_version: 2,
+        cover_asset_id: cover.assetId,
+        cover_url: cover.url,
+      }
+    })
+    const saved = await persistDraftCover('d-cloud', 1, cover, {
+      cloudEnabled: true,
+      storage,
+      patch: patch as never,
+    })
+    expect(stashedDuringPatch).toEqual(cover)
+    expect(saved.staged).toBe(false)
+    expect(readStashedCover('d-cloud', storage)).toBeNull()
+
+    const failingCover = { assetId: 'asset-fail', url: 'https://cdn.test/fail.jpg' }
+    const failingPatch = vi.fn(async () => {
+      throw new Error('网络失败')
+    })
+    await expect(
+      persistDraftCover('d-cloud', 2, failingCover, {
+        cloudEnabled: true,
+        storage,
+        patch: failingPatch as never,
+      }),
+    ).rejects.toMatchObject({ message: '网络失败' })
+    expect(readStashedCover('d-cloud', storage)).toEqual(failingCover)
+
+    // 移除失败时恢复上一份暂存，而不是把已有封面也清掉。
+    await expect(
+      persistDraftCover('d-cloud', 2, null, {
+        cloudEnabled: true,
+        storage,
+        patch: failingPatch as never,
+      }),
+    ).rejects.toMatchObject({ message: '网络失败' })
+    expect(readStashedCover('d-cloud', storage)).toEqual(failingCover)
+  })
+
+  it('开关切换：fallback 暂存被云端 syncPendingCover 一次性 PATCH 并清理', async () => {
+    const storage = memoryStorage()
+    const draftId = 'd-switch'
+    const cover = { assetId: 'asset-switch', url: 'https://cdn.test/switch.jpg' }
+    const noopPatch = vi.fn()
+
+    const staged = await persistDraftCover(draftId, 3, cover, {
+      cloudEnabled: false,
+      storage,
+      patch: noopPatch as never,
+    })
+    expect(staged).toEqual({ cover, staged: true })
+    expect(noopPatch).not.toHaveBeenCalled()
+    expect(coverStagedNotice(false)).toBe(COVER_STAGED_NOTICE)
+    expect(coverStagedNotice(true)).toBe(COVER_PENDING_SYNC_NOTICE)
+
+    // 模拟 COVER_B05_READY 从 false 切到 true：真实模式遗留暂存被识别为待同步。
+    expect(
+      readDraftCover({ id: draftId, lock_version: 3 }, draftId, {
+        cloudEnabled: true,
+        storage,
+      }),
+    ).toEqual({ cover, staged: true })
+
+    const patch = vi.fn(async () => ({
+      id: draftId,
+      lock_version: 4,
+      cover_asset_id: cover.assetId,
+      cover_url: cover.url,
+    }))
+    const synced = await syncPendingCover(
+      { id: draftId, lock_version: 3 },
+      draftId,
+      3,
+      { cloudEnabled: true, storage, patch: patch as never },
+    )
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith(draftId, { cover_asset_id: cover.assetId }, 3)
+    expect(synced).toMatchObject({ cover, staged: false, hadPending: true })
+    expect((synced.draft as unknown as Record<string, unknown>).lock_version).toBe(4)
+    expect(readStashedCover(draftId, storage)).toBeNull()
+
+    // 云端已经回显同一资产时只清理遗留 key，不再重复 PATCH。
+    writeStashedCover(draftId, cover, storage)
+    const noopAgain = vi.fn()
+    const already = await syncPendingCover(
+      {
+        id: draftId,
+        lock_version: 4,
+        cover_asset_id: cover.assetId,
+        cover_url: cover.url,
+      },
+      draftId,
+      4,
+      { cloudEnabled: true, storage, patch: noopAgain as never },
+    )
+    expect(noopAgain).not.toHaveBeenCalled()
+    expect(already).toMatchObject({ cover, staged: false, hadPending: true })
+    expect(readStashedCover(draftId, storage)).toBeNull()
+  })
+
+  it('412 基线合并只吸收最新锁版本和基线，保留当前节点引用', () => {
+    const current = {
+      id: 'd-1',
+      lock_version: 1,
+      nodes: [{ id: 'local-node' }],
+      summary: '旧摘要',
+    }
+    const latest = {
+      id: 'd-1',
+      lock_version: 2,
+      nodes: [{ id: 'server-node' }],
+      summary: '最新摘要',
+    }
+    const merged = mergeDraftBaseline(current, latest)
+    expect(merged).toEqual({
+      id: 'd-1',
+      lock_version: 2,
+      nodes: [{ id: 'local-node' }],
+      summary: '最新摘要',
+    })
+    expect(merged.nodes).toBe(current.nodes)
+    expect(current.lock_version).toBe(1)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* 页面级封面状态机：切草稿并发、412、保存互斥、遗留暂存同步             */
+/* ------------------------------------------------------------------ */
+
+describe('useAuthoringCover', () => {
+  it('切换草稿后旧请求不回写新草稿，也不提前解开新请求的保存锁', async () => {
+    const storage = memoryStorage()
+    const firstPatch = deferred<Record<string, unknown>>()
+    const secondPatch = deferred<Record<string, unknown>>()
+    const patch = vi.fn((draftId: string) =>
+      draftId === 'd-1' ? firstPatch.promise : secondPatch.promise,
+    )
+    const first = draftDetail({ id: 'd-1', lock_version: 1, nodes: [{ id: 'node-1' }] })
+    const second = draftDetail({ id: 'd-2', lock_version: 5, nodes: [{ id: 'node-2' }] })
+    const detail = ref<RouteDraftDetail | null>(first)
+    const editable = ref(true)
+    const hook = useAuthoringCover({
+      detail,
+      editable,
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+    })
+
+    const oldChange = hook.changeCover({ assetId: 'a-old', url: 'https://cdn.test/old.jpg' })
+    expect(hook.coverSaving.value).toBe(true)
+    expect(patch).toHaveBeenLastCalledWith(
+      'd-1',
+      { cover_asset_id: 'a-old' },
+      1,
+    )
+
+    // 路由切草稿：页面调用 clear() 作废旧请求，再同步新草稿。
+    hook.clear()
+    detail.value = second
+    hook.syncFromDetail(second)
+    const newChange = hook.changeCover({ assetId: 'a-new', url: 'https://cdn.test/new.jpg' })
+    expect(hook.coverSaving.value).toBe(true)
+    expect(patch).toHaveBeenLastCalledWith(
+      'd-2',
+      { cover_asset_id: 'a-new' },
+      5,
+    )
+
+    firstPatch.resolve({
+      id: 'd-1',
+      lock_version: 2,
+      cover_asset_id: 'a-old',
+      cover_url: 'https://cdn.test/old.jpg',
+    })
+    await oldChange
+    expect(hook.coverSaving.value).toBe(true)
+    expect(hook.cover.value).toEqual({ assetId: 'a-new', url: 'https://cdn.test/new.jpg' })
+    expect(detail.value?.id).toBe('d-2')
+    expect(detail.value?.lock_version).toBe(5)
+
+    secondPatch.resolve({
+      id: 'd-2',
+      lock_version: 6,
+      cover_asset_id: 'a-new',
+      cover_url: 'https://cdn.test/new.jpg',
+    })
+    await newChange
+    expect(hook.coverSaving.value).toBe(false)
+    expect(hook.cover.value).toEqual({ assetId: 'a-new', url: 'https://cdn.test/new.jpg' })
+    expect(hook.coverStaged.value).toBe(false)
+    expect(detail.value?.lock_version).toBe(6)
+    expect(detail.value?.nodes).toEqual([{ id: 'node-2' }])
+    expect(readStashedCover('d-1', storage)).toBeNull()
+    expect(readStashedCover('d-2', storage)).toBeNull()
+  })
+
+  it('封面保存遇到 412：只刷新 lock_version 基线、保留当前节点并回滚封面', async () => {
+    const storage = memoryStorage()
+    const attempted = { assetId: 'a-412', url: 'https://cdn.test/412.jpg' }
+    const first = draftDetail({
+      id: 'd-412',
+      lock_version: 1,
+      nodes: [{ id: 'local-node', title: '本地未保存' }],
+      summary: '旧摘要',
+    })
+    const latest = draftDetail({
+      id: 'd-412',
+      lock_version: 2,
+      nodes: [{ id: 'server-node' }],
+      summary: '最新摘要',
+    })
+    const patch = vi.fn(async () => {
+      throw new Error('412 stale')
+    })
+    const fetchLatest = vi.fn(async () => latest)
+    const detail = ref<RouteDraftDetail | null>(first)
+    const hook = useAuthoringCover({
+      detail,
+      editable: ref(true),
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+      fetchLatest,
+      staleCheck: () => true,
+      formatError: () => '不应使用的普通错误文案',
+    })
+    hook.syncFromDetail(first)
+
+    await hook.changeCover(attempted)
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith('d-412', { cover_asset_id: 'a-412' }, 1)
+    expect(fetchLatest).toHaveBeenCalledWith('d-412')
+    expect(hook.cover.value).toBeNull()
+    expect(hook.coverStaged.value).toBe(false)
+    expect(hook.coverSaving.value).toBe(false)
+    expect(hook.coverError.value).toBe(COVER_CONFLICT_NOTICE)
+    expect(detail.value?.id).toBe('d-412')
+    expect(detail.value?.lock_version).toBe(2)
+    expect(detail.value?.summary).toBe('最新摘要')
+    expect(detail.value?.nodes).toEqual([{ id: 'local-node', title: '本地未保存' }])
+    // 失败的新封面仍留在本地，刷新页面后作为待同步项再次迁移。
+    expect(readStashedCover('d-412', storage)).toEqual(attempted)
+  })
+
+  it('其他保存进行中时封面操作直接让路，不 PATCH 也不占用保存锁', async () => {
+    const storage = memoryStorage()
+    const patch = vi.fn(async () => ({}))
+    const initial = draftDetail({ id: 'd-busy' })
+    const detail = ref<RouteDraftDetail | null>(initial)
+    const hook = useAuthoringCover({
+      detail,
+      editable: ref(true),
+      isOtherSaving: () => true,
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+    })
+    hook.syncFromDetail(initial)
+
+    await hook.changeCover({ assetId: 'a-busy', url: 'https://cdn.test/busy.jpg' })
+    expect(patch).not.toHaveBeenCalled()
+    expect(hook.coverSaving.value).toBe(false)
+    expect(hook.cover.value).toBeNull()
+    expect(storage.values.size).toBe(0)
+  })
+
+  it('flushPending：云端用当前 lock_version 一次性 PATCH 遗留暂存，成功后清理并更新基线', async () => {
+    const storage = memoryStorage()
+    const cover = { assetId: 'a-pending', url: 'https://cdn.test/pending.jpg' }
+    writeStashedCover('d-pending', cover, storage)
+    const initial = draftDetail({
+      id: 'd-pending',
+      lock_version: 7,
+      nodes: [{ id: 'keep-me' }],
+      cover_asset_id: null,
+      cover_url: null,
+    })
+    const detail = ref<RouteDraftDetail | null>(initial)
+    const patch = vi.fn(async () => ({
+      id: 'd-pending',
+      lock_version: 8,
+      cover_asset_id: cover.assetId,
+      cover_url: cover.url,
+    }))
+    const hook = useAuthoringCover({
+      detail,
+      editable: ref(true),
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+    })
+    hook.syncFromDetail(initial)
+    expect(hook.cover.value).toEqual(cover)
+    expect(hook.coverStaged.value).toBe(true)
+    expect(hook.coverNotice.value).toBe(COVER_PENDING_SYNC_NOTICE)
+
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith('d-pending', { cover_asset_id: 'a-pending' }, 7)
+    expect(hook.cover.value).toEqual(cover)
+    expect(hook.coverStaged.value).toBe(false)
+    expect(hook.coverNotice.value).toBe('')
+    expect(hook.coverSaving.value).toBe(false)
+    expect(detail.value?.lock_version).toBe(8)
+    expect(detail.value?.nodes).toEqual([{ id: 'keep-me' }])
+    expect(storage.values.size).toBe(0)
+  })
+
+  it('flushPending：同步失败保留暂存与待同步提示，并解除保存锁', async () => {
+    const storage = memoryStorage()
+    const cover = { assetId: 'a-fail', url: 'https://cdn.test/fail-sync.jpg' }
+    writeStashedCover('d-pending', cover, storage)
+    const initial = draftDetail({ id: 'd-pending', lock_version: 3 })
+    const detail = ref<RouteDraftDetail | null>(initial)
+    const patch = vi.fn(async () => {
+      throw new Error('同步网络中断')
+    })
+    const hook = useAuthoringCover({
+      detail,
+      editable: ref(true),
+      coverDeps: { cloudEnabled: true, storage, patch: patch as never },
+      staleCheck: () => false,
+      formatError: (error) => (error instanceof Error ? error.message : '未知错误'),
+    })
+    hook.syncFromDetail(initial)
+
+    await hook.flushPending()
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(hook.cover.value).toEqual(cover)
+    expect(hook.coverStaged.value).toBe(true)
+    expect(hook.coverNotice.value).toBe(COVER_PENDING_SYNC_NOTICE)
+    expect(hook.coverError.value).toBe('同步网络中断')
+    expect(hook.coverSaving.value).toBe(false)
+    expect(readStashedCover('d-pending', storage)).toEqual(cover)
+  })
+
+  it('flushPending：非云端模式或其他保存进行中时不发 PATCH', async () => {
+    const cover = { assetId: 'a-noop', url: 'https://cdn.test/noop.jpg' }
+    const storageOff = memoryStorage()
+    writeStashedCover('d-off', cover, storageOff)
+    const patchOff = vi.fn(async () => ({}))
+    const detailOff = ref<RouteDraftDetail | null>(draftDetail({ id: 'd-off' }))
+    const hookOff = useAuthoringCover({
+      detail: detailOff,
+      editable: ref(true),
+      coverDeps: { cloudEnabled: false, storage: storageOff, patch: patchOff as never },
+    })
+    await hookOff.flushPending()
+    expect(patchOff).not.toHaveBeenCalled()
+    expect(hookOff.coverSaving.value).toBe(false)
+
+    const storageBusy = memoryStorage()
+    writeStashedCover('d-guard', cover, storageBusy)
+    const patchBusy = vi.fn(async () => ({}))
+    const detailBusy = ref<RouteDraftDetail | null>(draftDetail({ id: 'd-guard' }))
+    const hookBusy = useAuthoringCover({
+      detail: detailBusy,
+      editable: ref(true),
+      isOtherSaving: () => true,
+      coverDeps: { cloudEnabled: true, storage: storageBusy, patch: patchBusy as never },
+    })
+    await hookBusy.flushPending()
+    expect(patchBusy).not.toHaveBeenCalled()
+    expect(hookBusy.coverSaving.value).toBe(false)
+    expect(readStashedCover('d-guard', storageBusy)).toEqual(cover)
   })
 })
 
@@ -888,4 +1597,135 @@ describe('mock 媒体与草稿封面链路', () => {
       ),
     ).rejects.toMatchObject({ message: '封面图片尚未通过安全检查' })
   })
+
+  it('损坏的 mock 封面存储安全回退，坏条目忽略且有效条目保留', () => {
+    writeItem(MOCK_COVERS_KEY, '{oops')
+    expect(readMockDraftCover('d-001')).toBeNull()
+
+    writeItem(
+      MOCK_COVERS_KEY,
+      JSON.stringify({
+        bad: 'oops',
+        partial: { cover_asset_id: 'only-id' },
+        good: {
+          cover_asset_id: 'a-good',
+          cover_url: 'https://cdn.test/good.jpg',
+        },
+      }),
+    )
+    expect(readMockDraftCover('bad')).toBeNull()
+    expect(readMockDraftCover('partial')).toBeNull()
+    expect(readMockDraftCover('good')).toEqual({
+      cover_asset_id: 'a-good',
+      cover_url: 'https://cdn.test/good.jpg',
+    })
+  })
+
+  it('媒体仍被草稿引用时 DELETE 返回 409 MEDIA_IN_USE，解绑后可删', async () => {
+    const intent = await handleMock<JsonRecord>(
+      'POST',
+      '/media/intent',
+      emptyQuery(),
+      { filename: 'in-use.png', mime: 'image/png', size: 2048 },
+      TOKEN,
+    )
+    const assetId = String(intent.asset_id)
+    await handleMock('POST', `/media/${assetId}/complete`, emptyQuery(), {}, TOKEN)
+    await handleMock('GET', `/media/${assetId}`, emptyQuery(), undefined, TOKEN)
+    const clean = await handleMock<JsonRecord>(
+      'GET',
+      `/media/${assetId}`,
+      emptyQuery(),
+      undefined,
+      TOKEN,
+    )
+    expect(clean.scan_state).toBe('clean')
+
+    await handleMock(
+      'PATCH',
+      '/route-drafts/d-001',
+      emptyQuery(),
+      { cover_asset_id: assetId },
+      TOKEN,
+    )
+
+    await expect(
+      handleMock('DELETE', `/media/${assetId}`, emptyQuery(), undefined, TOKEN),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'MEDIA_IN_USE',
+      message: '媒体仍被草稿引用，不能删除',
+    })
+    expect(getMockMediaSnapshot(assetId)?.scan_state).toBe('clean')
+
+    await handleMock(
+      'PATCH',
+      '/route-drafts/d-001',
+      emptyQuery(),
+      { cover_asset_id: null },
+      TOKEN,
+    )
+    await handleMock('DELETE', `/media/${assetId}`, emptyQuery(), undefined, TOKEN)
+    expect(getMockMediaSnapshot(assetId)).toBeNull()
+    await expect(
+      handleMock('GET', `/media/${assetId}`, emptyQuery(), undefined, TOKEN),
+    ).rejects.toMatchObject({ status: 404, code: 'MEDIA_NOT_FOUND' })
+  })
 })
+
+/* ------------------------------------------------------------------ */
+/* MediaUploader 组件（SSR）：可编辑性与无障碍属性                       */
+/* ------------------------------------------------------------------ */
+
+describe('MediaUploader 组件（SSR）', () => {
+  it('不可编辑时隐藏上传/更换/移除，保留 aria-live、标题关联和文件类型限制', async () => {
+    const MediaUploader = (await import('./MediaUploader.vue')).default
+    const html = await renderToString(
+      createSSRApp({ render: () => h(MediaUploader, { editable: false }) }),
+    )
+
+    expect(html).toContain('尚未设置路线封面')
+    expect(html).toContain('未设置路线封面')
+    expect(html).toContain('role="status"')
+    expect(html).toContain('aria-live="polite"')
+    expect(html).toContain('accept="image/jpeg,image/png,image/webp"')
+    expect(html).toContain('aria-labelledby=')
+    expect(html.includes('上传封面')).toBe(false)
+    expect(html.includes('更换封面')).toBe(false)
+    expect(html.includes('移除封面')).toBe(false)
+  })
+
+  it('可编辑时展示上传/更换/移除入口，并渲染已有封面预览', async () => {
+    const MediaUploader = (await import('./MediaUploader.vue')).default
+    const emptyHtml = await renderToString(
+      createSSRApp({ render: () => h(MediaUploader, { editable: true }) }),
+    )
+    expect(emptyHtml).toContain('上传封面')
+
+    const modelValue = { assetId: 'a-1', url: 'https://cdn.test/a-1.jpg' }
+    const html = await renderToString(
+      createSSRApp({ render: () => h(MediaUploader, { editable: true, modelValue }) }),
+    )
+    expect(html).toContain('更换封面')
+    expect(html).toContain('移除封面')
+    expect(html).toContain('src="https://cdn.test/a-1.jpg"')
+    expect(html).toContain('alt="路线封面"')
+    expect(html).toContain('已设置路线封面')
+    expect(html.includes('上传封面')).toBe(false)
+  })
+
+  it('多实例的标题 id 不重复（useId）', async () => {
+    const MediaUploader = (await import('./MediaUploader.vue')).default
+    const html = await renderToString(
+      createSSRApp({
+        render: () => h('div', [h(MediaUploader), h(MediaUploader)]),
+      }),
+    )
+    const labelled = [...html.matchAll(/aria-labelledby="([^"]+)"/g)].map((match) => match[1])
+    expect(labelled.length).toBe(2)
+    expect(labelled[0]).toBeTruthy()
+    expect(labelled[0] === labelled[1]).toBe(false)
+    expect(html).toContain(`id="${labelled[0]}"`)
+    expect(html).toContain(`id="${labelled[1]}"`)
+  })
+});

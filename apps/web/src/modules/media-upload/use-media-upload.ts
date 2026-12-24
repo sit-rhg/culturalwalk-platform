@@ -2,11 +2,13 @@ import { computed, getCurrentInstance, onBeforeUnmount, ref } from 'vue'
 
 import { errorMessage } from '@/api/adapters'
 import { fetchMediaAsset } from '@/api/endpoints'
+import { safeUuid } from '@/shared/uuid'
 
 import {
   MEDIA_FAILED_MESSAGE,
   MEDIA_REJECTED_MESSAGE,
   MEDIA_TIMEOUT_MESSAGE,
+  MEDIA_URL_MISSING_MESSAGE,
   isAbortError,
   pollMediaAsset,
   uploadMedia,
@@ -42,6 +44,7 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
   const assetUrl = ref('')
   const previewUrl = ref('')
   const lastFile = ref<File | null>(null)
+  const idempotencyKey = ref('')
 
   let controller: AbortController | null = null
   let seq = 0
@@ -81,7 +84,14 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
   }
 
   function applyPoll(result: PollMediaResult): void {
-    if (result.outcome === 'clean' && result.asset?.url) {
+    if (result.outcome === 'clean') {
+      if (!result.asset?.url) {
+        // 已通过扫描却没有访问地址：刷新状态解决不了，只能重新上传。
+        state.value = 'failed'
+        assetUrl.value = ''
+        error.value = MEDIA_URL_MISSING_MESSAGE
+        return
+      }
       state.value = 'clean'
       assetUrl.value = result.asset.url
       error.value = ''
@@ -105,6 +115,7 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
       const result = await uploader({
         file,
         signal,
+        idempotencyKey: idempotencyKey.value,
         pollIntervalMs: options.pollIntervalMs,
         pollMaxAttempts: options.pollMaxAttempts,
         fetchAsset,
@@ -126,6 +137,12 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
       assetId.value = result.assetId
       progress.value = 100
       if (result.state === 'clean') {
+        if (!result.url) {
+          state.value = 'failed'
+          assetUrl.value = ''
+          error.value = MEDIA_URL_MISSING_MESSAGE
+          return
+        }
         state.value = 'clean'
         assetUrl.value = result.url
         error.value = ''
@@ -164,12 +181,15 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
     const invalid = validateMediaFile(file, { maxBytes: options.maxBytes })
     if (invalid) {
       lastFile.value = null
+      idempotencyKey.value = ''
       state.value = 'failed'
       error.value = invalid
       return
     }
 
     lastFile.value = file
+    // 同一文件的重试复用这把幂等键，换图才换新 key。
+    idempotencyKey.value = safeUuid()
     try {
       if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
         previewUrl.value = URL.createObjectURL(file)
@@ -184,7 +204,18 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
 
   async function retry(): Promise<void> {
     if (busy.value || !lastFile.value) return
-    await selectFile(lastFile.value)
+    seq += 1
+    const mySeq = seq
+    controller?.abort()
+    controller = new AbortController()
+    assetId.value = ''
+    assetUrl.value = ''
+    error.value = ''
+    progress.value = 0
+    state.value = 'uploading'
+    if (seq !== mySeq) return
+    // 不重新 createObjectURL，也不更换 idempotencyKey。
+    await runFile(lastFile.value)
   }
 
   async function refreshStatus(): Promise<void> {
@@ -224,6 +255,7 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
     controller = null
     releasePreview()
     lastFile.value = null
+    idempotencyKey.value = ''
     state.value = 'idle'
     progress.value = 0
     error.value = ''
@@ -250,6 +282,7 @@ export function useMediaUpload(options: UseMediaUploadOptions = {}) {
     busy,
     statusText,
     lastFile,
+    idempotencyKey,
     selectFile,
     retry,
     refreshStatus,

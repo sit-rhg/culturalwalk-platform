@@ -3,7 +3,11 @@
  * 当前 main 2.1.6 的 RouteDraftPatch 还没有 cover_asset_id，真实模式只能先暂存到本地。
  * 暂存键固定为 cw_draft_cover:<draftId>，不得直接读写 localStorage（一律走 shared/storage）。
  */
-import { patchDraft } from '@/api/endpoints'
+import { computed, ref, type Ref } from 'vue'
+
+import { errorMessage, isStaleDraftVersion } from '@/api/adapters'
+import type { RouteDraftDetail } from '@/api/adapters'
+import { fetchDraftDetail, patchDraft } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
 import { USE_MOCK } from '@/shared/api'
 import { readItem, removeItem, writeItem } from '@/shared/storage'
@@ -14,6 +18,7 @@ export type CoverRef = UploadedMedia
 export const COVER_STORAGE_PREFIX = 'cw_draft_cover:'
 export const COVER_STAGED_NOTICE =
   '封面已安全上传并暂存本地，待后端封面字段合入后随草稿云端同步'
+export const COVER_PENDING_SYNC_NOTICE = '封面已安全上传并暂存本地，正在随草稿同步到云端'
 export const COVER_CONFLICT_NOTICE =
   '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
 
@@ -51,6 +56,10 @@ export interface CoverDeps {
 
 export function isCoverCloudEnabled(): boolean {
   return USE_MOCK || COVER_B05_READY
+}
+
+export function coverStagedNotice(cloudEnabled = isCoverCloudEnabled()): string {
+  return cloudEnabled ? COVER_PENDING_SYNC_NOTICE : COVER_STAGED_NOTICE
 }
 
 export function coverStorageKey(draftId: string): string {
@@ -99,9 +108,13 @@ function coverFromDraft(draft: unknown): CoverRef | null {
   return assetId && url ? { assetId, url } : null
 }
 
+function draftCoverAssetId(draft: unknown): string {
+  return isRecord(draft) && typeof draft.cover_asset_id === 'string' ? draft.cover_asset_id : ''
+}
+
 export interface DraftCoverState {
   cover: CoverRef | null
-  /** 是否处于真实模式的本地暂存态（需要展示提示条）。 */
+  /** 是否处于本地暂存/待同步态（需要展示提示条）。 */
   staged: boolean
 }
 
@@ -111,11 +124,22 @@ export function readDraftCover(
   deps: CoverDeps = {},
 ): DraftCoverState {
   const cloudEnabled = deps.cloudEnabled ?? isCoverCloudEnabled()
-  if (cloudEnabled) {
-    return { cover: coverFromDraft(draft), staged: false }
+  const storage = deps.storage ?? defaultStorage
+  if (!cloudEnabled) {
+    const cover = readStashedCover(draftId, storage)
+    return { cover, staged: cover !== null }
   }
-  const cover = readStashedCover(draftId, deps.storage ?? defaultStorage)
-  return { cover, staged: cover !== null }
+
+  const runtime = coverFromDraft(draft)
+  const stashed = readStashedCover(draftId, storage)
+  if (!stashed) return { cover: runtime, staged: false }
+  if (draftCoverAssetId(draft) === stashed.assetId) {
+    // 云端已回显同一资产，遗留的本地副本只是待清理的旧账。
+    writeStashedCover(draftId, null, storage)
+    return { cover: runtime ?? stashed, staged: false }
+  }
+  // B-05 开关打开后，既有真实模式暂存视为待同步，优先展示待同步的新封面。
+  return { cover: stashed, staged: true }
 }
 
 export interface PersistCoverResult extends DraftCoverState {
@@ -129,21 +153,242 @@ export async function persistDraftCover(
   deps: CoverDeps = {},
 ): Promise<PersistCoverResult> {
   const cloudEnabled = deps.cloudEnabled ?? isCoverCloudEnabled()
+  const storage = deps.storage ?? defaultStorage
   if (!cloudEnabled) {
     // 移除封面只是解除绑定，不调用 DELETE /media/{id}。
-    writeStashedCover(draftId, cover, deps.storage ?? defaultStorage)
+    writeStashedCover(draftId, cover, storage)
     return { cover, staged: cover !== null }
   }
 
-  const patch = deps.patch ?? patchDraft
-  // 单点切换：cover_asset_id 不在当前生成的 RouteDraftPatch 里，故此处断言；
-  // B-05 合入、生成物更新后应直接写 { cover_asset_id: cover?.assetId ?? null }。
-  const payload = {
-    cover_asset_id: cover?.assetId ?? null,
-  } as unknown as Schemas['RouteDraftPatch']
-  const draft = await patch(draftId, payload, lockVersion)
-  const echoed = coverFromDraft(draft)
-  if (echoed) return { cover: echoed, staged: false, draft }
-  // 后端只回 cover_asset_id 或尚未回显 cover_url 时，继续用刚上传的预览地址。
-  return { cover, staged: false, draft }
+  const previousStash = readStashedCover(draftId, storage)
+  // 先落本地：请求在途/失败时刷新页面仍能找回刚上传的封面；成功后删除。
+  writeStashedCover(draftId, cover, storage)
+  try {
+    const patch = deps.patch ?? patchDraft
+    // 单点切换：cover_asset_id 不在当前生成的 RouteDraftPatch 里，故此处断言；
+    // B-05 合入、生成物更新后应直接写 { cover_asset_id: cover?.assetId ?? null }。
+    const payload = {
+      cover_asset_id: cover?.assetId ?? null,
+    } as unknown as Schemas['RouteDraftPatch']
+    const draft = await patch(draftId, payload, lockVersion)
+    writeStashedCover(draftId, null, storage)
+    const echoed = coverFromDraft(draft)
+    if (echoed) return { cover: echoed, staged: false, draft }
+    // 后端只回 cover_asset_id 或尚未回显 cover_url 时，继续用刚上传的预览地址。
+    return { cover, staged: false, draft }
+  } catch (error) {
+    // 移除失败时恢复上一份暂存；新增/更换失败则保留新暂存等待重试。
+    if (!cover) writeStashedCover(draftId, previousStash, storage)
+    throw error
+  }
+}
+
+export interface SyncCoverResult extends PersistCoverResult {
+  hadPending: boolean
+}
+
+/** 把本地暂存（含 B-05 开关打开前遗留的）用当前 lock_version 一次性同步到云端。 */
+export async function syncPendingCover(
+  draft: unknown,
+  draftId: string,
+  lockVersion: number,
+  deps: CoverDeps = {},
+): Promise<SyncCoverResult> {
+  const storage = deps.storage ?? defaultStorage
+  const cloudEnabled = deps.cloudEnabled ?? isCoverCloudEnabled()
+  if (!cloudEnabled) {
+    const cover = readStashedCover(draftId, storage)
+    return { cover, staged: cover !== null, hadPending: false }
+  }
+  const stashed = readStashedCover(draftId, storage)
+  if (!stashed) {
+    return { cover: coverFromDraft(draft), staged: false, hadPending: false }
+  }
+  if (draftCoverAssetId(draft) === stashed.assetId) {
+    writeStashedCover(draftId, null, storage)
+    return { cover: coverFromDraft(draft) ?? stashed, staged: false, hadPending: true }
+  }
+  const result = await persistDraftCover(draftId, lockVersion, stashed, deps)
+  return { ...result, hadPending: true }
+}
+
+/** 412 基线刷新：只吸收服务器的最新锁版本和基线，保留当前未保存的节点。 */
+export function mergeDraftBaseline<T extends { nodes?: unknown }>(current: T, latest: T): T {
+  return { ...current, ...latest, nodes: current.nodes } as T
+}
+
+export interface AuthoringCoverOptions {
+  detail: Ref<RouteDraftDetail | null>
+  editable: { readonly value: boolean }
+  isOtherSaving?: () => boolean
+  coverDeps?: CoverDeps
+  fetchLatest?: (draftId: string) => Promise<RouteDraftDetail>
+  formatError?: (error: unknown) => string
+  staleCheck?: (error: unknown) => boolean
+}
+
+/**
+ * 页面级封面状态机：用自增序列而不是当前 detail.id 判定在途请求归属，
+ * 这样切草稿/清空后旧请求既不能回写状态，也不会把封面保存锁永久留成 true。
+ */
+export function useAuthoringCover(options: AuthoringCoverOptions) {
+  const cover = ref<CoverRef | null>(null)
+  const coverStaged = ref(false)
+  const coverSaving = ref(false)
+  const coverBusy = ref(false)
+  const coverError = ref('')
+
+  const deps = options.coverDeps ?? {}
+  const cloudEnabled = (): boolean => deps.cloudEnabled ?? isCoverCloudEnabled()
+  const staleCheck = options.staleCheck ?? isStaleDraftVersion
+  const formatError =
+    options.formatError ?? ((error: unknown) => errorMessage(error, '网络异常，请稍后再试'))
+
+  let seq = 0
+
+  const coverNotice = computed(() => (coverStaged.value ? coverStagedNotice(cloudEnabled()) : ''))
+
+  function isCurrent(mySeq: number, targetId: string): boolean {
+    return mySeq === seq && options.detail.value?.id === targetId
+  }
+
+  function syncFromDetail(res: RouteDraftDetail): void {
+    const state = readDraftCover(res, res.id, deps)
+    cover.value = state.cover
+    coverStaged.value = state.staged
+    coverError.value = ''
+  }
+
+  function clear(): void {
+    seq += 1
+    cover.value = null
+    coverStaged.value = false
+    coverSaving.value = false
+    coverBusy.value = false
+    coverError.value = ''
+  }
+
+  function setBusy(value: boolean): void {
+    coverBusy.value = value
+  }
+
+  async function refreshBaseline(targetId: string): Promise<RouteDraftDetail | null> {
+    const fetchLatest = options.fetchLatest ?? fetchDraftDetail
+    try {
+      const latest = await fetchLatest(targetId)
+      const current = options.detail.value
+      if (!current || current.id !== targetId) return null
+      options.detail.value = mergeDraftBaseline(current, latest)
+      return latest
+    } catch {
+      return null
+    }
+  }
+
+  async function changeCover(next: CoverRef | null): Promise<void> {
+    const current = options.detail.value
+    if (!current || !options.editable.value || coverSaving.value) return
+    if (options.isOtherSaving?.()) return
+
+    const previous = cover.value
+    const previousStaged = coverStaged.value
+    const targetId = current.id
+    const mySeq = ++seq
+    coverSaving.value = true
+    coverError.value = ''
+    // 先乐观回显，让「设为封面 / 移除封面」立即有反馈；失败再回滚。
+    cover.value = next
+    coverStaged.value = false
+    try {
+      const result = await persistDraftCover(targetId, current.lock_version, next, deps)
+      if (!isCurrent(mySeq, targetId)) return
+      const currentDetail = options.detail.value
+      if (!currentDetail) return
+      cover.value = result.cover
+      coverStaged.value = result.staged
+      if (result.draft) {
+        options.detail.value = {
+          ...currentDetail,
+          ...result.draft,
+          nodes: currentDetail.nodes,
+        }
+      }
+    } catch (error) {
+      if (!isCurrent(mySeq, targetId)) return
+      cover.value = previous
+      coverStaged.value = previousStaged
+      if (staleCheck(error)) {
+        await refreshBaseline(targetId)
+        if (!isCurrent(mySeq, targetId)) return
+        coverError.value = COVER_CONFLICT_NOTICE
+      } else {
+        coverError.value = formatError(error)
+      }
+    } finally {
+      if (mySeq === seq) coverSaving.value = false
+    }
+  }
+
+  async function flushPending(): Promise<void> {
+    if (!cloudEnabled()) return
+    const current = options.detail.value
+    if (!current || !options.editable.value || coverSaving.value) return
+    if (options.isOtherSaving?.()) return
+    const stashed = readStashedCover(current.id, deps.storage ?? defaultStorage)
+    if (!stashed) return
+
+    const targetId = current.id
+    const mySeq = ++seq
+    coverSaving.value = true
+    coverError.value = ''
+    cover.value = stashed
+    coverStaged.value = true
+    try {
+      const result = await syncPendingCover(
+        current,
+        targetId,
+        current.lock_version,
+        deps,
+      )
+      if (!isCurrent(mySeq, targetId)) return
+      const currentDetail = options.detail.value
+      if (!currentDetail) return
+      cover.value = result.cover
+      coverStaged.value = result.staged
+      if (result.draft) {
+        options.detail.value = {
+          ...currentDetail,
+          ...result.draft,
+          nodes: currentDetail.nodes,
+        }
+      }
+    } catch (error) {
+      if (!isCurrent(mySeq, targetId)) return
+      cover.value = stashed
+      coverStaged.value = true
+      if (staleCheck(error)) {
+        await refreshBaseline(targetId)
+        if (!isCurrent(mySeq, targetId)) return
+        coverError.value = COVER_CONFLICT_NOTICE
+      } else {
+        coverError.value = formatError(error)
+      }
+    } finally {
+      if (mySeq === seq) coverSaving.value = false
+    }
+  }
+
+  return {
+    cover,
+    coverStaged,
+    coverSaving,
+    coverBusy,
+    coverError,
+    coverNotice,
+    syncFromDetail,
+    clear,
+    changeCover,
+    flushPending,
+    setBusy,
+  }
 }
