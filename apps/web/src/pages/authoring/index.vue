@@ -940,6 +940,7 @@ onBeforeUnmount(() => {
         <section class="card editor">
           <Skeleton v-if="loadingDetail" :lines="6" />
           <EmptyState
+            role="alert"
             v-else-if="!detail && detailError"
             title="草稿加载失败"
             :hint="detailError"
@@ -1478,6 +1479,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .head {
   display: flex;
   align-items: center;

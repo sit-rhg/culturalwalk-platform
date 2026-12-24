@@ -266,7 +266,7 @@ async function toggleFavorite(): Promise<void> {
     </div>
 
     <div v-else-if="loadError" class="card">
-      <EmptyState :title="errorTitle" :hint="loadError">
+      <EmptyState role="alert" :title="errorTitle" :hint="loadError">
         <RouterLink class="btn small back" to="/">返回路线列表</RouterLink>
       </EmptyState>
     </div>
@@ -354,7 +354,11 @@ async function toggleFavorite(): Promise<void> {
               >
                 {{ forkLabel }}
               </button>
-              <span v-if="favoriteHint" :class="favoriteOk ? 'ok-text' : 'error-text'">
+              <span
+                v-if="favoriteHint"
+                :role="favoriteOk ? 'status' : 'alert'"
+                :class="favoriteOk ? 'ok-text' : 'error-text'"
+              >
                 {{ favoriteHint }}
               </span>
             </div>
@@ -805,11 +809,6 @@ async function toggleFavorite(): Promise<void> {
   border-radius: 6px;
   object-fit: cover;
   flex-shrink: 0;
-}
-
-.login-tip {
-  font-size: 12px;
-  text-decoration: underline;
 }
 
 .kpi-grid {

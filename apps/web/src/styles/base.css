@@ -107,7 +107,7 @@ textarea {
   font-family: var(--font);
 }
 
-:is(a, button, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+:where(a, button, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
 }

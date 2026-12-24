@@ -240,6 +240,10 @@ async function onLogout(): Promise<void> {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .auth-shell {
   max-width: 960px;
   margin: 10px auto 0;
