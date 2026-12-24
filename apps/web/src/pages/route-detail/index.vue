@@ -281,7 +281,7 @@ async function toggleFavorite(): Promise<void> {
                 :alt="detail.title || '路线封面'"
                 class="hero-photo"
               />
-              <span class="hero-photo-tag">高德实景导览</span>
+              <span class="hero-photo-tag">路线封面</span>
             </div>
             <div class="hero-actions">
               <button

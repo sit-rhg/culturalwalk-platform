@@ -28,6 +28,10 @@ describe('sanitizeCoverUrl 协议白名单', () => {
       'file:///etc/passwd',
       '//evil.example/a.png',
       '/\\evil.example/a.png',
+      '/\t/evil.com/x.png',
+      '/\n/evil.com/x.png',
+      '/\r\\evil.com/x.png',
+      'https://example.com/a\tb.webp',
     ]
     for (const url of blocked) {
       expect(sanitizeCoverUrl(url)).toBeNull()

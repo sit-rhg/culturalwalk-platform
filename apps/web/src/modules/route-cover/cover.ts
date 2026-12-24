@@ -29,6 +29,8 @@ export function sanitizeCoverUrl(url?: string | null): string | null {
   if (typeof url !== 'string') return null
   const trimmed = url.trim()
   if (!trimmed) return null
+  // URL 解析器会剥掉内嵌的 \t/\n/\r，"/\t/evil.com" 会变成协议相对地址。
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null
   const lower = trimmed.toLowerCase()
   if (lower.startsWith('https://') || lower.startsWith('http://')) return trimmed
   // `//host` 与 `/\host` 会被浏览器当成跨站地址，不算站内路径。
