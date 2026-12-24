@@ -44,10 +44,6 @@ type RouteDraftDetail = Schemas['RouteDraftDetail']
 type DraftNode = NonNullable<RouteDraftDetail['nodes']>[number]
 type RouteSummary = Schemas['RouteSummary']
 type Submission = Schemas['Submission']
-type ForkDraft = RouteDraft & {
-  channel?: RouteSummary['channel']
-  cover_url?: string | null
-}
 type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
 
@@ -107,7 +103,8 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, MockPlanDetail>(),
-  forkReplays: new Map<string, { routeId: string; response: ForkDraft }>(),
+  forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
+  draftPublishingMeta: new Map<string, { channel: RouteSummary['channel']; cover_url: string | null }>(),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -339,7 +336,7 @@ const table: Array<[string, string, Handler]> = [
     }
     const detail = buildRouteDetail(source.id)
     const isAuthor = source.author?.id === user.id
-    const draft: ForkDraft = {
+    const draft: RouteDraft = {
       id: makeId('d'),
       route_id: isAuthor ? source.id : null,
       title: source.title,
@@ -352,8 +349,6 @@ const table: Array<[string, string, Handler]> = [
       // 与后端一致：作者血缘和独立草稿都记录蓝本版本，便于追溯。
       base_version_id: detail?.version_id ?? null,
       updated_at: nowIso(),
-      channel: isAuthor ? source.channel : 'user',
-      cover_url: isAuthor ? source.cover_url ?? null : null,
     }
     const nodes: DraftNode[] = []
     const sourceNodes = ROUTE_NODES[source.id] ?? fallbackNodes()
@@ -375,6 +370,11 @@ const table: Array<[string, string, Handler]> = [
     }
     state.drafts.unshift(draft)
     state.draftNodes[draft.id] = nodes
+    // RouteDraft 契约没有频道/封面字段，发布时再从旁挂状态还原。
+    state.draftPublishingMeta.set(draft.id, {
+      channel: isAuthor ? source.channel : 'user',
+      cover_url: isAuthor ? source.cover_url ?? null : null,
+    })
     const response = { ...draft }
     state.forkReplays.set(replayKey, { routeId: source.id, response })
     return { ...response }
@@ -534,6 +534,7 @@ const table: Array<[string, string, Handler]> = [
     editable(draft)
     state.drafts = state.drafts.filter((item) => item.id !== draft.id)
     delete state.draftNodes[draft.id]
+    state.draftPublishingMeta.delete(draft.id)
     return undefined
   }],
 
@@ -630,11 +631,13 @@ const table: Array<[string, string, Handler]> = [
       draft.route_id = routeId
     }
     if (!state.routes.some((r) => r.id === routeId)) {
+      const publishingMeta = draftId ? state.draftPublishingMeta.get(draftId) : undefined
       state.routes.unshift({
         id: routeId,
         title: draft?.title ?? '新发布路线',
         summary: draft?.summary ?? '',
-        channel: 'user',
+        channel: publishingMeta?.channel ?? 'user',
+        cover_url: publishingMeta?.cover_url ?? null,
         author: { id: user.id, username: user.username },
         theme_tags: draft?.theme_tags ?? [],
         audience: draft?.audience ?? [],

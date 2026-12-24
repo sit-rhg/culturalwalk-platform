@@ -46,6 +46,7 @@ const {
   isOpen: forkOpen,
   submitting: forkSubmitting,
   errorText: forkError,
+  isKeyReused: forkKeyReused,
   activeIsAuthor: forkIsAuthor,
   open: openForkDialog,
   close: closeForkDialog,
@@ -444,6 +445,7 @@ watch(isLoggedIn, (logged) => {
       :is-author="forkIsAuthor"
       :submitting="forkSubmitting"
       :error="forkError"
+      :key-reused="forkKeyReused"
       @close="closeForkDialog"
       @confirm="confirmFork"
     />
