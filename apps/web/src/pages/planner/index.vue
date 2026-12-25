@@ -191,6 +191,19 @@ watch(
 
 const degradedBanner = computed(() => resolveDegradedBanner(plan.value))
 
+const dayCards = computed(() =>
+  days.value.map((day) => ({
+    day,
+    intro: resolveDayIntro(day, plan.value),
+    items: (day.items ?? []).map((item, index) => ({
+      item,
+      index,
+      leg: index > 0 ? formatLegSummary(item.leg_from_prev) : null,
+      reason: resolveStationReason(item),
+    })),
+  })),
+)
+
 const costText = computed(() => costTextOf(plan.value?.cost))
 const unknownCount = computed(() => plan.value?.cost?.unknown_count ?? 0)
 const cityText = computed(() => cityName(plan.value?.city))
@@ -833,45 +846,45 @@ function choosePreset(preset: PlanPreset): void {
           hint="换个天数或放宽主题，再规划一次试试"
         />
 
-        <section v-for="day in days" :key="day.day_index" class="card day-card">
+        <section v-for="card in dayCards" :key="card.day.day_index" class="card day-card">
           <div class="row spread day-head-bar">
-            <p class="section-title flush">第 {{ day.day_index }} 天</p>
-            <span class="badge num">{{ day.items?.length ?? 0 }} 站</span>
+            <p class="section-title flush">第 {{ card.day.day_index }} 天</p>
+            <span class="badge num">{{ card.day.items?.length ?? 0 }} 站</span>
           </div>
           <p class="day-intro">
-            <span class="badge day-intro-tag">{{ resolveDayIntro(day, plan).label }}</span>
-            {{ resolveDayIntro(day, plan).text }}
+            <span class="badge day-intro-tag">{{ card.intro.label }}</span>
+            {{ card.intro.text }}
           </p>
-          <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
+          <EmptyState v-if="!card.day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
           <ol v-else class="items">
-            <template v-for="(item, index) in day.items" :key="`${day.day_index}-${item.order ?? index}`">
-              <li v-if="index > 0 && formatLegSummary(item.leg_from_prev)" class="leg-row">
-                <span class="leg-text">{{ formatLegSummary(item.leg_from_prev)?.text }}</span>
-                <span v-if="formatLegSummary(item.leg_from_prev)?.degraded" class="badge leg-estimated">估算</span>
+            <template v-for="entry in card.items" :key="`${card.day.day_index}-${entry.item.order ?? entry.index}`">
+              <li v-if="entry.leg" class="leg-row">
+                <span class="leg-text">{{ entry.leg.text }}</span>
+                <span v-if="entry.leg.degraded" class="badge leg-estimated">估算</span>
               </li>
               <li class="item item-with-shot">
                 <div class="item-body">
                   <div class="row item-head">
-                    <span class="order num">{{ item.order ?? index + 1 }}</span>
-                    <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-                    <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                      {{ confidenceLabel(item.confidence) }}
+                    <span class="order num">{{ entry.item.order ?? entry.index + 1 }}</span>
+                    <strong>{{ entry.item.place?.name ?? '待定地点' }}</strong>
+                    <span class="badge conf" :class="'conf-' + (entry.item.confidence ?? 'unverified')">
+                      {{ confidenceLabel(entry.item.confidence) }}
                     </span>
                   </div>
                   <p class="muted meta num">
-                    {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-                    {{ moneyRange(item.price_min, item.price_max) }}
+                    {{ durationLabel(entry.item.stay_minutes) }} · {{ transportLabel(entry.item.transport) }} ·
+                    {{ moneyRange(entry.item.price_min, entry.item.price_max) }}
                   </p>
                   <div class="reason-block">
-                    <span class="badge reason-tag" :class="'reason-' + resolveStationReason(item).source">
-                      {{ resolveStationReason(item).label }}
+                    <span class="badge reason-tag" :class="'reason-' + entry.reason.source">
+                      {{ entry.reason.label }}
                     </span>
-                    <p class="reason">{{ resolveStationReason(item).text }}</p>
+                    <p class="reason">{{ entry.reason.text }}</p>
                   </div>
                 </div>
                 <img
-                  v-if="resolvePlacePrimaryPhoto(item.place?.name)"
-                  :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+                  v-if="resolvePlacePrimaryPhoto(entry.item.place?.name)"
+                  :src="resolvePlacePrimaryPhoto(entry.item.place?.name)!"
                   alt=""
                   class="plan-stop-shot"
                   loading="lazy"
