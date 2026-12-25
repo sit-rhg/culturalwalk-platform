@@ -22,6 +22,7 @@ from app.modules.community.service import CommunityService
 from app.modules.media.models import MediaAsset, MediaZone, ScanState
 from app.modules.moderation.models import Publication, PublicationState
 from app.modules.routes.models import RouteDraft, RouteVersion
+from app.modules.routes.service import RoutesService
 
 # 与 conftest 种的两个账号一致（conftest 里是字符串常量，这里用 UUID 方便落库）
 ADMIN_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -161,6 +162,8 @@ def _published_route(
     )
     db.add(version)
     db.flush()
+    # 公开读只认 routes 主表；造数据时必须把发布动作同步到主表。
+    RoutesService(db).sync_published_route(route_id=route_id, version=version)
     db.add(
         Publication(
             submission_id=uuid.uuid4(),
@@ -246,6 +249,7 @@ def test_unpublished_route_is_not_public(client: TestClient, db_session: Session
         select(Publication).where(Publication.route_id == gone)
     ).scalar_one()
     publication.state = PublicationState.UNPUBLISHED
+    RoutesService(db_session).mark_route_unpublished(route_id=gone)
     db_session.commit()
 
     body = client.get(ROUTES_API).json()
@@ -683,7 +687,7 @@ def test_scan_batch_cap_returns_continuation_cursor(
     """筛选极严、候选又多时，批次上限不能把剩余结果静默丢掉。"""
     for index in range(21):
         _published_route(db_session, title=f"历史路线 {index}", theme_tags=["历史"])
-    monkeypatch.setattr("app.modules.community.service._MAX_SCAN_BATCHES", 1)
+    monkeypatch.setattr("app.modules.discovery.service._MAX_SCAN_BATCHES", 1)
 
     first = client.get(ROUTES_API, params={"theme": "美食", "limit": 1})
     assert first.status_code == 200, first.text

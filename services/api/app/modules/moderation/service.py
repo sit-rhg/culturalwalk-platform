@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -982,6 +983,18 @@ class ModerationService:
             entity=publication,
         )
         return publication
+
+    # ===== 公开读（给 discovery 的只读投影） =====
+    def published_at_map(self, route_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+        return self.repo.published_at_map(list(route_ids))
+
+    def published_at_of(self, route_id: uuid.UUID) -> datetime | None:
+        published_at = self.repo.published_at_map([route_id]).get(route_id)
+        return _as_utc(published_at) if published_at is not None else None
+
+    def list_published_version_ids(self, route_id: uuid.UUID) -> list[uuid.UUID]:
+        """该路线曾正式发布过的版本 id；不暴露从未过审的草稿版本。"""
+        return self.repo.list_published_version_ids(route_id)
 
     # ===== 内部 =====
     def _load_task(self, task_id: uuid.UUID) -> ReviewTask:

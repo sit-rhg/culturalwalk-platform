@@ -196,6 +196,40 @@ class RoutesRepository:
         self.db.flush()
         return route
 
+    def list_public_route_rows(self) -> list[tuple[Route, RouteVersion, uuid.UUID | None]]:
+        """列出全部公开路线的主表行、当前版本与其草稿属主（只读投影原料）。"""
+        stmt = (
+            select(Route, RouteVersion, RouteDraft.owner_id)
+            .join(RouteVersion, RouteVersion.id == Route.current_version_id)
+            .outerjoin(RouteDraft, RouteDraft.id == RouteVersion.draft_id)
+            .where(
+                Route.status == RouteStatus.PUBLISHED,
+                Route.current_version_id.is_not(None),
+            )
+            .order_by(
+                Route.updated_at.desc(),
+                Route.created_at.desc(),
+                Route.id.desc(),
+            )
+        )
+        return [(route, version, owner_id) for route, version, owner_id in self.db.execute(stmt)]
+
+    def list_versions_for_route(
+        self, route_id: uuid.UUID, version_ids: list[uuid.UUID]
+    ) -> list[RouteVersion]:
+        """按给定 id 集合取某路线下的版本行，按时间/版本号倒序。"""
+        if not version_ids:
+            return []
+        stmt = (
+            select(RouteVersion)
+            .where(
+                RouteVersion.route_id == route_id,
+                RouteVersion.id.in_(version_ids),
+            )
+            .order_by(RouteVersion.created_at.desc(), RouteVersion.version_no.desc())
+        )
+        return list(self.db.scalars(stmt))
+
     def list_published_routes_by_author(
         self, *, author_id: uuid.UUID
     ) -> list[tuple[Route, RouteVersion]]:

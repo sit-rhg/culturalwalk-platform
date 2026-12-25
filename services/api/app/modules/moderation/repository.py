@@ -253,6 +253,32 @@ class ModerationRepository:
         )
         return self.db.scalars(stmt).first()
 
+    def published_at_map(self, route_ids: list[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+        """批量取路线当前 PUBLISHED 记录的发布时间；缺失的路线不放进结果。"""
+        if not route_ids:
+            return {}
+        stmt = select(Publication.route_id, Publication.published_at).where(
+            Publication.route_id.in_(route_ids),
+            Publication.state == PublicationState.PUBLISHED,
+        )
+        result: dict[uuid.UUID, datetime] = {}
+        for route_id, published_at in self.db.execute(stmt):
+            if published_at is not None and route_id not in result:
+                result[route_id] = published_at
+        return result
+
+    def list_published_version_ids(self, route_id: uuid.UUID) -> list[uuid.UUID]:
+        """一条路线曾正式发布过的版本 id（含历史下线/重发版本，去重）。"""
+        stmt = (
+            select(Publication.version_id)
+            .where(
+                Publication.route_id == route_id,
+                Publication.version_id.is_not(None),
+            )
+            .distinct()
+        )
+        return [version_id for version_id in self.db.scalars(stmt) if version_id is not None]
+
     def page_publications(
         self,
         *,
