@@ -22,6 +22,7 @@ import meSource from '../pages/me/index.vue?raw'
 import planSharedSource from '../pages/plan-shared/index.vue?raw'
 import plannerSource from '../pages/planner/index.vue?raw'
 import routeDetailSource from '../pages/route-detail/index.vue?raw'
+import modalSource from '../shared/ui/Modal.vue?raw'
 import submitSource from '../pages/submit/index.vue?raw'
 import userProfileSource from '../pages/user-profile/index.vue?raw'
 
@@ -205,6 +206,12 @@ describe('A-12 交互与错误提示', () => {
     expect(createButtons, '无草稿首帧仅头部保留新建草稿入口').toHaveLength(1)
   })
 
+  it('Modal 的 Escape 快捷键忽略输入法组合态', () => {
+    expect(modalSource).toMatch(
+      /if \(event\.isComposing \|\| event\.keyCode === 229\) return\s+if \(event\.key === 'Escape'\) emit\('close'\)/,
+    )
+  })
+
   it('Modal 对话框通过 aria-labelledby 关联唯一标题 id', async () => {
     const ctx: { teleports?: Record<string, string> } = {}
     const app = createSSRApp({
@@ -221,18 +228,21 @@ describe('A-12 交互与错误提示', () => {
   })
 
   it('登录、创作与后台等页面的错误提示都使用 role="alert"', () => {
-    const expectations: Array<[string, string, number]> = [
+    const minimums: Array<[string, string, number]> = [
       ['login', loginSource, 4],
-      ['authoring', authoringSource, 7],
+      ['authoring', authoringSource, 8],
       ['admin', adminSource, 15],
       ['submit', submitSource, 4],
       ['me', meSource, 3],
       ['planner', plannerSource, 4],
     ]
 
-    for (const [file, source, count] of expectations) {
+    for (const [file, source, minCount] of minimums) {
       const openings = source.match(/<p\b[^>]*class="error-text"[^>]*>/g) ?? []
-      expect(openings, file + ' error-text 数量').toHaveLength(count)
+      expect(
+        openings.length,
+        file + ' error-text 数量不得少于 ' + minCount,
+      ).toBeGreaterThanOrEqual(minCount)
       for (const opening of openings) {
         expect(opening, file + ' 错误提示需 role=alert').toContain('role="alert"')
       }

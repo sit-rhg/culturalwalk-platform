@@ -841,7 +841,7 @@ onBeforeUnmount(() => draftLoader.cancel())
                   重试同步
                 </button>
               </div>
-              <p v-if="coverError" class="error-text">{{ coverError }}</p>
+              <p v-if="coverError" class="error-text" role="alert">{{ coverError }}</p>
               <div class="field">
                 <label class="label" for="meta-title">路线标题</label>
                 <input
