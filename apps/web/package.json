@@ -12,6 +12,7 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:map": "playwright test --config playwright.map.config.ts",
     "gen": "node ../../packages/contracts/gen.mjs"
   },
   "dependencies": {
