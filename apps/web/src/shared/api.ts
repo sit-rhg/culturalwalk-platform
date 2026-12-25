@@ -144,7 +144,18 @@ export const REQUEST_TIMEOUT_MS = 15_000
  * - 调用方传了 init.signal → 把它的 abort 转发进来，且不会被误判成超时；
  * - 无论哪条路结束都清掉计时器与监听，组件卸载后不留悬挂请求。
  */
-async function send<T>(path: string, init: RequestOptions, token: string | null): Promise<T> {
+export interface ApiResponseMeta<T> {
+  data: T | null
+  status: number
+  etag: string | null
+  notModified: boolean
+}
+
+async function sendRaw<T>(
+  path: string,
+  init: RequestOptions,
+  token: string | null,
+): Promise<ApiResponseMeta<T>> {
   const controller = new AbortController()
   const external = init.signal
   let timedOut = false
@@ -167,7 +178,11 @@ async function send<T>(path: string, init: RequestOptions, token: string | null)
       headers: buildHeaders(init, token),
       signal: controller.signal,
     })
-    return await parseBody<T>(res)
+    const etag = res.headers.get('ETag')
+    if (res.status === 304) {
+      return { data: null, status: 304, etag, notModified: true }
+    }
+    return { data: await parseBody<T>(res), status: res.status, etag, notModified: false }
   } catch (error) {
     if (timedOut) {
       throw new ApiError(408, 'TIMEOUT', '请求超时（15 秒），请稍后重试')
@@ -265,7 +280,10 @@ async function refreshAccessToken(failedToken: string | null): Promise<string> {
   }
 }
 
-export async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
+async function requestWithMeta<T>(
+  path: string,
+  init: RequestOptions = {},
+): Promise<ApiResponseMeta<T>> {
   const method = (init.method ?? 'GET').toUpperCase()
 
   if (USE_MOCK || init.forceMock) {
@@ -273,9 +291,10 @@ export async function request<T>(path: string, init: RequestOptions = {}): Promi
     const query = new URLSearchParams(search ?? '')
     const body = init.body ? JSON.parse(String(init.body)) : undefined
     try {
-      return await handleMock<T>(method, pathname, query, body, accessToken, {
+      const data = await handleMock<T>(method, pathname, query, body, accessToken, {
         demo: Boolean(init.forceMock),
       })
+      return { data, status: 200, etag: null, notModified: false }
     } catch (error) {
       if (error instanceof MockError) {
         throw new ApiError(error.status, error.code, error.message)
@@ -286,7 +305,7 @@ export async function request<T>(path: string, init: RequestOptions = {}): Promi
 
   const sentToken = accessToken
   try {
-    return await send<T>(path, init, sentToken)
+    return await sendRaw<T>(path, init, sentToken)
   } catch (error) {
     // 登录/注册/刷新自己返回的 401 是业务结果（密码错、刷新令牌过期），
     // 不能再拿去换令牌：否则 INVALID_CREDENTIALS 会被换成「登录已失效」。
@@ -294,12 +313,23 @@ export async function request<T>(path: string, init: RequestOptions = {}): Promi
     const expired = error instanceof ApiError && error.status === 401
     if (!expired || isAuthEntry) throw error
     const fresh = await refreshAccessToken(sentToken)
-    return send<T>(path, init, fresh)
+    return sendRaw<T>(path, init, fresh)
   }
+}
+
+export async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
+  const meta = await requestWithMeta<T>(path, init)
+  if (meta.notModified) {
+    throw new ApiError(304, 'UNKNOWN', '请求失败（304）')
+  }
+  return meta.data as T
 }
 
 export const api = {
   get: <T>(path: string, init?: RequestInit) => request<T>(path, init),
+  /** 需要读取 ETag 或把 304 当作正常结果的 GET；其余请求仍走普通 api.get */
+  getWithMeta: <T>(path: string, init?: RequestInit) =>
+    requestWithMeta<T>(path, { ...init, method: 'GET' }),
   /** options.idempotencyKey：同一次提交意图重试时复用同一个键，后端才会去重 */
   post: <T>(path: string, body?: unknown, options?: { idempotencyKey?: string }) =>
     request<T>(path, {
