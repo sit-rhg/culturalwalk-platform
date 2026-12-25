@@ -5,6 +5,7 @@ import { computed, onMounted, ref } from 'vue'
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError } from '@/api/adapters'
 import { fetchMyDrafts, submitDraft, withdrawDraft } from '@/api/endpoints'
+import RouteCover from '@/modules/route-cover/index.vue'
 import { api } from '@/shared/api'
 import { draftStateLabel, shortDate } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
@@ -16,6 +17,7 @@ import {
   canSubmit,
   canWithdraw,
   draftCostLabel,
+  draftCoverUrl,
   latestReviewReason,
   markSubmitted,
   markWithdrawn,
@@ -33,6 +35,10 @@ const loading = ref(true)
 const listError = ref('')
 const successText = ref('')
 const reviewReason = ref<string | null>(null)
+
+const draftCovers = computed<Record<string, string | null>>(() =>
+  Object.fromEntries(drafts.value.map((draft) => [draft.id, draftCoverUrl(draft)])),
+)
 
 const details = ref<Record<string, RouteDraftDetail>>({})
 const detailLoading = ref<Record<string, boolean>>({})
@@ -206,6 +212,14 @@ onMounted(() => {
         <div class="draft-grid">
           <article v-for="draft in drafts" :key="draft.id" class="card draft-card">
             <div class="draft-head">
+              <RouteCover
+                v-if="draftCovers[draft.id]"
+                :id="draft.id"
+                :title="draft.title"
+                :tags="draft.theme_tags ?? []"
+                :cover-url="draftCovers[draft.id]"
+                class="draft-cover"
+              />
               <h3 class="draft-title">{{ draft.title }}</h3>
               <span class="badge" :class="stateTone(stateOf(draft))">
                 {{ draftStateLabel(draft.state) }}
@@ -355,6 +369,13 @@ onMounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+}
+
+.draft-cover {
+  width: 64px;
+  height: 44px;
+  border-radius: 8px;
+  flex-shrink: 0;
 }
 
 .draft-title {
