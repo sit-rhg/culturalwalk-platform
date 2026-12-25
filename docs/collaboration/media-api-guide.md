@@ -21,8 +21,8 @@
     |-- POST upload_url (multipart) -->| 验签 + 校验大小/魔数，写入隔离区     | 免登录；原样提交 fields + file
     |<-- 204 --------------------------|                                     |
     |                                  |                                     |
-    |-- POST /media/{id}/complete ---->| 状态切到扫描队列                     | 需登录 + Idempotency-Key
-    |<-- 202 {scan_state: pending} ----|                                     |
+    |-- POST /media/{id}/complete ---->| 状态切到扫描队列（pending→scanning）  | 需登录 + Idempotency-Key
+    |<-- 202 {scan_state: scanning} ---|                                     |
     |                                  |                                     |
     |                                  |-- worker 扫描（自动/常驻/单次）       | 解码、去 EXIF、生成缩略图
     |                                  |   通过：zone=clean, scan_state=clean | 失败：rejected，删除隔离区文件
@@ -107,7 +107,7 @@ Authorization: Bearer <access_token>
 Idempotency-Key: 6e9d3d7b-1e76-4f4a-9f4e-3d1c0b9a8e7f
 ```
 
-返回 `202`，`MediaAsset` 中 `scan_state` 为 `pending` 或 `scanning`。之后：
+返回 `202`：首次调用会把 `MediaAsset.scan_state` 从 `pending` 置为 `scanning`（已处于 `scanning`/`clean` 的重复调用原样返回 `202`，不会退回 `pending`）。之后：
 
 - 后台 worker 常驻时自动扫描；
 - 测试/脚本可调用 `python scripts/media_scan_worker.py --once` 或直接 `worker.run_once()`；
@@ -221,11 +221,15 @@ Content-Type: application/json
 | HTTP | code | 触发场景 | 前端处理 |
 | --- | --- | --- | --- |
 | 401 | `UNAUTHORIZED` | 未登录/令牌失效（intent、complete、GET 媒体状态、草稿接口） | 走统一刷新/登录流程 |
+| 403 | `MEDIA_FORBIDDEN` | 查看或确认他人媒体（`GET /media/{id}`、`complete`） | 只操作当前登录用户自己的资产 |
 | 403 | `MEDIA_INVALID_SIGNATURE` | 上传票据字段被改、签名不匹配 | 重新调用 `intent`，不要重试旧票 |
-| 403 | `MEDIA_UPLOAD_EXPIRED` | 票据过期 | 重新 `intent` |
+| 403 | `MEDIA_UPLOAD_EXPIRED` | 本地 `/media/upload` 验签时票据已过期 | 重新 `intent` |
 | 404 | `MEDIA_NOT_FOUND` | 媒体不存在、已软删、未通过扫描、对象缺失，或公开读图对象非 clean | 提示图片不可用；草稿里按无图处理 |
 | 404 | `NOT_FOUND` | 当前为 `s3` 后端却调用本地 `/media/upload` | 检查 `upload_url`，不要硬编码上传地址 |
 | 409 | `MEDIA_ALREADY_UPLOADED` | 同一票据已上传；资产已不是 `PENDING`/`quarantine` | 查询 `/media/{id}`；不要重复上传 |
+| 409 | `MEDIA_REJECTED` | 已拒绝的媒体再次调用 `complete` | 重新选图并 `intent`，不要复用旧资产 |
+| 409 | `MEDIA_UPLOAD_EXPIRED` | `intent` 幂等重放或 `complete` 时票据已过期 | 重新 `intent` |
+| 409 | `MEDIA_INTENT_DELETED` | 旧 `Idempotency-Key` 命中已软删的 intent | 换一个新的 `Idempotency-Key` 重新 `intent` |
 | 409 | `MEDIA_NOT_CLEAN` | 直接调用底层引用校验时图片未 clean（草稿接口会包装成 422，见下） | 等扫描完成或更换图片 |
 | 409 | `MEDIA_IN_USE` | 删除被自己草稿封面/节点引用的图片 | 先移除引用再删 |
 | 413 | `MEDIA_TOO_LARGE` | 文件超过票据签名的 `size`、超过 10MB，或请求体明显超限 | 前端选图时提示大小上限；不要只改 `size` 字段 |
