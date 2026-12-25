@@ -26,6 +26,7 @@ import {
 type Comment = Schemas['Comment']
 type Notification = Schemas['Notification']
 type Place = Schemas['Place']
+type PlaceDetail = Schemas['PlaceDetail']
 type PlanInput = Schemas['PlanInput']
 type ReviewTask = Schemas['ReviewTask']
 type RouteDraft = Schemas['RouteDraft']
@@ -180,6 +181,39 @@ interface Ctx {
 
 type Handler = (ctx: Ctx, params: Record<string, string>) => unknown | Promise<unknown>
 
+function qaKeywords(question: string): string[] {
+  const compact = question.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+  if (compact.length < 2) return []
+  const found = new Set<string>()
+  for (let index = 0; index < compact.length - 1; index += 1) {
+    found.add(compact.slice(index, index + 2))
+  }
+  return [...found]
+}
+
+function trustedQaFacts(place: PlaceDetail): Schemas['PlaceFact'][] {
+  return (place.facts ?? []).filter(
+    (fact) =>
+      (fact.confidence === 'verified' || fact.confidence === 'likely') &&
+      (fact.sources?.length ?? 0) > 0,
+  )
+}
+
+function matchQaFacts(place: PlaceDetail, question: string): Schemas['PlaceFact'][] {
+  const keywords = qaKeywords(question)
+  if (!keywords.length) return []
+  return trustedQaFacts(place)
+    .map((fact, index) => {
+      const claim = fact.claim.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+      const score = keywords.reduce((total, keyword) => total + Number(claim.includes(keyword)), 0)
+      return { fact, index, score }
+    })
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, 3)
+    .map((item) => item.fact)
+}
+
 const table: Array<[string, string, Handler]> = [
   ['POST', '/auth/register', ({ body }) => {
     const username = String(body.username ?? '').trim()
@@ -272,6 +306,30 @@ const table: Array<[string, string, Handler]> = [
     }
     place.facts = [...(place.facts ?? []), fact]
     return fact
+  }],
+
+  ['POST', '/places/:place_id/qa', ({ body }, params) => {
+    const place = Object.hasOwn(PLACE_MAP, params.place_id) ? PLACE_MAP[params.place_id] : undefined
+    if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
+    const question = String(body.question ?? '').trim()
+    if (question.length < 2 || question.length > 120) {
+      throw new MockError(422, 'VALIDATION_FAILED', '问题需为 2–120 个字')
+    }
+    const citations = matchQaFacts(place, question)
+    if (!citations.length) {
+      return {
+        answer: '现有已核实文献暂未记载该问题相关史实。',
+        citations: [],
+        grounded: false,
+        degraded: false,
+      }
+    }
+    return {
+      answer: '根据本站已核实史料：' + citations.map((fact) => fact.claim).join('；'),
+      citations,
+      grounded: true,
+      degraded: false,
+    }
   }],
 
   ['GET', '/routes', ({ query }) => {
