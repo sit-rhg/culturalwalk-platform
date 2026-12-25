@@ -84,7 +84,7 @@ def test_scan_clean_strips_exif_and_writes_thumbnail(
         assert out.scan_state == "clean"
         assert out.width == 640
         assert out.height == 480
-        assert out.url is not None and "/clean/" in out.url
+        assert out.url == f"/api/v1/media/{asset.id}/file"
 
         assert not store.exists(original_key)
         clean_key = next(iter(_keys(store, "clean")))

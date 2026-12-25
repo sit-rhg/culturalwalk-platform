@@ -2309,6 +2309,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/media/{media_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取已扫描通过的公开媒体文件
+         * @description 公开端点（`security: []`），只放行已扫描通过、仍在 clean/ 下的媒体；
+         *     隔离区、已删除、不存在或对象缺失统一返回 404，避免探测资产存在性。
+         *     `variant=thumb` 读取扫描生成的 WebP 缩略图，默认返回原图。
+         */
+        get: {
+            parameters: {
+                query?: {
+                    variant?: "original" | "thumb";
+                };
+                header?: never;
+                path: {
+                    media_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 图片二进制内容 */
+                200: {
+                    headers: {
+                        /** @description public, max-age=31536000, immutable */
+                        "Cache-Control"?: string;
+                        /** @description nosniff */
+                        "X-Content-Type-Options"?: string;
+                        /** @description inline */
+                        "Content-Disposition"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/jpeg": string;
+                        "image/png": string;
+                        "image/webp": string;
+                    };
+                };
+                404: components["responses"]["NotFound"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/{media_id}": {
         parameters: {
             query?: never;

@@ -222,7 +222,7 @@ def test_get_permissions_and_url_visibility(
     cleaned = client.get(f"{BASE}/{asset_id}", headers=_headers(me))
     assert cleaned.json()["zone"] == "clean"
     assert cleaned.json()["scan_state"] == "clean"
-    assert cleaned.json()["url"].startswith("http://localhost:9000/culturalwalk/")
+    assert cleaned.json()["url"] == f"/api/v1/media/{asset_id}/file"
 
 
 def test_intent_replay_after_complete_does_not_hand_out_a_writable_ticket(
