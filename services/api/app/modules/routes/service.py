@@ -329,6 +329,13 @@ class RoutesService:
 
         snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
         is_author = route.author_id is not None and route.author_id == owner_id
+        cover_asset_id: uuid.UUID | None = None
+        if is_author:
+            # 与发现页/公开详情保持同一解析顺序：主表列优先，历史快照回退。
+            # fork 会把封面引用带回可编辑草稿，必须先确认它仍属于作者且可引用，
+            # 否则后续发布校验或页面展示会与线上封面不一致。
+            cover_asset_id = _cover_id(route, snapshot)
+            self._check_cover_asset(cover_asset_id, owner_id)
         if is_author:
             channel = (
                 route.channel
@@ -346,7 +353,7 @@ class RoutesService:
             summary=_route_summary(snapshot.get("summary"), None),
             # 只有原作者 fork 才保留封面；非作者 fork 复制的是自己的新路线，
             # 不能把别人上传的媒体编号带进自己的路线（发布时无法通过归属校验）。
-            cover_asset_id=(_snapshot_uuid(snapshot.get("cover_asset_id")) if is_author else None),
+            cover_asset_id=cover_asset_id,
             theme_tags=_route_tags(snapshot.get("theme_tags"), None),
             duration_minutes=_snapshot_duration(snapshot.get("duration_minutes")),
             audience=_snapshot_audience(snapshot.get("audience")),
@@ -728,6 +735,9 @@ class RoutesService:
         draft = self.repo.get(draft_id)
         if draft is None:
             raise NotFound("草稿不存在", code="DRAFT_NOT_FOUND")
+        # 冻结是提交审核/发布的最后一道内容闸门：封面必须在冻结时就仍可引用，
+        # 不能把一个已失效的引用写进不可变版本里，等到发布或读取时才暴露。
+        self._check_cover_asset(draft.cover_asset_id, draft.owner_id)
         snapshot = self._snapshot(draft)
         content_hash = _content_hash(snapshot)
         for _ in range(_FREEZE_ATTEMPTS):
@@ -1085,7 +1095,7 @@ class RoutesService:
         cover_by_route: dict[uuid.UUID, uuid.UUID | None] = {}
         for route, version in rows:
             snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
-            cover_id = route.cover_asset_id or _snapshot_uuid(snapshot.get("cover_asset_id"))
+            cover_id = _cover_id(route, snapshot)
             cover_by_route[route.id] = cover_id
             if cover_id is not None:
                 cover_ids.append(cover_id)
@@ -1223,7 +1233,7 @@ class RoutesService:
             duration: int | None = raw_duration
         else:
             duration = route.duration_minutes
-        cover_id = route.cover_asset_id or _snapshot_uuid(snapshot.get("cover_asset_id"))
+        cover_id = _cover_id(route, snapshot)
         return PublicRouteRow(
             route_id=route.id,
             version_id=version.id,
@@ -1336,6 +1346,11 @@ class RoutesService:
             # 不是 404：草稿 ID 可能是别人分享出来的，明确告诉他无权访问更安全。
             raise Forbidden("只能操作自己的草稿", code="DRAFT_FORBIDDEN")
         return draft
+
+
+def _cover_id(route: Route, snapshot: dict[str, Any]) -> uuid.UUID | None:
+    """线上封面解析的唯一顺序：主表当前列优先，历史快照缺列时才回退。"""
+    return route.cover_asset_id or _snapshot_uuid(snapshot.get("cover_asset_id"))
 
 
 def _snapshot_uuid(raw: Any) -> uuid.UUID | None:

@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.errors import ValidationFailed
 from app.modules.media.models import MediaAsset, MediaZone, ScanState
 from app.modules.routes.models import DraftState, RouteDraft, RouteVersion
 from app.modules.routes.service import RoutesService
@@ -318,3 +319,31 @@ def test_create_with_malformed_cover_is_422(
     response = _create(client, user_headers, cover_asset_id=cover_value)
 
     assert response.status_code == 422, response.text
+
+
+def test_freeze_rejects_unusable_or_foreign_cover(db_session: Session) -> None:
+    """冻结是内容闸门：失效/隔离/他人封面不能写进不可变版本。"""
+    bad_ids = [
+        uuid.uuid4(),
+        _add_asset(db_session, zone=MediaZone.QUARANTINE, scan_state=ScanState.SCANNING),
+        _add_asset(db_session, owner_id=ADMIN_ID),
+    ]
+    for bad_id in bad_ids:
+        draft = RouteDraft(
+            owner_id=USER_ID,
+            title="封面失效的草稿",
+            cover_asset_id=bad_id,
+            state=DraftState.EDITING,
+            lock_version=1,
+        )
+        db_session.add(draft)
+        db_session.flush()
+
+        with pytest.raises(ValidationFailed) as raised:
+            RoutesService(db_session).freeze_version(draft_id=draft.id, actor_id=USER_ID)
+
+        assert raised.value.code == "VALIDATION_FAILED"
+        assert raised.value.details == [
+            {"field": "cover_asset_id", "reason": "媒体不存在、尚未通过扫描，或无权引用"}
+        ]
+        assert db_session.query(RouteVersion).filter_by(draft_id=draft.id).count() == 0
