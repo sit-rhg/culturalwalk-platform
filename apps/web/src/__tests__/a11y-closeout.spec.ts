@@ -185,6 +185,26 @@ describe('A-12 交互与错误提示', () => {
     expect(source).toContain('新建草稿')
   })
 
+  it('authoring 有草稿但未选中时全页只有一个「新建草稿」按钮', async () => {
+    const source = authoringSource
+
+    expect(source).toMatch(
+      /const showHeaderCreate = computed\([\s\S]*?drafts\.value\.length === 0[\s\S]*?detail\.value !== null[\s\S]*?createOpen\.value[\s\S]*?\)/,
+    )
+    expect(source).toMatch(
+      /<button\s+v-if="showHeaderCreate"\s+class="btn small"\s+type="button"\s+@click="toggleCreate"\s*>\s*\{\{\s*createOpen \? '收起' : '新建草稿'\s*\}\}\s*<\/button>/,
+    )
+    expect(source).toMatch(
+      /<button\s+v-if="drafts\.length > 0"\s+class="btn ghost small"\s+type="button"\s+@click="createOpen = true"\s*>\s*新建草稿\s*<\/button>/,
+    )
+
+    updateCachedUser(testUser)
+    const { default: Authoring } = await import('@/pages/authoring/index.vue')
+    const html = await renderPage(Authoring, '/authoring')
+    const createButtons = html.match(/<button\b[^>]*>[^<]*新建草稿[^<]*<\/button>/g) ?? []
+    expect(createButtons, '无草稿首帧仅头部保留新建草稿入口').toHaveLength(1)
+  })
+
   it('Modal 对话框通过 aria-labelledby 关联唯一标题 id', async () => {
     const ctx: { teleports?: Record<string, string> } = {}
     const app = createSSRApp({
