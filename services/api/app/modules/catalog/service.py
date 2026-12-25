@@ -85,6 +85,21 @@ def _clean(value: str | None) -> str | None:
     return value.strip() or None
 
 
+def _fact_ids_from_raw(raw_ids: Iterable[str]) -> tuple[uuid.UUID, ...]:
+    """审计 object_id 是字符串；只把合法 UUID 传给 catalog 的 UUID 字段过滤。"""
+    fact_ids: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for raw_id in raw_ids:
+        try:
+            fact_id = uuid.UUID(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if fact_id not in seen:
+            seen.add(fact_id)
+            fact_ids.append(fact_id)
+    return tuple(fact_ids)
+
+
 @dataclass(frozen=True)
 class VerifiedPlaceFactView:
     """跨模块只读事实视图：屏蔽 ORM 模型，保留价格估算与溯源所需字段。"""
@@ -516,11 +531,20 @@ class CatalogService:
             if status == "pending"
             else (FactConfidence.VERIFIED, FactConfidence.LIKELY)
         )
+        submitter_fact_ids: tuple[uuid.UUID, ...] = ()
+        if cleaned_q:
+            raw_ids = audit.AuditService(self.db).match_latest_actor_object_ids(
+                object_type="place_fact",
+                actions=AUDIT_CONTRIBUTE_ACTIONS,
+                q=cleaned_q,
+            )
+            submitter_fact_ids = _fact_ids_from_raw(raw_ids)
         rows = self.repo.list_facts_for_moderation(
             confidences=confidences,
             q=cleaned_q,
             after=after,
             limit=limit + 1,
+            submitter_fact_ids=submitter_fact_ids,
         )
         page_rows = rows[:limit]
         has_more = len(rows) > limit
