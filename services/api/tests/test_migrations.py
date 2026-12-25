@@ -23,24 +23,35 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.core import config as app_config
 from app.core.db import Base
-from app.modules.audit import models as audit_models  # noqa: F401  注册全部元数据
-from app.modules.catalog import models as catalog_models  # noqa: F401
-from app.modules.community import models as community_models  # noqa: F401
-from app.modules.identity import models as identity_models  # noqa: F401
-from app.modules.media import models as media_models  # noqa: F401
-from app.modules.moderation import models as moderation_models  # noqa: F401
-from app.modules.notifications import models as notifications_models  # noqa: F401
-from app.modules.planner import models as planner_models  # noqa: F401
-from app.modules.routes import models as routes_models  # noqa: F401
+from app.modules.audit import models as audit_models  # 注册全部元数据
+from app.modules.catalog import models as catalog_models
+from app.modules.community import models as community_models
+from app.modules.identity import models as identity_models
+from app.modules.media import models as media_models
+from app.modules.moderation import models as moderation_models
+from app.modules.notifications import models as notifications_models
+from app.modules.planner import models as planner_models
+from app.modules.routes import models as routes_models
 
 API_DIR = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIR = API_DIR / "migrations"
+_MODEL_MODULES = {
+    "audit": audit_models,
+    "catalog": catalog_models,
+    "community": community_models,
+    "identity": identity_models,
+    "media": media_models,
+    "moderation": moderation_models,
+    "notifications": notifications_models,
+    "planner": planner_models,
+    "routes": routes_models,
+}
 
 # planner 表仍单独断言一次，保证该模块的核心表不会从迁移链中丢失。
 _PLANNER_TABLES = {
@@ -89,7 +100,9 @@ def _static_migration_graph(
             else:
                 continue
             names = {target.id for target in targets}
-            if not names:
+            if not names & {"revision", "down_revision"}:
+                # 只关心迁移头字段；其余顶层赋值可能是模块常量、callable 或 import 结果，
+                # 不该因为不是字面量而让静态守卫误报。
                 continue
             literal = _literal_migration_value(path, value)
             if "revision" in names:
@@ -197,6 +210,46 @@ def test_static_migration_graph_catches_double_head_and_duplicate_revision(
     )
     _, duplicates = _static_migration_graph(versions)
     assert duplicates == ["0002_left"]
+
+
+def test_static_migration_graph_ignores_unrelated_top_level_assignments(
+    tmp_path: Path,
+) -> None:
+    versions = tmp_path / "versions"
+    versions.mkdir()
+    (versions / "0001_base.py").write_text(
+        'revision: str = "0001_base"\n'
+        "down_revision = None\n"
+        "metadata = object()\n"
+        'revision_notes = {"revision": "not-a-header"}\n'
+        "unrelated_note: object = object()\n",
+        encoding="utf-8",
+    )
+    entries, duplicates = _static_migration_graph(versions)
+    assert entries == [("0001_base", ())]
+    assert duplicates == []
+
+
+def test_all_model_modules_are_registered_in_metadata() -> None:
+    """新增 app/modules/*/models.py 时必须同步注册，否则全库 compare_metadata 会漏表。"""
+    discovered = {path.parent.name for path in (API_DIR / "app" / "modules").glob("*/models.py")}
+    assert discovered == set(_MODEL_MODULES), (
+        f"模型模块注册不全：仓库有 {sorted(discovered)}，已注册 {sorted(_MODEL_MODULES)}"
+    )
+    assert all(module.__name__.endswith(".models") for module in _MODEL_MODULES.values())
+
+
+def test_expression_and_partial_indexes_exist(upgraded_engine: Engine) -> None:
+    """compare_metadata 在 SQLite 上会跳过表达式索引，单独从 sqlite_master 确认真实存在。"""
+    with upgraded_engine.connect() as connection:
+        names = set(
+            connection.scalars(text("SELECT name FROM sqlite_master WHERE type = 'index'")).all()
+        )
+    assert {
+        "uq_users_username_lower",
+        "uq_users_email_lower",
+        "uq_publications_route_published",
+    } <= names
 
 
 def test_agent_step_index_comes_from_migration(upgraded_engine: Engine) -> None:

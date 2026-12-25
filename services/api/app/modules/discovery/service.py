@@ -391,9 +391,12 @@ class DiscoveryService:
         community_favorites = [
             (row, favorite_counts.get(row.route_id, 0)) for row in community_rows
         ]
+        # 两个榜单一起批一次：互动计数、作者名和封面 URL 都只查一次。
+        summaries = self._summaries(favorites + community_favorites)
+        featured_count = len(favorites)
         return HomeResponse(
-            featured_official=self._summaries(favorites),
-            trending_community=self._summaries(community_favorites),
+            featured_official=summaries[:featured_count],
+            trending_community=summaries[featured_count:],
             themes=themes,
             topics=topics,
         )
