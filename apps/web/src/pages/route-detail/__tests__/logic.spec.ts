@@ -5,10 +5,14 @@ import type { Schemas } from '@/api/types'
 import {
   amapMarkerUrl,
   buildMapPins,
+  buildPlanDayPins,
   confidenceTone,
   dayLabel,
+  extractDayPolylines,
+  findEntryByPinIndex,
   projectPoints,
   startTimeLabel,
+  type PlanDayItem,
 } from '../logic'
 
 type PlaceDetail = Schemas['PlaceDetail']
@@ -82,6 +86,151 @@ describe('buildMapPins', () => {
 
   it('没有坐标的节点全部跳过时返回空数组', () => {
     expect(buildMapPins([item({ place: undefined })])).toEqual([])
+  })
+
+  it('带出 key/lat/lon/crs/district 元数据并跳过非有限坐标', () => {
+    const pins = buildMapPins([
+      item({
+        position: 1,
+        place: place({ id: 'p-a', name: '岳麓书院', crs: 'GCJ-02', district: '岳麓区' }),
+      }),
+      item({ position: 2, place: place({ id: 'p-bad', name: '坏点1', lat: Number.NaN }) }),
+      item({
+        position: 3,
+        place: place({ id: 'p-bad2', name: '坏点2', lon: Number.POSITIVE_INFINITY }),
+      }),
+      item({
+        position: 4,
+        place: place({ id: 'p-b', name: '爱晚亭', lat: 28.1834, lon: 112.9442 }),
+      }),
+    ])
+    expect(pins.map((pin) => pin.index)).toEqual([1, 4])
+    expect(pins.map((pin) => pin.key)).toEqual(['p-a', 'p-b'])
+    expect(pins[0]).toMatchObject({
+      name: '岳麓书院',
+      key: 'p-a',
+      lat: 28.1855,
+      lon: 112.9513,
+      crs: 'GCJ-02',
+      district: '岳麓区',
+    })
+    expect(pins[1].crs).toBeNull()
+    expect(pins[1].district).toBeNull()
+  })
+})
+
+describe('findEntryByPinIndex', () => {
+  it('只按原始下标精确匹配，不用过滤后数组位置兜底', () => {
+    const entries = [
+      { idx: 0, marker: 'm0' },
+      { idx: 2, marker: 'm2' },
+    ]
+    expect(findEntryByPinIndex(entries, 2)).toBe(entries[1])
+    // 下标 1 在原始 pins 里存在但对应点无效：不能误命中 markerEntries[1]
+    expect(findEntryByPinIndex(entries, 1)).toBeUndefined()
+    expect(findEntryByPinIndex(entries, null)).toBeUndefined()
+    expect(findEntryByPinIndex([], 0)).toBeUndefined()
+  })
+})
+
+function planItem(partial: Partial<PlanDayItem>): PlanDayItem {
+  return {
+    order: 1,
+    stay_minutes: 60,
+    transport: 'walk',
+    place: place({}),
+    ...partial,
+  } as PlanDayItem
+}
+
+describe('buildPlanDayPins', () => {
+  it('按 order 生成序号，带出坐标/CRS/区县并跳过缺坐标节点', () => {
+    const pins = buildPlanDayPins([
+      planItem({ order: 2, place: place({ id: 'p-b', name: '爱晚亭', lat: 28.1834, lon: 112.9442 }) }),
+      planItem({ order: 3, place: undefined }),
+      planItem({ order: 5, place: place({ id: 'p-c', name: '橘子洲', lat: Number.NaN, lon: 112.96 }) }),
+      planItem({
+        order: 1,
+        place: place({ id: 'p-a', name: '岳麓书院', crs: 'GCJ-02', district: '岳麓区' }),
+      }),
+    ])
+    expect(pins.map((pin) => pin.index)).toEqual([2, 1])
+    expect(pins.map((pin) => pin.key)).toEqual(['p-b', 'p-a'])
+    expect(pins[1]).toMatchObject({
+      name: '岳麓书院',
+      lat: 28.1855,
+      lon: 112.9513,
+      crs: 'GCJ-02',
+      district: '岳麓区',
+    })
+    for (const pin of pins) {
+      expect(Number.isFinite(pin.x)).toBe(true)
+      expect(Number.isFinite(pin.y)).toBe(true)
+      expect(pin.x).toBeGreaterThanOrEqual(0)
+      expect(pin.x).toBeLessThanOrEqual(100)
+    }
+  })
+
+  it('order 缺失时按当天顺序兜底编号', () => {
+    const pins = buildPlanDayPins([
+      planItem({ order: undefined, place: place({ id: 'p-a' }) }),
+      planItem({ order: undefined, place: place({ id: 'p-b', lat: 28.1834, lon: 112.9442 }) }),
+    ])
+    expect(pins.map((pin) => pin.index)).toEqual([1, 2])
+  })
+
+  it('没有可用坐标时返回空数组', () => {
+    expect(buildPlanDayPins([])).toEqual([])
+    expect(buildPlanDayPins([planItem({ place: undefined })])).toEqual([])
+  })
+})
+
+describe('extractDayPolylines', () => {
+  it('提取 leg_from_prev.polyline，过滤非法点和不足两点的段', () => {
+    const lines = extractDayPolylines([
+      planItem({ leg_from_prev: null }),
+      planItem({
+        leg_from_prev: {
+          polyline: [
+            [28.1855, 112.9513],
+            [28.1834, 112.9442],
+          ],
+        } as PlanDayItem['leg_from_prev'],
+      }),
+      planItem({ leg_from_prev: undefined }),
+      planItem({
+        leg_from_prev: {
+          polyline: [
+            [28.1, 112.9],
+            [Number.NaN, 112.9],
+            [28.2],
+          ],
+        } as PlanDayItem['leg_from_prev'],
+      }),
+      planItem({
+        leg_from_prev: {
+          polyline: [
+            [28.2, 112.9],
+            [28.3, 112.95],
+            [Number.POSITIVE_INFINITY, 113],
+          ],
+        } as PlanDayItem['leg_from_prev'],
+      }),
+    ])
+    expect(lines).toEqual([
+      [
+        [28.1855, 112.9513],
+        [28.1834, 112.9442],
+      ],
+      [
+        [28.2, 112.9],
+        [28.3, 112.95],
+      ],
+    ])
+  })
+
+  it('空列表返回空数组', () => {
+    expect(extractDayPolylines([])).toEqual([])
   })
 })
 

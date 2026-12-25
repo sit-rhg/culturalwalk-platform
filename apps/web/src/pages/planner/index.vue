@@ -26,6 +26,8 @@ import Icon, { type IconName } from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
 import PlannerForm from '@/modules/planner-form/index.vue'
+import RouteMap from '@/pages/route-detail/RouteMap.vue'
+import { buildPlanDayPins, extractDayPolylines } from '@/pages/route-detail/logic'
 import {
   CITY_OPTIONS,
   PLAN_PRESETS,
@@ -137,6 +139,45 @@ const days = computed<PlanDay[]>(() => {
     items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
   }))
 })
+
+const activeDayIndex = ref(0)
+const activePlanPin = ref<number | null>(null)
+
+const activeDay = computed<PlanDay | null>(() => {
+  const list = days.value
+  if (!list.length) return null
+  const idx = Math.min(Math.max(activeDayIndex.value, 0), list.length - 1)
+  return list[idx] ?? null
+})
+
+const planMapPins = computed(() => buildPlanDayPins(activeDay.value?.items ?? []))
+const planMapPolylines = computed(() => extractDayPolylines(activeDay.value?.items ?? []))
+
+function selectMapDay(index: number): void {
+  activeDayIndex.value = index
+  activePlanPin.value = null
+}
+
+function selectPlanPin(index: number): void {
+  activePlanPin.value = index
+}
+
+watch(
+  () => plan.value?.id,
+  () => {
+    activeDayIndex.value = 0
+    activePlanPin.value = null
+  },
+)
+
+watch(
+  () => days.value.length,
+  (len) => {
+    const maxIndex = Math.max(len - 1, 0)
+    if (activeDayIndex.value > maxIndex) activeDayIndex.value = maxIndex
+    activePlanPin.value = null
+  },
+)
 
 const costText = computed(() => costTextOf(plan.value?.cost))
 const unknownCount = computed(() => plan.value?.cost?.unknown_count ?? 0)
@@ -729,6 +770,39 @@ function choosePreset(preset: PlanPreset): void {
           </p>
         </div>
 
+        <div v-if="days.length" class="card plan-map-card">
+          <div class="row spread map-head">
+            <p class="section-title flush">行程地图</p>
+            <span class="muted">点击点位查看序号，切换天数查看当天动线</span>
+          </div>
+          <div
+            v-if="days.length > 1"
+            class="day-tabs"
+            role="group"
+            aria-label="按天查看行程地图"
+          >
+            <button
+              v-for="(day, dIdx) in days"
+              :key="`map-day-${day.day_index ?? dIdx}`"
+              type="button"
+              class="day-tab"
+              :class="{ active: dIdx === activeDayIndex }"
+              :aria-pressed="dIdx === activeDayIndex"
+              @click="selectMapDay(dIdx)"
+            >
+              第 {{ day.day_index ?? dIdx + 1 }} 天
+            </button>
+          </div>
+          <RouteMap
+            v-if="planMapPins.length"
+            :pins="planMapPins"
+            :active-pin="activePlanPin"
+            :polylines="planMapPolylines"
+            @select="selectPlanPin"
+          />
+          <p v-else class="muted map-empty">这一天还没有带坐标的节点。</p>
+        </div>
+
         <EmptyState
           v-if="!days.length"
           title="这次没有排出日程"
@@ -1309,6 +1383,38 @@ function choosePreset(preset: PlanPreset): void {
 
 .day-head-bar {
   margin-bottom: 10px;
+}
+
+.plan-map-card .map-head {
+  margin-bottom: 10px;
+}
+
+.day-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.day-tab {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink-2);
+  padding: 4px 12px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.day-tab.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+
+.map-empty {
+  margin: 0;
 }
 
 .items {
