@@ -5,6 +5,7 @@
 import { fetchMediaAsset } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
 import type { MediaUploadState } from '@/modules/media-upload/media-client'
+import { sanitizeCoverUrl } from '@/modules/route-cover/cover'
 
 export const NODE_MEDIA_MAX = 6
 export const NODE_MEDIA_FULL_NOTICE = '每个节点最多 6 张实拍图'
@@ -25,6 +26,25 @@ export interface NodeMediaView {
 
 export function nodeMediaPlaceholder(mediaId: string): string {
   return `已绑定图片 #${mediaId.slice(0, 6)}`
+}
+
+/** <img> 展示地址沿用 #288 的图片协议白名单（data:image/blob: 只允许进图片，不允许进跳转链接）。 */
+export function nodeMediaImageSrc(url?: string | null): string | null {
+  return sanitizeCoverUrl(url)
+}
+
+/** 节点图片跳转链接只允许 http(s) 与站内单斜杠路径，避免 data:/javascript: 落入 href。 */
+export function sanitizeNodeMediaHref(url?: string | null): string | null {
+  if (typeof url !== 'string') return null
+  const trimmed = url.trim()
+  if (!trimmed) return null
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  const lower = trimmed.toLowerCase()
+  if (lower.startsWith('http://') || lower.startsWith('https://')) return trimmed
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed
+  }
+  return null
 }
 
 export function nodeMediaPlaceholderView(mediaId: string, options: { failed?: boolean } = {}): NodeMediaView {

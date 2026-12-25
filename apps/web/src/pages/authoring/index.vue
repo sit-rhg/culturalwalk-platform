@@ -54,11 +54,13 @@ import {
   findUnsavedNewMediaIds,
   isNodeMediaFull,
   nodeMediaCount,
+  nodeMediaImageSrc,
   nodeMediaPlaceholder,
   nodeMediaProcessingCount,
   nodeMediaProcessingNotice,
   nodeMediaResolver,
   nodeMediaUploadStatus,
+  sanitizeNodeMediaHref,
   staleDraftMergeNotice,
 } from './node-media'
 import type { NodeMediaUploadItem, NodeMediaView } from './node-media'
@@ -291,6 +293,14 @@ function removeNodeMedia(node: EditableNode, mediaId: string): void {
 
 function onNodeMediaImageError(mediaId: string): void {
   nodeMediaViews[mediaId] = nodeMediaResolver.markBroken(mediaId)
+}
+
+function nodeMediaImageUrl(mediaId: string): string | null {
+  return nodeMediaImageSrc(nodeMediaViews[mediaId]?.url)
+}
+
+function nodeMediaHref(mediaId: string): string | null {
+  return sanitizeNodeMediaHref(nodeMediaViews[mediaId]?.url)
 }
 
 /** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
@@ -1257,29 +1267,39 @@ onBeforeUnmount(() => {
                       :key="'bound-' + mediaId"
                       class="node-media-item"
                     >
-                      <a
-                        v-if="nodeMediaViews[mediaId]?.url"
-                        :href="nodeMediaViews[mediaId]?.url ?? undefined"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="node-media-link"
-                        title="查看大图"
-                      >
+                      <template v-if="nodeMediaImageUrl(mediaId)">
+                        <a
+                          v-if="nodeMediaHref(mediaId)"
+                          :href="nodeMediaHref(mediaId) ?? undefined"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="node-media-link"
+                          title="查看大图"
+                        >
+                          <img
+                            :src="nodeMediaImageUrl(mediaId) ?? ''"
+                            :alt="'节点实拍图 #' + mediaId.slice(0, 6)"
+                            class="node-media-thumb"
+                            loading="lazy"
+                            @error="onNodeMediaImageError(mediaId)"
+                          />
+                        </a>
                         <img
-                          :src="nodeMediaViews[mediaId]?.url ?? ''"
+                          v-else
+                          :src="nodeMediaImageUrl(mediaId) ?? ''"
                           :alt="'节点实拍图 #' + mediaId.slice(0, 6)"
                           class="node-media-thumb"
                           loading="lazy"
                           @error="onNodeMediaImageError(mediaId)"
                         />
-                      </a>
+                      </template>
                       <div v-else class="node-media-placeholder" :title="mediaId">
                         {{ nodeMediaPlaceholder(mediaId) }}
                       </div>
-                      <div v-if="nodeMediaViews[mediaId]?.url || editable" class="node-media-item-bar">
+                      <div v-if="nodeMediaHref(mediaId) || editable" class="node-media-item-bar">
                         <a
-                          v-if="nodeMediaViews[mediaId]?.url"
-                          :href="nodeMediaViews[mediaId]?.url ?? undefined"
+                          v-if="nodeMediaHref(mediaId)"
+                          :href="nodeMediaHref(mediaId) ?? undefined"
                           target="_blank"
                           rel="noopener noreferrer"
                           class="node-media-preview"
@@ -1334,7 +1354,7 @@ onBeforeUnmount(() => {
                   <p v-if="isNodeMediaFull(node)" class="muted small-text node-media-hint">
                     {{ NODE_MEDIA_FULL_NOTICE }}
                   </p>
-                  <p v-if="nodeMediaError[node.uid]" class="error-text">
+                  <p v-if="nodeMediaError[node.uid]" class="error-text" role="alert">
                     {{ nodeMediaError[node.uid] }}
                   </p>
                 </div>
