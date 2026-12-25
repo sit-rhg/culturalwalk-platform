@@ -5,14 +5,19 @@ import {
   cleanMedia,
   createFakeAuthoringApi,
   detailFixture,
+  expectNoMediaMutations,
   expectStashedCover,
+  initialMediaId,
   invalidMimeFile,
   mediaCalls,
   nodeFixture,
+  nodeMediaAlt,
   openAuthoringDraft,
   oversizedPng,
   pickFile,
+  uploadedMediaId,
   validPng,
+  waitForHeldScan,
 } from './support'
 
 async function columnCount(grid: Locator): Promise<number> {
@@ -30,6 +35,8 @@ test('封面：拒绝超限与非法格式，上传扫描后可预览、设为�
 
   const coverStatus = page.locator('.cover-status')
   const saveButton = page.locator('.save-row button')
+  const firstCoverId = uploadedMediaId(1)
+  const secondCoverId = uploadedMediaId(2)
   await expect(coverStatus).toHaveText('未设置路线封面')
 
   await pickFile(page, page.getByRole('button', { name: '上传封面', exact: true }), oversizedPng())
@@ -49,8 +56,13 @@ test('封面：拒绝超限与非法格式，上传扫描后可预览、设为�
     page.getByRole('button', { name: '重新上传', exact: true }),
     validPng('cover-a.png'),
   )
+  await expect(coverStatus).toHaveText(/^上传中 \d+%$/)
+  await expect(saveButton).toBeDisabled()
+  api.releaseUpload(firstCoverId)
   await expect(coverStatus).toHaveText('安全扫描中，请稍候…')
   await expect(saveButton).toBeDisabled()
+  await waitForHeldScan(api, firstCoverId)
+  api.releaseScan(firstCoverId)
   await expect(coverStatus).toHaveText('图片已通过安全检查，请设为封面')
   await expect(page.getByAltText('待设为封面的预览')).toBeVisible()
 
@@ -58,30 +70,38 @@ test('封面：拒绝超限与非法格式，上传扫描后可预览、设为�
   await expect(coverStatus).toHaveText('已设置路线封面')
   await expect(page.getByAltText('路线封面')).toBeVisible()
   await expect(page.locator('.cover-sync-row .cover-hint')).toHaveText(COVER_STAGED_NOTICE)
-  await expectStashedCover(page, api.draftId, 'u06m01')
-  expect(api.calls.filter((call) => call.method === 'PATCH')).toHaveLength(0)
-  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+  await expectStashedCover(page, api.draftId, firstCoverId)
+  expectNoMediaMutations(api)
 
   await page.getByRole('button', { name: '移除封面', exact: true }).click()
   await expect(coverStatus).toHaveText('未设置路线封面')
   await expect(page.getByAltText('路线封面')).toHaveCount(0)
   await expectStashedCover(page, api.draftId, null)
-  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+  expectNoMediaMutations(api)
 
-  await pickFile(page, page.getByRole('button', { name: '上传封面', exact: true }), validPng('cover-b.png'))
+  await pickFile(
+    page,
+    page.getByRole('button', { name: '上传封面', exact: true }),
+    validPng('cover-b.png'),
+  )
+  await expect(coverStatus).toHaveText(/^上传中 \d+%$/)
+  api.releaseUpload(secondCoverId)
   await expect(coverStatus).toHaveText('安全扫描中，请稍候…')
+  await waitForHeldScan(api, secondCoverId)
+  api.releaseScan(secondCoverId)
   await expect(coverStatus).toHaveText('图片已通过安全检查，请设为封面')
   await page.getByRole('button', { name: '设为封面', exact: true }).click()
   await expect(coverStatus).toHaveText('已设置路线封面')
   await expect(page.getByAltText('路线封面')).toBeVisible()
-  await expectStashedCover(page, api.draftId, 'u06m02')
-  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+  await expectStashedCover(page, api.draftId, secondCoverId)
+  expectNoMediaMutations(api)
 })
 
 test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上限显示提示，移除只解绑', async ({
   page,
 }) => {
-  const initialIds = ['u06i01', 'u06i02', 'u06i03', 'u06i04', 'u06i05']
+  const initialIds = [1, 2, 3, 4, 5].map(initialMediaId)
+  const uploadedId = uploadedMediaId(1)
   const api = createFakeAuthoringApi({
     detail: detailFixture({ nodes: [nodeFixture({ media_asset_ids: initialIds })] }),
     initialMedia: initialIds.map(cleanMedia),
@@ -90,7 +110,7 @@ test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上�
 
   await expect(page.getByText('实拍图 (5/6)', { exact: true })).toBeVisible()
   for (const mediaId of initialIds) {
-    await expect(page.getByAltText(`节点实拍图 #${mediaId}`)).toBeVisible()
+    await expect(page.getByAltText(nodeMediaAlt(mediaId))).toBeVisible()
   }
   const saveButton = page.locator('.save-row button')
   const addButton = page.getByRole('button', { name: '添加实拍图', exact: true })
@@ -100,13 +120,20 @@ test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上�
   await pickFile(page, addButton, validPng('site.png'))
   const pendingItem = page.locator('.node-media-item-pending')
   await expect(pendingItem).toHaveCount(1)
-  await expect(pendingItem).toContainText('安全扫描中，请稍候…')
+  await expect(pendingItem).toContainText(/上传中 \d+%/)
   await expect(page.getByText('实拍图 (6/6)', { exact: true })).toBeVisible()
   await expect(saveButton).toBeDisabled()
   await expect(saveButton).toHaveText('有 1 张图片正在处理，请稍候')
 
+  api.releaseUpload(uploadedId)
+  await expect(pendingItem).toContainText('安全扫描中，请稍候…')
+  await expect(saveButton).toBeDisabled()
+  await expect(saveButton).toHaveText('有 1 张图片正在处理，请稍候')
+
+  await waitForHeldScan(api, uploadedId)
+  api.releaseScan(uploadedId)
   await expect(pendingItem).toHaveCount(0)
-  await expect(page.getByAltText('节点实拍图 #u06m01')).toBeVisible()
+  await expect(page.getByAltText(nodeMediaAlt(uploadedId))).toBeVisible()
   await expect(page.getByText('实拍图 (6/6)', { exact: true })).toBeVisible()
   await expect(page.getByText('每个节点最多 6 张实拍图', { exact: true })).toBeVisible()
   await expect(addButton).toBeDisabled()
@@ -118,12 +145,12 @@ test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上�
 
   const firstBound = page.locator('.node-media-grid .node-media-item').first()
   await firstBound.locator('.node-media-remove').click()
-  await expect(page.getByAltText('节点实拍图 #u06i01')).toHaveCount(0)
-  await expect(page.getByAltText('节点实拍图 #u06m01')).toBeVisible()
+  await expect(page.getByAltText(nodeMediaAlt(initialIds[0]))).toHaveCount(0)
+  await expect(page.getByAltText(nodeMediaAlt(uploadedId))).toBeVisible()
   await expect(page.getByText('实拍图 (5/6)', { exact: true })).toBeVisible()
   await expect(page.getByText('每个节点最多 6 张实拍图', { exact: true })).toHaveCount(0)
   await expect(addButton).toBeEnabled()
-  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+  expectNoMediaMutations(api)
 
   await saveButton.click()
   await expect(page.locator('.saved')).toHaveText('已保存')
@@ -131,20 +158,15 @@ test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上�
   expect(puts).toHaveLength(1)
   expect(puts[0].ifMatch).toBe('1')
   const payload = puts[0].body as { nodes?: { media_asset_ids?: string[] }[] }
-  expect(payload.nodes?.[0]?.media_asset_ids).toEqual([
-    'u06i02',
-    'u06i03',
-    'u06i04',
-    'u06i05',
-    'u06m01',
-  ])
-  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+  expect(payload.nodes?.[0]?.media_asset_ids).toEqual([...initialIds.slice(1), uploadedId])
+  expectNoMediaMutations(api)
 })
 
 test('节点实拍图：安全扫描拒绝时展示错误、不绑定媒体并恢复保存', async ({ page }) => {
+  const uploadedId = uploadedMediaId(1)
   const api = createFakeAuthoringApi({
     detail: detailFixture(),
-    scanPlanByFilename: { 'rejected.png': ['scanning', 'rejected'] },
+    scanOutcomeByFilename: { 'rejected.png': 'rejected' },
   })
   await openAuthoringDraft(page, api)
 
@@ -154,42 +176,61 @@ test('节点实拍图：安全扫描拒绝时展示错误、不绑定媒体并�
     page.getByRole('button', { name: '添加实拍图', exact: true }),
     validPng('rejected.png'),
   )
-  await expect(page.locator('.node-media-item-pending')).toContainText('安全扫描中，请稍候…')
+  const pendingItem = page.locator('.node-media-item-pending')
+  await expect(pendingItem).toContainText(/上传中 \d+%/)
   await expect(page.locator('.save-row button')).toBeDisabled()
+  api.releaseUpload(uploadedId)
+  await expect(pendingItem).toContainText('安全扫描中，请稍候…')
+  await expect(page.locator('.save-row button')).toBeDisabled()
+  await waitForHeldScan(api, uploadedId)
+  api.releaseScan(uploadedId)
 
   await expect(page.getByRole('alert')).toHaveText('图片未通过安全检查，请更换正常实拍照片重试')
-  await expect(page.locator('.node-media-item-pending')).toHaveCount(0)
+  await expect(pendingItem).toHaveCount(0)
   await expect(page.getByText('实拍图 (0/6)', { exact: true })).toBeVisible()
   await expect(page.getByAltText(/^节点实拍图 #/)).toHaveCount(0)
-  await expect(page.locator('.save-row button')).toBeEnabled()
-  await expect(page.locator('.save-row button')).toHaveText('保存')
-  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+  const saveButton = page.locator('.save-row button')
+  await expect(saveButton).toBeEnabled()
+  await expect(saveButton).toHaveText('保存')
+
+  await saveButton.click()
+  await expect(page.locator('.saved')).toHaveText('已保存')
+  const puts = api.calls.filter((call) => call.method === 'PUT')
+  expect(puts).toHaveLength(1)
+  const payload = puts[0].body as { nodes?: { media_asset_ids?: string[] }[] }
+  expect(payload.nodes?.[0]?.media_asset_ids).toEqual([])
+  expectNoMediaMutations(api)
 })
 
-test('非 EDITING 草稿只读：无上传、移除与保存入口，封面输入禁用', async ({ page }) => {
+test('非 EDITING 草稿只读：已有封面无移除入口，无上传、移除与保存入口', async ({ page }) => {
+  const coverId = initialMediaId(1)
   const api = createFakeAuthoringApi({
     detail: detailFixture({
       state: 'SUBMITTED_LOCKED',
-      nodes: [nodeFixture({ media_asset_ids: ['u06i01'] })],
+      nodes: [nodeFixture({ media_asset_ids: [coverId] })],
     }),
-    initialMedia: [cleanMedia('u06i01')],
+    initialMedia: [cleanMedia(coverId)],
   })
-  await openAuthoringDraft(page, api)
+  await openAuthoringDraft(page, api, { stashedCoverAssetId: coverId })
 
   await expect(page.locator('.locked')).toHaveText('审核中：已提交审核，不能再改')
-  await expect(page.getByAltText('节点实拍图 #u06i01')).toBeVisible()
+  await expect(page.getByAltText('路线封面')).toBeVisible()
+  await expect(page.getByRole('button', { name: '移除封面', exact: true })).toHaveCount(0)
+  await expect(page.getByAltText(nodeMediaAlt(coverId))).toBeVisible()
   await expect(page.getByLabel('选择封面图片')).toBeDisabled()
   await expect(page.getByRole('button', { name: '上传封面', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '更换封面', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '添加实拍图', exact: true })).toHaveCount(0)
   await expect(page.locator('.node-media-remove')).toHaveCount(0)
   await expect(page.locator('.node-media-input')).toHaveCount(0)
   await expect(page.locator('.save-row')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '保存基本信息', exact: true })).toHaveCount(0)
   await expect(page.locator('#meta-title')).toBeDisabled()
+  expectNoMediaMutations(api)
 })
 
 test('实拍图网格：375px 两列，桌面四列', async ({ page }) => {
-  const ids = ['u06i01', 'u06i02', 'u06i03', 'u06i04']
+  const ids = [1, 2, 3, 4].map(initialMediaId)
   const api = createFakeAuthoringApi({
     detail: detailFixture({ nodes: [nodeFixture({ media_asset_ids: ids })] }),
     initialMedia: ids.map(cleanMedia),
@@ -203,9 +244,11 @@ test('实拍图网格：375px 两列，桌面四列', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await expect.poll(() => columnCount(grid)).toBe(2)
   await expect(grid.locator('.node-media-item')).toHaveCount(4)
+  expectNoMediaMutations(api)
 })
 
 test('412 冲突后保留本地新上传媒体 ID 并提示合并，再次保存使用新锁版本', async ({ page }) => {
+  const uploadedId = uploadedMediaId(1)
   const api = createFakeAuthoringApi({
     detail: detailFixture({ lock_version: 5 }),
     conflictOnFirstSave: true,
@@ -219,7 +262,12 @@ test('412 冲突后保留本地新上传媒体 ID 并提示合并，再次保存
     page.getByRole('button', { name: '添加实拍图', exact: true }),
     validPng('conflict.png'),
   )
-  await expect(page.getByAltText('节点实拍图 #u06m01')).toBeVisible()
+  await expect(page.locator('.node-media-item-pending')).toContainText(/上传中 \d+%/)
+  api.releaseUpload(uploadedId)
+  await expect(page.locator('.node-media-item-pending')).toContainText('安全扫描中，请稍候…')
+  await waitForHeldScan(api, uploadedId)
+  api.releaseScan(uploadedId)
+  await expect(page.getByAltText(nodeMediaAlt(uploadedId))).toBeVisible()
   await expect(page.getByText('实拍图 (1/6)', { exact: true })).toBeVisible()
   await expect(saveButton).toBeEnabled()
 
@@ -227,7 +275,7 @@ test('412 冲突后保留本地新上传媒体 ID 并提示合并，再次保存
     '草稿已在别处更新，已刷新草稿版本；本地刚上传的 1 张实拍图已保留，核对后再次保存即可合并'
   await saveButton.click()
   await expect(page.getByText(mergeNotice, { exact: true })).toBeVisible()
-  await expect(page.getByAltText('节点实拍图 #u06m01')).toBeVisible()
+  await expect(page.getByAltText(nodeMediaAlt(uploadedId))).toBeVisible()
   await expect(page.getByText('实拍图 (1/6)', { exact: true })).toBeVisible()
   await expect.poll(() => api.calls.filter((call) => call.method === 'PUT').length).toBe(1)
   let puts = api.calls.filter((call) => call.method === 'PUT')
@@ -243,8 +291,9 @@ test('412 冲突后保留本地新上传媒体 ID 并提示合并，再次保存
   puts = api.calls.filter((call) => call.method === 'PUT')
   expect(puts[1].ifMatch).toBe('6')
   const payload = puts[1].body as { nodes?: { media_asset_ids?: string[] }[] }
-  expect(payload.nodes?.[0]?.media_asset_ids).toEqual(['u06m01'])
+  expect(payload.nodes?.[0]?.media_asset_ids).toEqual([uploadedId])
   expect(api.draftSnapshot().lock_version).toBe(7)
-  expect(api.draftSnapshot().nodes?.[0]?.media_asset_ids).toEqual(['u06m01'])
-  await expect(page.getByAltText('节点实拍图 #u06m01')).toBeVisible()
+  expect(api.draftSnapshot().nodes?.[0]?.media_asset_ids).toEqual([uploadedId])
+  await expect(page.getByAltText(nodeMediaAlt(uploadedId))).toBeVisible()
+  expectNoMediaMutations(api)
 })
