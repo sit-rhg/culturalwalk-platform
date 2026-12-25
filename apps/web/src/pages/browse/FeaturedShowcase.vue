@@ -8,8 +8,7 @@ import { costText, durationLabel } from '@/shared/format'
 import Icon from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 import { MARQUEE_SPOTS, buildQuickThemes, loadShowcaseData, pickFeatured } from './featured'
-import type { HomeTheme } from './featured'
-import type { HomeTopic } from './topics'
+import type { HomeTheme, HomeTopic } from './featured'
 
 const props = defineProps<{
   fallback: Schemas['RouteSummary'][]

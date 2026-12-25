@@ -2,7 +2,7 @@
  * 页面唯一的请求入口：路径、方法、请求体与响应形状都在这里对齐，
  * 页面只拿视图模型，不再自己拼 URL 或读 snake_case。
  */
-import { api } from '@/shared/api'
+import { ApiError, REQUEST_TIMEOUT_MS, USE_MOCK, api, type ApiErrorBody } from '@/shared/api'
 import type { paths, Schemas } from '@/api/types'
 
 import {
@@ -40,6 +40,99 @@ const seg = (value: string): string => encodeURIComponent(value)
 export async function fetchRoutePage(query: string): Promise<Page<RouteSummary>> {
   const suffix = query ? `?${query}` : ''
   return toPage(await api.get<RawPage<RouteSummary>>(`/routes${suffix}`))
+}
+
+export interface FetchHomeOptions {
+  city?: string
+  ifNoneMatch?: string | null
+  signal?: AbortSignal
+}
+
+export interface HomeFetchResult {
+  /** 304 时没有响应体，由调用方复用自己缓存的 HomeResponse。 */
+  data: Schemas['HomeResponse'] | null
+  etag: string | null
+  notModified: boolean
+}
+
+/**
+ * 发现页 GET /home。shared/api 的封装会丢掉响应头并把 304 当失败，
+ * 这里只在真实模式下手持同源 fetch 以读取 ETag/处理 If-None-Match。
+ */
+export async function fetchHome(options: FetchHomeOptions = {}): Promise<HomeFetchResult> {
+  const params = new URLSearchParams()
+  const city = options.city?.trim()
+  if (city) params.set('city', city)
+  const query = params.toString()
+  const suffix = query ? `?${query}` : ''
+
+  if (USE_MOCK) {
+    const data = await api.get<Schemas['HomeResponse']>(`/home${suffix}`)
+    return { data, etag: null, notModified: false }
+  }
+
+  const headers = new Headers({ Accept: 'application/json' })
+  const ifNoneMatch = options.ifNoneMatch?.trim()
+  if (ifNoneMatch) headers.set('If-None-Match', ifNoneMatch)
+
+  const controller = new AbortController()
+  const external = options.signal
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, REQUEST_TIMEOUT_MS)
+  const forwardAbort = (): void => controller.abort()
+  if (external) {
+    if (external.aborted) controller.abort()
+    else external.addEventListener('abort', forwardAbort, { once: true })
+  }
+
+  try {
+    const res = await fetch(`/api/v1/home${suffix}`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    })
+    const responseEtag = res.headers.get('etag')
+    if (res.status === 304) {
+      return { data: null, etag: responseEtag ?? ifNoneMatch ?? null, notModified: true }
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      let data: unknown = null
+      if (text) {
+        try {
+          data = JSON.parse(text)
+        } catch {
+          // 网关错误页不是 JSON，下面仍按状态码给出可读错误。
+        }
+      }
+      const envelope = (data as ApiErrorBody | null)?.error
+      throw new ApiError(
+        res.status,
+        envelope?.code ?? 'UNKNOWN',
+        envelope?.message ?? `请求失败（${res.status}）`,
+        envelope?.request_id,
+        envelope?.details,
+      )
+    }
+    let data: Schemas['HomeResponse']
+    try {
+      data = (await res.json()) as Schemas['HomeResponse']
+    } catch {
+      throw new ApiError(res.status, 'BAD_RESPONSE', '首页响应格式不是 JSON')
+    }
+    return { data, etag: responseEtag, notModified: false }
+  } catch (error) {
+    if (timedOut) throw new ApiError(408, 'TIMEOUT', '请求超时（15 秒），请稍后重试')
+    if (external?.aborted) throw new ApiError(0, 'ABORTED', '请求已取消')
+    if (error instanceof ApiError) throw error
+    throw new ApiError(0, 'NETWORK_ERROR', '网络连接失败，请检查网络后重试')
+  } finally {
+    clearTimeout(timer)
+    external?.removeEventListener('abort', forwardAbort)
+  }
 }
 
 export async function fetchRouteDetail(routeId: string): Promise<RouteDetail> {

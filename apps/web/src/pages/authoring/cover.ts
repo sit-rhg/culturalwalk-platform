@@ -1,7 +1,7 @@
 /**
- * 创作页封面绑定：Mock 模式（以及 B-05 合入后的真实模式）走云端 patchDraft；
- * 当前 main 2.1.6 的 RouteDraftPatch 还没有 cover_asset_id，真实模式只能先暂存到本地。
- * 暂存键固定为 cw_draft_cover:<draftId>，不得直接读写 localStorage（一律走 shared/storage）。
+ * 创作页封面绑定：Mock 与真实模式都通过 patchDraft 写入 RouteDraftPatch.cover_asset_id
+ *（B-05 / PR #277 已合入）。暂存键固定为 cw_draft_cover:<draftId>，仅用于迁移旧数据
+ * 与同步失败后的手动重试，不得直接读写 localStorage（一律走 shared/storage）。
  */
 import { computed, ref, type Ref } from 'vue'
 
@@ -16,19 +16,17 @@ import type { UploadedMedia } from '@/modules/media-upload/media-client'
 export type CoverRef = UploadedMedia
 
 export const COVER_STORAGE_PREFIX = 'cw_draft_cover:'
-export const COVER_STAGED_NOTICE =
-  '封面已安全上传并暂存本地，待后端封面字段合入后随草稿云端同步'
+export const COVER_STAGED_NOTICE = '封面已安全上传并暂存本地，尚未同步到云端'
 export const COVER_PENDING_SYNC_NOTICE = '封面已安全上传并暂存本地，正在随草稿同步到云端'
 export const COVER_MANUAL_SYNC_NOTICE = '本地封面尚未同步到云端，请重试同步或重新选择封面'
 export const COVER_CONFLICT_NOTICE =
   '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
 
 /**
- * B-05 单点开关（PR #277）：契约里的 RouteDraftPatch 目前不含 cover_asset_id，
- * 真实 PATCH 带它会 422。B-05 合入后把这里改为 true（并删掉 persistDraftCover 里的类型断言），
- * 真实模式就会一处切换为 patchDraft({ cover_asset_id })。
+ * B-05 单点开关（PR #277 已合入，OpenAPI 2.1.7+ 的 RouteDraftPatch 含 cover_asset_id）。
+ * 默认打开：真实模式直接 patchDraft({ cover_asset_id })；保留常量供测试显式回退。
  */
-export const COVER_B05_READY = false
+export const COVER_B05_READY = true
 
 export interface CoverStorage {
   read(key: string): string | null
@@ -138,7 +136,7 @@ export function writeStashedCover(
   writeStashedCoverEntry(draftId, cover ? { cover, source } : null, storage)
 }
 
-/** 运行时草稿（mock 或未来 B-05 后端）里的封面字段；类型尚未生成，按 unknown 窄化。 */
+/** 运行时草稿里的封面字段；按 unknown 窄化，兼容只回显部分字段的响应。 */
 function coverFromDraft(draft: unknown): CoverRef | null {
   if (!isRecord(draft)) return null
   const assetId = typeof draft.cover_asset_id === 'string' ? draft.cover_asset_id : ''
@@ -176,7 +174,7 @@ export function readDraftCover(
     writeStashedCoverEntry(draftId, null, storage)
     return { cover: runtime ?? stashed, staged: false }
   }
-  // B-05 开关打开后，既有真实模式暂存视为待同步，优先展示待同步的新封面。
+  // 开关打开前遗留的真实模式暂存视为待同步，优先展示待同步的新封面。
   return { cover: stashed, staged: true }
 }
 
@@ -203,11 +201,9 @@ export async function persistDraftCover(
   const previousStash = readStashedCoverEntry(draftId, storage)
   try {
     const patch = deps.patch ?? patchDraft
-    // 单点切换：cover_asset_id 不在当前生成的 RouteDraftPatch 里，故此处断言；
-    // B-05 合入、生成物更新后应直接写 { cover_asset_id: cover?.assetId ?? null }。
-    const payload = {
+    const payload: Schemas['RouteDraftPatch'] = {
       cover_asset_id: cover?.assetId ?? null,
-    } as unknown as Schemas['RouteDraftPatch']
+    }
     const draft = await patch(draftId, payload, lockVersion)
     // 服务端已接受本次封面，之前遗留的待同步项随之失效。
     writeStashedCoverEntry(draftId, null, storage)
