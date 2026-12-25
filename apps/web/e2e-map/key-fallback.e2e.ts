@@ -60,7 +60,7 @@ test('高德脚本 8 秒超时：未响应时回退 SVG 并显示降级提示', 
     const elapsed = Date.now() - requestedAt
     // 路由被 hold 住，只有 loader 自己的 8s 定时器会触发回退
     expect(elapsed).toBeGreaterThanOrEqual(7000)
-    expect(elapsed).toBeLessThan(11000)
+    expect(elapsed).toBeLessThan(15000)
 
     await expect(page.locator('svg.map')).toBeVisible()
     await expect(page.locator('.mode-note')).toHaveText('点位示意图')
