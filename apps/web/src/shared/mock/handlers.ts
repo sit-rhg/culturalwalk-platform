@@ -25,7 +25,9 @@ import {
 
 type Comment = Schemas['Comment']
 type Notification = Schemas['Notification']
+type PendingPlaceFact = Schemas['PendingPlaceFact']
 type Place = Schemas['Place']
+type PlaceFact = Schemas['PlaceFact']
 type PlanInput = Schemas['PlanInput']
 type ReviewTask = Schemas['ReviewTask']
 type RouteDraft = Schemas['RouteDraft']
@@ -89,6 +91,57 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, Schemas['PlanDetail']>(),
+  rejectedFacts: [] as PendingPlaceFact[],
+}
+
+const DEFAULT_FACT_UPDATED_AT = '2026-04-01T00:00:00Z'
+
+interface FactMeta {
+  submitted_by: string | null
+  review_note: string | null
+  reject_reason: string | null
+  updated_at: string
+}
+
+const factMeta = new Map<string, FactMeta>([
+  [
+    'f-004',
+    {
+      submitted_by: '陈游客',
+      review_note: null,
+      reject_reason: null,
+      updated_at: '2026-05-02T09:00:00Z',
+    },
+  ],
+  [
+    'f-101',
+    {
+      submitted_by: '林溪',
+      review_note: null,
+      reject_reason: null,
+      updated_at: '2026-05-05T10:30:00Z',
+    },
+  ],
+])
+
+const clueSeedPlace = PLACE_MAP['p-yuelushuyuan']
+if (clueSeedPlace && !(clueSeedPlace.facts ?? []).some((fact) => fact.id === 'f-101')) {
+  clueSeedPlace.facts = [
+    ...(clueSeedPlace.facts ?? []),
+    {
+      id: 'f-101',
+      claim: '“自卑亭”一名取自《中庸》“登高必自卑，行远必自迩”。',
+      confidence: 'unverified',
+      sources: [
+        {
+          id: 'src-101',
+          title: '岳麓书院 · 自卑亭',
+          url: 'https://example.org/yuelu-zibei',
+          publisher: '岳麓书院',
+        },
+      ],
+    },
+  ]
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -130,6 +183,116 @@ function draftWithNodes(id: string): RouteDraftDetail {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+function requireModerator(user: User | null): User {
+  if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+  if (user.role !== 'admin' && user.role !== 'editor') {
+    throw new MockError(403, 'FORBIDDEN', '需要审核权限')
+  }
+  return user
+}
+
+function ensureFactMeta(factId: string): FactMeta {
+  let meta = factMeta.get(factId)
+  if (!meta) {
+    meta = {
+      submitted_by: null,
+      review_note: null,
+      reject_reason: null,
+      updated_at: DEFAULT_FACT_UPDATED_AT,
+    }
+    factMeta.set(factId, meta)
+  }
+  return meta
+}
+
+function pendingFactView(place: Place, fact: PlaceFact): PendingPlaceFact {
+  const meta = factMeta.get(fact.id)
+  return {
+    fact_id: fact.id,
+    place_id: place.id,
+    place_name: place.name,
+    topic: place.culture_tags?.[0] ?? null,
+    claim: fact.claim,
+    confidence: fact.confidence,
+    source: fact.sources?.[0] ? { ...fact.sources[0] } : null,
+    submitted_by: meta?.submitted_by ?? null,
+    review_note: meta?.review_note ?? null,
+    reject_reason: meta?.reject_reason ?? null,
+    updated_at: meta?.updated_at ?? DEFAULT_FACT_UPDATED_AT,
+  }
+}
+
+function collectClues(status: 'pending' | 'verified' | 'rejected'): PendingPlaceFact[] {
+  let items: PendingPlaceFact[]
+  if (status === 'rejected') {
+    items = state.rejectedFacts.map((item) => ({
+      ...item,
+      source: item.source ? { ...item.source } : null,
+    }))
+  } else {
+    items = []
+    for (const place of PLACES) {
+      for (const fact of place.facts ?? []) {
+        const matched =
+          status === 'pending'
+            ? fact.confidence === 'unverified'
+            : fact.confidence === 'verified' || fact.confidence === 'likely'
+        if (matched) items.push(pendingFactView(place, fact))
+      }
+    }
+  }
+  items.sort(
+    (a, b) => b.updated_at.localeCompare(a.updated_at) || a.fact_id.localeCompare(b.fact_id),
+  )
+  return items
+}
+
+function matchesClueQuery(item: PendingPlaceFact, q: string): boolean {
+  if (!q) return true
+  return [item.place_name, item.claim, item.source?.title, item.submitted_by, item.reject_reason]
+    .filter((part): part is string => typeof part === 'string')
+    .some((part) => part.toLowerCase().includes(q))
+}
+
+function cloneClue(item: PendingPlaceFact): PendingPlaceFact {
+  return { ...item, source: item.source ? { ...item.source } : null }
+}
+
+interface ClueCursor {
+  updated_at: string
+  fact_id: string
+}
+
+function encodeClueCursor(item: PendingPlaceFact): string {
+  const encoded = btoa(JSON.stringify({ updated_at: item.updated_at, fact_id: item.fact_id }))
+  return encoded.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function decodeClueCursor(raw: string): ClueCursor {
+  try {
+    const base64 = raw.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const parsed = JSON.parse(atob(padded)) as Partial<ClueCursor>
+    if (
+      typeof parsed.updated_at !== 'string' ||
+      typeof parsed.fact_id !== 'string' ||
+      !parsed.fact_id ||
+      Number.isNaN(Date.parse(parsed.updated_at))
+    ) {
+      throw new Error('invalid cursor')
+    }
+    return { updated_at: parsed.updated_at, fact_id: parsed.fact_id }
+  } catch {
+    throw new MockError(400, 'BAD_REQUEST', '分页游标不合法')
+  }
+}
+
+function isAfterClueCursor(item: PendingPlaceFact, cursor: ClueCursor): boolean {
+  const timeOrder = item.updated_at.localeCompare(cursor.updated_at)
+  if (timeOrder !== 0) return timeOrder < 0
+  return item.fact_id.localeCompare(cursor.fact_id) > 0
 }
 
 function bump(draft: RouteDraft): void {
@@ -243,6 +406,38 @@ const table: Array<[string, string, Handler]> = [
     return { items, next_cursor: null }
   }],
 
+  ['GET', '/places/facts/pending', ({ query, user }) => {
+    requireModerator(user)
+    const status = query.get('status') ?? 'pending'
+    if (status !== 'pending' && status !== 'verified' && status !== 'rejected') {
+      throw new MockError(422, 'VALIDATION_FAILED', '状态参数不合法')
+    }
+    const rawQ = query.get('q') ?? ''
+    if (rawQ.length > 80) {
+      throw new MockError(422, 'VALIDATION_FAILED', '关键词不能超过 80 个字符')
+    }
+    const q = rawQ.trim().toLowerCase()
+    const limitParam = query.get('limit')
+    let limit = 20
+    if (limitParam !== null) {
+      if (!/^\d+$/.test(limitParam)) {
+        throw new MockError(422, 'VALIDATION_FAILED', '分页参数 limit 必须在 1 到 50 之间')
+      }
+      limit = Number(limitParam)
+      if (limit < 1 || limit > 50) {
+        throw new MockError(422, 'VALIDATION_FAILED', '分页参数 limit 必须在 1 到 50 之间')
+      }
+    }
+    const cursorParam = query.get('cursor')
+    const cursor = cursorParam === null ? null : decodeClueCursor(cursorParam)
+    const all = collectClues(status)
+      .filter((item) => matchesClueQuery(item, q))
+      .filter((item) => !cursor || isAfterClueCursor(item, cursor))
+    const items = all.slice(0, limit).map(cloneClue)
+    const next = all.length > limit ? encodeClueCursor(all[limit - 1]) : null
+    return { items, next_cursor: next }
+  }],
+
   ['GET', '/places/:place_id', (_ctx, params) => {
     const place = PLACE_MAP[params.place_id]
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
@@ -271,7 +466,84 @@ const table: Array<[string, string, Handler]> = [
       ],
     }
     place.facts = [...(place.facts ?? []), fact]
+    factMeta.set(fact.id, {
+      submitted_by: user.username,
+      review_note: null,
+      reject_reason: null,
+      updated_at: nowIso(),
+    })
     return fact
+  }],
+
+  ['PATCH', '/places/:place_id/facts/:fact_id', ({ body, user }, params) => {
+    requireModerator(user)
+    const place = PLACE_MAP[params.place_id]
+    if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
+    const facts = place.facts ?? []
+    const fact = facts.find((item) => item.id === params.fact_id)
+    if (!fact) throw new MockError(404, 'FACT_NOT_FOUND', '文化线索不存在')
+
+    const action = body.action
+    if (action === 'approve') {
+      const target = body.target_confidence ?? 'verified'
+      if (target !== 'verified' && target !== 'likely') {
+        throw new MockError(422, 'VALIDATION_FAILED', '目标可信度不合法')
+      }
+      const rawNote = body.verify_note
+      if (rawNote != null && typeof rawNote !== 'string') {
+        throw new MockError(422, 'VALIDATION_FAILED', '核验说明格式不合法')
+      }
+      if (typeof rawNote === 'string' && rawNote.length > 200) {
+        throw new MockError(422, 'VALIDATION_FAILED', '核验说明不能超过 200 字')
+      }
+      if (target === 'verified' && !fact.sources?.[0]) {
+        throw new MockError(422, 'VALIDATION_FAILED', '已核实的说法必须带来源')
+      }
+      const meta = ensureFactMeta(fact.id)
+      const noteProvided = typeof rawNote === 'string'
+      if (fact.confidence !== target || noteProvided) {
+        fact.confidence = target
+        if (noteProvided) meta.review_note = rawNote.trim() || null
+        meta.updated_at = nowIso()
+      }
+      return pendingFactView(place, fact)
+    }
+
+    if (action === 'reject') {
+      const rawReason = body.reject_reason
+      if (typeof rawReason !== 'string') {
+        throw new MockError(422, 'VALIDATION_FAILED', '驳回理由至少需要 5 个字符')
+      }
+      if (rawReason.length > 200) {
+        throw new MockError(422, 'VALIDATION_FAILED', '驳回理由不能超过 200 个字')
+      }
+      const reason = rawReason.trim()
+      if (reason.length < 5) {
+        throw new MockError(422, 'VALIDATION_FAILED', '驳回理由至少需要 5 个字符')
+      }
+      if (fact.confidence === 'verified') {
+        throw new MockError(
+          409,
+          'FACT_ALREADY_VERIFIED',
+          '已核实的核心史实不可通过此接口直接驳回删除',
+        )
+      }
+      const meta = ensureFactMeta(fact.id)
+      const snapshot: PendingPlaceFact = {
+        ...pendingFactView(place, fact),
+        reject_reason: reason,
+        review_note: null,
+        updated_at: nowIso(),
+      }
+      meta.reject_reason = reason
+      meta.review_note = null
+      meta.updated_at = snapshot.updated_at
+      place.facts = facts.filter((item) => item.id !== fact.id)
+      state.rejectedFacts.unshift(snapshot)
+      return cloneClue(snapshot)
+    }
+
+    throw new MockError(422, 'VALIDATION_FAILED', '审核动作只能是 approve 或 reject')
   }],
 
   ['GET', '/routes', ({ query }) => {
