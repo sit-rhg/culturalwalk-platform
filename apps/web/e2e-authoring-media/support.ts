@@ -20,7 +20,7 @@ export interface FakeAuthoringApiOptions {
   detail: DraftDetail
   initialMedia?: readonly MediaAsset[]
   conflictOnFirstSave?: boolean
-  scanPlanByFilename?: Record<string, ScanState[]>
+  scanOutcomeByFilename?: Record<string, 'clean' | 'rejected'>
   onDeleteMedia?: () => void
 }
 
@@ -30,14 +30,37 @@ export interface FakeAuthoringApi {
   attach(page: Page): Promise<void>
   draftSnapshot(): DraftDetail
   mediaIndex(): readonly string[]
+  releaseUpload(mediaId: string): void
+  releaseScan(mediaId: string): void
+  heldScanResponses(mediaId: string): number
 }
 
-export const TEST_DRAFT_ID = 'd-u06'
+export const TEST_DRAFT_ID = 'd0a00600-0000-4000-8000-000000000006'
+const TEST_EXPIRES_AT = '2099-01-01T00:00:00Z'
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+export function initialMediaId(index: number): string {
+  const suffix = twoDigits(index)
+  return `a1b0${suffix}00-0000-4000-8000-0000000000${suffix}`
+}
+
+export function uploadedMediaId(index: number): string {
+  const suffix = twoDigits(index)
+  return `b1c0${suffix}00-0000-4000-8000-0000000000${suffix}`
+}
+
+export function nodeMediaAlt(mediaId: string): string {
+  return `节点实拍图 #${mediaId.slice(0, 6)}`
+}
 export const COVER_STAGED_NOTICE =
   '封面已安全上传并暂存本地，待后端封面字段合入后随草稿云端同步'
 
 const TEST_IMAGE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="#2563eb"/></svg>'
+// 仅用于浏览器预览与断言的内联图，不是对象存储签名 URL 的模拟。
 export const TEST_IMAGE_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(TEST_IMAGE_SVG)}`
 
 const PNG_BYTES = Buffer.from(
@@ -163,12 +186,18 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
   let lockVersion = draft.lock_version
   let conflictInjected = false
   let mediaSequence = 0
+  const releasedUploads = new Set<string>()
+  const heldScanResponseCounts = new Map<string, number>()
 
   interface CreatedMedia {
     id: string
     url: string
-    plan: ScanState[]
-    pollIndex: number
+    outcome: 'clean' | 'rejected'
+    uploadGate: Promise<void>
+    releaseUploadGate: () => void
+    uploaded: boolean
+    scanReleased: boolean
+    completed: boolean
   }
 
   const createdMedia = new Map<string, CreatedMedia>()
@@ -208,17 +237,22 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
 
   function nextMediaId(): string {
     mediaSequence += 1
-    return `u06m${String(mediaSequence).padStart(2, '0')}`
+    return uploadedMediaId(mediaSequence)
+  }
+
+  function isKnownClean(mediaId: string): boolean {
+    const fixed = fixedMedia.get(mediaId)
+    if (fixed) return fixed.zone === 'clean' && fixed.scan_state === 'clean'
+    const created = createdMedia.get(mediaId)
+    return Boolean(created?.completed && created.scanReleased && created.outcome === 'clean')
   }
 
   function mediaAssetFor(id: string): MediaAsset | null {
     const fixed = fixedMedia.get(id)
     if (fixed) return clone(fixed)
     const created = createdMedia.get(id)
-    if (!created) return null
-    const index = Math.min(created.pollIndex, created.plan.length - 1)
-    const state = created.plan[index] ?? 'scanning'
-    created.pollIndex += 1
+    if (!created || !created.completed) return null
+    const state = created.scanReleased ? created.outcome : 'scanning'
     return assetForState(created.id, state, created.url)
   }
 
@@ -232,17 +266,55 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
     const body = parseRequestBody(request)
     calls.push({ method, path, ifMatch, body })
 
-    if (method === 'GET' && path === '/route-drafts') {
+    const uploadMatch = /^\/e2e-uploads\/([^/]+)$/.exec(path)
+    if (uploadMatch) {
+      if (method !== 'POST') {
+        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '预签名上传仅支持 POST'))
+        return
+      }
+      const created = createdMedia.get(uploadMatch[1])
+      if (!created) {
+        await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', '上传意图不存在'))
+        return
+      }
+      await created.uploadGate
+      created.uploaded = true
+      await route.fulfill({ status: 204 })
+      return
+    }
+
+    if (!headers['authorization']?.startsWith('Bearer ')) {
+      await fulfillJson(route, 401, errorEnvelope('UNAUTHORIZED', '缺少 Bearer Authorization'))
+      return
+    }
+    if (method !== 'GET' && !headers['idempotency-key']?.trim()) {
+      await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', '写操作缺少 Idempotency-Key'))
+      return
+    }
+
+    if (path === '/route-drafts') {
+      if (method !== 'GET') {
+        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 GET'))
+        return
+      }
       await fulfillJson(route, 200, { items: [draftSnapshot()], next_cursor: null })
       return
     }
 
-    if (method === 'GET' && path === `/route-drafts/${draftId}`) {
+    if (path === `/route-drafts/${draftId}`) {
+      if (method !== 'GET') {
+        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 GET'))
+        return
+      }
       await fulfillJson(route, 200, draftSnapshot())
       return
     }
 
-    if (method === 'PUT' && path === `/route-drafts/${draftId}/nodes`) {
+    if (path === `/route-drafts/${draftId}/nodes`) {
+      if (method !== 'PUT') {
+        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 PUT'))
+        return
+      }
       if (options.conflictOnFirstSave && !conflictInjected) {
         conflictInjected = true
         lockVersion += 1
@@ -264,55 +336,121 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'nodes 格式错误'))
         return
       }
+      for (const input of nextNodes) {
+        if (!isRecord(input) || !Array.isArray(input.media_asset_ids)) continue
+        const unknown = input.media_asset_ids.find(
+          (id) => typeof id === 'string' && !isKnownClean(id),
+        )
+        if (typeof unknown === 'string') {
+          await fulfillJson(
+            route,
+            422,
+            errorEnvelope('E2E_MEDIA_NOT_CLEAN', `媒体未通过扫描或不属于当前模拟数据：${unknown}`),
+          )
+          return
+        }
+      }
       nodes = nextNodes.map((input, index) => responseNode(input, index, nodes))
       lockVersion += 1
       await fulfillJson(route, 200, draftSnapshot())
       return
     }
 
-    if (method === 'POST' && path === '/media/intent') {
-      const filename =
-        isRecord(body) && typeof body.filename === 'string' ? body.filename : 'upload.png'
+    if (path === '/media/intent') {
+      if (method !== 'POST') {
+        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 POST'))
+        return
+      }
+      const intent = isRecord(body) ? body : null
+      const filename = intent && typeof intent.filename === 'string' ? intent.filename : ''
+      const mime = intent && typeof intent.mime === 'string' ? intent.mime : ''
+      const size = intent && typeof intent.size === 'number' ? intent.size : NaN
+      if (
+        !filename ||
+        !['image/jpeg', 'image/png', 'image/webp'].includes(mime) ||
+        !Number.isInteger(size) ||
+        size <= 0 ||
+        size > 10 * 1024 * 1024
+      ) {
+        await fulfillJson(
+          route,
+          422,
+          errorEnvelope('VALIDATION_ERROR', '上传意图 filename/mime/size 不合法'),
+        )
+        return
+      }
       const assetId = nextMediaId()
-      const configuredPlan = options.scanPlanByFilename?.[filename]
-      const plan: ScanState[] =
-        configuredPlan && configuredPlan.length > 0 ? [...configuredPlan] : ['scanning', 'clean']
-      createdMedia.set(assetId, { id: assetId, url: TEST_IMAGE_URL, plan, pollIndex: 0 })
-      await fulfillJson(route, 200, {
+      let releaseUploadGate!: () => void
+      const uploadGate = new Promise<void>((resolve) => {
+        releaseUploadGate = resolve
+      })
+      if (releasedUploads.has(assetId)) releaseUploadGate()
+      const outcome = options.scanOutcomeByFilename?.[filename] ?? 'clean'
+      createdMedia.set(assetId, {
+        id: assetId,
+        url: TEST_IMAGE_URL,
+        outcome,
+        uploadGate,
+        releaseUploadGate,
+        uploaded: false,
+        scanReleased: false,
+        completed: false,
+      })
+      await fulfillJson(route, 201, {
         asset_id: assetId,
-        upload_url: `mock://u06/${assetId}`,
+        upload_url: `${url.origin}/api/v1/e2e-uploads/${assetId}`,
         fields: {},
-        expires_at: '2026-01-01T00:00:00Z',
+        expires_at: TEST_EXPIRES_AT,
       })
       return
     }
 
     const completeMatch = /^\/media\/([^/]+)\/complete$/.exec(path)
-    if (method === 'POST' && completeMatch) {
+    if (completeMatch) {
+      if (method !== 'POST') {
+        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 POST'))
+        return
+      }
       const assetId = completeMatch[1]
       const created = createdMedia.get(assetId)
       if (!created) {
-        await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', '媒体不存在'))
+        await fulfillJson(route, 409, errorEnvelope('E2E_INTENT_MISSING', 'complete 前必须先创建上传意图'))
         return
       }
-      await fulfillJson(route, 200, assetForState(assetId, 'scanning', created.url))
+      if (!created.uploaded) {
+        await fulfillJson(route, 409, errorEnvelope('E2E_UPLOAD_MISSING', 'complete 前必须先上传文件'))
+        return
+      }
+      created.completed = true
+      await fulfillJson(route, 202, assetForState(assetId, 'scanning', created.url))
       return
     }
 
-    if (method === 'DELETE' && /^\/media\/[^/]+$/.test(path)) {
-      options.onDeleteMedia?.()
-      await route.fulfill({ status: 204 })
-      return
-    }
-
-    if (method === 'GET' && /^\/media\/[^/]+$/.test(path)) {
-      const assetId = path.slice('/media/'.length)
-      const asset = mediaAssetFor(assetId)
-      if (!asset) {
-        await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', '媒体不存在'))
+    const mediaMatch = /^\/media\/([^/]+)$/.exec(path)
+    if (mediaMatch) {
+      const assetId = mediaMatch[1]
+      if (method === 'DELETE') {
+        options.onDeleteMedia?.()
+        await route.fulfill({ status: 204 })
         return
       }
-      await fulfillJson(route, 200, asset)
+      if (method === 'GET') {
+        const asset = mediaAssetFor(assetId)
+        if (!asset) {
+          await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', '媒体不存在'))
+          return
+        }
+        const created = createdMedia.get(assetId)
+        if (created && !created.scanReleased) {
+          heldScanResponseCounts.set(
+            assetId,
+            (heldScanResponseCounts.get(assetId) ?? 0) + 1,
+          )
+        }
+        await fulfillJson(route, 200, asset)
+        return
+      }
+      await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 GET/DELETE'))
       return
     }
 
@@ -344,22 +482,59 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
     mediaIndex(): readonly string[] {
       return [...fixedMedia.keys(), ...createdMedia.keys()]
     },
+    releaseUpload(mediaId: string): void {
+      releasedUploads.add(mediaId)
+      createdMedia.get(mediaId)?.releaseUploadGate()
+    },
+    releaseScan(mediaId: string): void {
+      const created = createdMedia.get(mediaId)
+      if (!created) throw new Error(`尚未创建媒体上传意图：${mediaId}`)
+      created.scanReleased = true
+    },
+    heldScanResponses(mediaId: string): number {
+      return heldScanResponseCounts.get(mediaId) ?? 0
+    },
   }
 }
 
-export async function openAuthoringDraft(page: Page, api: FakeAuthoringApi): Promise<void> {
-  await page.addInitScript(() => {
-    window.localStorage.setItem(
-      'cw_user',
-      JSON.stringify({
-        id: '00000000-0000-4000-8000-000000000006',
-        username: 'u06-author',
-        role: 'user',
-      }),
-    )
-    window.localStorage.setItem('cw_token', 'u06-access-token')
-    window.localStorage.setItem('cw_refresh_token', 'u06-refresh-token')
-  })
+export async function waitForHeldScan(api: FakeAuthoringApi, mediaId: string): Promise<void> {
+  await expect.poll(() => api.heldScanResponses(mediaId)).toBeGreaterThan(0)
+}
+
+export async function openAuthoringDraft(
+  page: Page,
+  api: FakeAuthoringApi,
+  options: { stashedCoverAssetId?: string } = {},
+): Promise<void> {
+  await page.addInitScript(
+    (input) => {
+      window.localStorage.setItem(
+        'cw_user',
+        JSON.stringify({
+          id: '00000000-0000-4000-8000-000000000006',
+          username: 'u06-author',
+          role: 'user',
+        }),
+      )
+      window.localStorage.setItem('cw_token', 'u06-access-token')
+      window.localStorage.setItem('cw_refresh_token', 'u06-refresh-token')
+      if (input.coverAssetId) {
+        window.localStorage.setItem(
+          `cw_draft_cover:${input.draftId}`,
+          JSON.stringify({
+            asset_id: input.coverAssetId,
+            url: input.coverUrl,
+            source: 'legacy',
+          }),
+        )
+      }
+    },
+    {
+      draftId: api.draftId,
+      coverAssetId: options.stashedCoverAssetId ?? '',
+      coverUrl: TEST_IMAGE_URL,
+    },
+  )
   await api.attach(page)
   await page.goto('/authoring/' + api.draftId)
   await expect(page.getByRole('heading', { name: '创作路线' })).toBeVisible()
@@ -376,6 +551,13 @@ export async function pickFile(
 
 export function mediaCalls(api: FakeAuthoringApi): ApiCall[] {
   return api.calls.filter((call) => call.path.startsWith('/media/'))
+}
+
+export function expectNoMediaMutations(api: FakeAuthoringApi): void {
+  expect(api.calls.filter((call) => call.method === 'PATCH')).toHaveLength(0)
+  expect(
+    api.calls.filter((call) => call.method === 'DELETE' && call.path.startsWith('/media/')),
+  ).toHaveLength(0)
 }
 
 export async function readStashedCover(
