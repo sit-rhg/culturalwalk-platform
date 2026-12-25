@@ -150,8 +150,11 @@ class RoutesRepository:
                 "EXISTS (SELECT 1 FROM json_each(route_nodes.media_asset_ids) "
                 "WHERE json_each.value = :asset_id)"
             ).bindparams(asset_id=str(asset_id))
+        # LEFT JOIN：封面也可能引用媒体，且封面引用不要求草稿有节点。
         stmt = (
-            select(RouteDraft).join(RouteNode, RouteNode.draft_id == RouteDraft.id).where(condition)
+            select(RouteDraft)
+            .outerjoin(RouteNode, RouteNode.draft_id == RouteDraft.id)
+            .where(or_(RouteDraft.cover_asset_id == asset_id, condition))
         )
         if owner_id is not None:
             stmt = stmt.where(RouteDraft.owner_id == owner_id)

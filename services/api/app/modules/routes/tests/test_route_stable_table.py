@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -26,12 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.core import config as app_config
 from app.core.db import Base
-from app.modules.moderation.models import (
-    Publication,
-    PublicationState,
-    Submission,
-    SubmissionState,
-)
+from app.modules.moderation.models import PublicationState, SubmissionState
 from app.modules.routes.models import (
     DraftState,
     Route,
@@ -100,18 +95,70 @@ def _seed_publication(
     channel: str,
     state: PublicationState,
     version_no: int = 1,
-) -> tuple[RouteDraft, RouteVersion, Publication]:
-    draft = RouteDraft(
-        owner_id=author_id,
-        title=title,
-        summary=summary,
-        theme_tags=theme_tags,
-        duration_minutes=duration,
-        channel=channel,
-        state=DraftState.APPROVED_LOCKED,
+) -> tuple[SimpleNamespace, SimpleNamespace, SimpleNamespace]:
+    # 这一用例要在 0023（尚无 route_drafts.cover_asset_id）上灌历史数据，
+    # 不能用当前 ORM 模型 insert，否则会带上 0025 才加的列；这里用 Core 表
+    # 只写当时存在的列，后续升级到 head 后再用 ORM 读出来校验。
+    now = datetime.now(UTC)
+    draft_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    submission_id = uuid.uuid4()
+    publication_id = uuid.uuid4()
+    drafts = sa.table(
+        "route_drafts",
+        sa.column("id", sa.Uuid(as_uuid=True)),
+        sa.column("owner_id", sa.Uuid(as_uuid=True)),
+        sa.column("route_id", sa.Uuid(as_uuid=True)),
+        sa.column("title", sa.String()),
+        sa.column("summary", sa.String()),
+        sa.column("theme_tags", sa.JSON()),
+        sa.column("duration_minutes", sa.Integer()),
+        sa.column("audience", sa.JSON()),
+        sa.column("channel", sa.String()),
+        sa.column("state", sa.String()),
+        sa.column("lock_version", sa.Integer()),
+        sa.column("base_version_id", sa.Uuid(as_uuid=True)),
+        sa.column("idempotency_key", sa.String()),
+        sa.column("input_hash", sa.String()),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("updated_at", sa.DateTime(timezone=True)),
     )
-    session.add(draft)
-    session.flush()
+    versions = sa.table(
+        "route_versions",
+        sa.column("id", sa.Uuid(as_uuid=True)),
+        sa.column("route_id", sa.Uuid(as_uuid=True)),
+        sa.column("draft_id", sa.Uuid(as_uuid=True)),
+        sa.column("version_no", sa.Integer()),
+        sa.column("snapshot", sa.JSON()),
+        sa.column("content_hash", sa.String()),
+        sa.column("created_by", sa.Uuid(as_uuid=True)),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+    )
+    submissions = sa.table(
+        "submissions",
+        sa.column("id", sa.Uuid(as_uuid=True)),
+        sa.column("draft_id", sa.Uuid(as_uuid=True)),
+        sa.column("route_id", sa.Uuid(as_uuid=True)),
+        sa.column("version_id", sa.Uuid(as_uuid=True)),
+        sa.column("content_hash", sa.String()),
+        sa.column("submitted_by", sa.Uuid(as_uuid=True)),
+        sa.column("state", sa.String()),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("updated_at", sa.DateTime(timezone=True)),
+    )
+    publications = sa.table(
+        "publications",
+        sa.column("id", sa.Uuid(as_uuid=True)),
+        sa.column("submission_id", sa.Uuid(as_uuid=True)),
+        sa.column("route_id", sa.Uuid(as_uuid=True)),
+        sa.column("version_id", sa.Uuid(as_uuid=True)),
+        sa.column("content_hash", sa.String()),
+        sa.column("state", sa.String()),
+        sa.column("published_by", sa.Uuid(as_uuid=True)),
+        sa.column("published_at", sa.DateTime(timezone=True)),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("updated_at", sa.DateTime(timezone=True)),
+    )
     snapshot = {
         "channel": channel,
         "title": title,
@@ -120,38 +167,71 @@ def _seed_publication(
         "duration_minutes": duration,
         "nodes": [],
     }
-    version = RouteVersion(
-        route_id=None,
-        draft_id=draft.id,
-        version_no=version_no,
-        snapshot=snapshot,
-        content_hash="a" * 64,
-        created_by=author_id,
+    session.execute(
+        sa.insert(drafts).values(
+            id=draft_id,
+            owner_id=author_id,
+            route_id=None,
+            title=title,
+            summary=summary,
+            theme_tags=theme_tags,
+            duration_minutes=duration,
+            audience=[],
+            channel=channel,
+            state=DraftState.APPROVED_LOCKED.value,
+            lock_version=1,
+            base_version_id=None,
+            idempotency_key=None,
+            input_hash=None,
+            created_at=now,
+            updated_at=now,
+        )
     )
-    session.add(version)
-    session.flush()
-    submission = Submission(
-        draft_id=draft.id,
-        route_id=route_id,
-        version_id=version.id,
-        content_hash="a" * 64,
-        submitted_by=author_id,
-        state=SubmissionState.APPROVED,
+    session.execute(
+        sa.insert(versions).values(
+            id=version_id,
+            route_id=None,
+            draft_id=draft_id,
+            version_no=version_no,
+            snapshot=snapshot,
+            content_hash="a" * 64,
+            created_by=author_id,
+            created_at=now,
+        )
     )
-    session.add(submission)
-    session.flush()
-    publication = Publication(
-        submission_id=submission.id,
-        route_id=route_id,
-        version_id=version.id,
-        content_hash="a" * 64,
-        state=state,
-        published_by=author_id,
-        published_at=datetime.now(UTC),
+    session.execute(
+        sa.insert(submissions).values(
+            id=submission_id,
+            draft_id=draft_id,
+            route_id=route_id,
+            version_id=version_id,
+            content_hash="a" * 64,
+            submitted_by=author_id,
+            state=SubmissionState.APPROVED.value,
+            created_at=now,
+            updated_at=now,
+        )
     )
-    session.add(publication)
+    session.execute(
+        sa.insert(publications).values(
+            id=publication_id,
+            submission_id=submission_id,
+            route_id=route_id,
+            version_id=version_id,
+            content_hash="a" * 64,
+            state=state.value,
+            published_by=author_id,
+            published_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
     session.flush()
-    return draft, version, publication
+    return (
+        SimpleNamespace(id=draft_id),
+        SimpleNamespace(id=version_id),
+        SimpleNamespace(id=publication_id),
+    )
 
 
 def test_upgrade_backfills_routes_and_is_repeatable(base_engine: tuple[Engine, str]) -> None:

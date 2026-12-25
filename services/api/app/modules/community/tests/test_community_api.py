@@ -19,6 +19,7 @@ from app.modules.catalog.models import FactConfidence, Place, PlaceFact, PlaceSo
 from app.modules.community.models import Comment, CommunityIdempotencyResponse, Favorite
 from app.modules.community.repository import CommunityRepository
 from app.modules.community.service import CommunityService
+from app.modules.media.models import MediaAsset, MediaZone, ScanState
 from app.modules.moderation.models import Publication, PublicationState
 from app.modules.routes.models import RouteDraft, RouteVersion
 
@@ -52,6 +53,28 @@ def _place(db: Session) -> uuid.UUID:
     return place.id
 
 
+def _cover_asset(
+    db: Session,
+    *,
+    owner_id: uuid.UUID = ADMIN_ID,
+    zone: MediaZone = MediaZone.CLEAN,
+    scan_state: ScanState = ScanState.CLEAN,
+) -> uuid.UUID:
+    asset = MediaAsset(
+        owner_id=owner_id,
+        object_key=f"clean/{uuid.uuid4()}",
+        filename="cover.jpg",
+        mime="image/jpeg",
+        size=1024,
+        zone=zone,
+        scan_state=scan_state,
+        upload_expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.add(asset)
+    db.flush()
+    return asset.id
+
+
 def _snapshot(
     *,
     title: str,
@@ -63,10 +86,12 @@ def _snapshot(
     audience: list[str] | None = None,
     note: str | None = None,
     source_ids: list[str] | None = None,
+    cover_asset_id: uuid.UUID | None = None,
 ) -> dict:
     return {
         "title": title,
         "summary": "从东方红广场上山",
+        "cover_asset_id": str(cover_asset_id) if cover_asset_id is not None else None,
         "theme_tags": theme_tags,
         "audience": audience or [],
         "duration_minutes": duration_minutes,
@@ -99,6 +124,7 @@ def _published_route(
     audience: list[str] | None = None,
     note: str | None = None,
     source_ids: list[str] | None = None,
+    cover_asset_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """造一条「已发布」路线：版本 + 一条 PUBLISHED 发布记录（真实发布流程的形状）。"""
     tags = theme_tags or ["历史"]
@@ -106,6 +132,7 @@ def _published_route(
         owner_id=author_id,
         title=title,
         summary="从东方红广场上山",
+        cover_asset_id=cover_asset_id,
         theme_tags=tags,
         duration_minutes=duration_minutes,
     )
@@ -126,6 +153,7 @@ def _published_route(
             audience=audience,
             note=note,
             source_ids=source_ids,
+            cover_asset_id=cover_asset_id,
         ),
         content_hash="a" * 64,
         created_by=author_id,
@@ -971,3 +999,32 @@ def test_community_idempotency_ttl_purge_and_whitespace_key_rejected(
     purged = CommunityService(db_session).purge_expired_idempotency_responses(ttl_hours=24)
     db_session.commit()
     assert purged == 1
+
+
+def test_public_routes_expose_clean_cover_url(client: TestClient, db_session: Session) -> None:
+    cover_id = _cover_asset(db_session)
+    with_cover = _published_route(db_session, cover_asset_id=cover_id)
+    without_cover = _published_route(db_session, title="没有封面的路线")
+
+    listing = client.get(ROUTES_API)
+    assert listing.status_code == 200, listing.text
+    items = {item["id"]: item for item in listing.json()["items"]}
+    assert items[str(with_cover)]["cover_url"] == f"/api/v1/media/{cover_id}/file"
+    assert items[str(without_cover)]["cover_url"] is None
+
+    detail = client.get(f"{ROUTES_API}/{with_cover}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["cover_url"] == f"/api/v1/media/{cover_id}/file"
+
+
+def test_public_route_hides_non_clean_or_missing_cover(
+    client: TestClient, db_session: Session
+) -> None:
+    quarantined = _cover_asset(db_session, zone=MediaZone.QUARANTINE, scan_state=ScanState.SCANNING)
+    not_clean = _published_route(db_session, cover_asset_id=quarantined)
+    missing = _published_route(db_session, title="封面资产不存在", cover_asset_id=uuid.uuid4())
+
+    for route_id in (not_clean, missing):
+        detail = client.get(f"{ROUTES_API}/{route_id}")
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["cover_url"] is None

@@ -154,6 +154,9 @@ class RouteDraft(Base):
     route_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     title: Mapped[str] = mapped_column(String(60), nullable=False)
     summary: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # 路线封面引用的媒体资产：跨模块只存裸 ID（media 模块负责 CLEAN 校验），
+    # 快照会带上并参与 content_hash；公开出参由 MediaService 统一算 cover_url。
+    cover_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     # 契约的 RouteDraft 响应里不暴露主题/时长，但创建时收下了——发布时复制到 route。
     theme_tags: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list

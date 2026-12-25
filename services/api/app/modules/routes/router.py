@@ -54,14 +54,13 @@ def fork_route(
     idempotency_key: IdempotencyKey,
     request: Request,
 ) -> RouteDraftOut:
-    draft = RoutesService(db).fork(
+    return RoutesService(db).fork(
         route_id=route_id,
         owner_id=_user_id_of(user),
         idempotency_key=idempotency_key,
         actor_username=user.username,
         request_id=_request_id(request),
     )
-    return RouteDraftOut.model_validate(draft)
 
 
 @router.get("", summary="我的草稿列表", response_model=RouteDraftListOut)
@@ -74,10 +73,7 @@ def list_drafts(
     items, next_cursor = RoutesService(db).list_mine(
         owner_id=_user_id_of(user), cursor=cursor, limit=limit
     )
-    return RouteDraftListOut(
-        items=[RouteDraftOut.model_validate(item) for item in items],
-        next_cursor=next_cursor,
-    )
+    return RouteDraftListOut(items=items, next_cursor=next_cursor)
 
 
 @router.post(
@@ -92,12 +88,11 @@ def create_draft(
     db: DbDep,
     idempotency_key: IdempotencyKey,
 ) -> RouteDraftOut:
-    draft = RoutesService(db).create(
+    return RoutesService(db).create(
         owner_id=_user_id_of(user),
         payload=payload,
         idempotency_key=idempotency_key,
     )
-    return RouteDraftOut.model_validate(draft)
 
 
 @router.get(
@@ -122,14 +117,13 @@ def patch_draft(
     if_match: Annotated[int, Header(alias="If-Match", description="草稿的 lock_version")],
     idempotency_key: IdempotencyKey,
 ) -> RouteDraftOut:
-    draft = RoutesService(db).patch(
+    return RoutesService(db).patch(
         draft_id=draft_id,
         owner_id=_user_id_of(user),
         payload=payload,
         if_match=if_match,
         idempotency_key=idempotency_key,
     )
-    return RouteDraftOut.model_validate(draft)
 
 
 @router.delete(

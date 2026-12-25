@@ -242,3 +242,35 @@ def test_all_migration_revision_ids_fit_pg_varchar32() -> None:
     directory = ScriptDirectory.from_config(_config("sqlite://"))
     too_long = [rev.revision for rev in directory.walk_revisions() if len(rev.revision) > 32]
     assert too_long == [], f"迁移号超过 PostgreSQL VARCHAR(32) 上限：{too_long}"
+
+
+def test_route_draft_cover_migration_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0025 只给 route_drafts 加可空 cover_asset_id；降回 0024 要能干净删掉。"""
+    url = f"sqlite:///{(tmp_path / 'route_cover.db').as_posix()}"
+    monkeypatch.setattr(app_config.settings, "database_url", url)
+    cfg = _config(url)
+
+    def column_names() -> set[str]:
+        engine = create_engine(url)
+        try:
+            return {col["name"] for col in inspect(engine).get_columns("route_drafts")}
+        finally:
+            engine.dispose()
+
+    command.upgrade(cfg, "head")
+    assert "cover_asset_id" in column_names()
+
+    command.downgrade(cfg, "0024_route_stable_table")
+    assert "cover_asset_id" not in column_names()
+    engine = create_engine(url)
+    try:
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
+    assert current == "0024_route_stable_table"
+
+    command.upgrade(cfg, "head")
+    assert "cover_asset_id" in column_names()
