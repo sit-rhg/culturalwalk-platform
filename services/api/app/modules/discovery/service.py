@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -30,6 +31,7 @@ from app.modules.community.schemas import (
     RouteVersionOut,
 )
 from app.modules.community.service import CommunityService, RouteInteractionCounts
+from app.modules.discovery.schemas import HomeResponse, HomeThemeOut, HomeTopicOut
 from app.modules.media.service import MediaService
 from app.modules.moderation.service import ModerationService
 from app.modules.routes.schemas import CostSummaryOut
@@ -39,6 +41,29 @@ from app.modules.routes.service import PublicRouteRow, RoutesService
 _CITY_ALIASES = frozenset({"changsha", "长沙", "长沙市"})
 # 一次查询最多扫 10 批候选；防止「筛选条件极严 + 大表」时单次请求无限翻页。
 _MAX_SCAN_BATCHES = 10
+_HOME_FEATURED_LIMIT = 6
+_HOME_THEME_LIMIT = 12
+_HOME_TOPIC_LIMIT = 5
+
+
+@dataclass(frozen=True, slots=True)
+class _TopicDefinition:
+    id: str
+    title: str
+    tags: tuple[str, ...]
+    theme: str
+    fallback_theme: str | None = None
+
+
+# 与 A-11 前端本地策展的专题定义表保持同一套规则；接口接入后由服务端统一计算。
+_TOPIC_DEFINITIONS: tuple[_TopicDefinition, ...] = (
+    _TopicDefinition("shuyuan", "书院与文脉", ("书院", "历史", "教育"), "书院", "历史"),
+    _TopicDefinition("jiangjing", "江景与傍晚", ("江景", "散步", "夜景"), "江景"),
+    _TopicDefinition("shijing", "市井与老街", ("街巷", "市井", "古建"), "街巷"),
+    _TopicDefinition("bowuguan", "室内半日", ("博物馆", "历史"), "博物馆"),
+    _TopicDefinition("qinzi", "亲子同行", ("亲子", "博物馆", "教育"), "亲子"),
+    _TopicDefinition("yeshi", "夜晚路线", ("夜景", "市井", "街巷"), "夜景"),
+)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -311,6 +336,95 @@ class DiscoveryService:
         else:
             next_cursor = None
         return self._summaries(page), next_cursor
+
+    def get_home(self, *, city: str | None = None) -> HomeResponse:
+        """首页聚合：官方精选、社区热门、主题标签与文化专题。"""
+        if city and city.strip().casefold() not in _CITY_ALIASES:
+            return HomeResponse()
+        rows = self.routes.list_public_route_rows()
+        if not rows:
+            return HomeResponse()
+        favorite_counts = self.community.favorite_counts_map()
+        published_at = self.moderation.published_at_map([row.route_id for row in rows])
+
+        def row_published_at(row: PublicRouteRow) -> datetime:
+            return _as_utc(published_at.get(row.route_id) or row.version_created_at)
+
+        def row_channel(row: PublicRouteRow) -> str:
+            return row.channel if row.channel in ("official", "user") else "user"
+
+        def rank(row: PublicRouteRow) -> tuple[int, datetime, str]:
+            return (
+                favorite_counts.get(row.route_id, 0),
+                row_published_at(row),
+                str(row.route_id),
+            )
+
+        official_rows = sorted(
+            (row for row in rows if row_channel(row) == "official"),
+            key=rank,
+            reverse=True,
+        )[:_HOME_FEATURED_LIMIT]
+        community_rows = sorted(
+            (row for row in rows if row_channel(row) == "user"),
+            key=rank,
+            reverse=True,
+        )[:_HOME_FEATURED_LIMIT]
+
+        tag_counts: Counter[str] = Counter()
+        row_tags: dict[uuid.UUID, frozenset[str]] = {}
+        for row in rows:
+            tags = frozenset(
+                tag.strip() for tag in row.theme_tags if isinstance(tag, str) and tag.strip()
+            )
+            row_tags[row.route_id] = tags
+            tag_counts.update(tags)
+
+        themes = [
+            HomeThemeOut(tag=tag, route_count=count)
+            for tag, count in sorted(tag_counts.items(), key=lambda item: (-item[1], item[0]))[
+                :_HOME_THEME_LIMIT
+            ]
+        ]
+        all_tags = set(tag_counts)
+
+        topics: list[HomeTopicOut] = []
+        for definition in _TOPIC_DEFINITIONS:
+            matching = set(definition.tags)
+            count = sum(1 for tags in row_tags.values() if tags & matching)
+            if count < 1:
+                continue
+            theme = definition.theme
+            if theme not in all_tags:
+                fallback = definition.fallback_theme
+                if fallback is not None and fallback in all_tags:
+                    theme = fallback
+                else:
+                    theme = next(tag for tag in definition.tags if tag in all_tags)
+            topics.append(
+                HomeTopicOut(
+                    id=definition.id,
+                    title=definition.title,
+                    subtitle=f"{' · '.join(definition.tags)}　共 {count} 条",
+                    theme=theme,
+                    route_count=count,
+                )
+            )
+        # 先按定义表顺序生成，再用稳定排序保证同数专题按定义表顺序输出。
+        topic_order = {definition.id: index for index, definition in enumerate(_TOPIC_DEFINITIONS)}
+        topics.sort(key=lambda topic: (-topic.route_count, topic_order[topic.id]))
+        topics = topics[:_HOME_TOPIC_LIMIT]
+
+        favorites = [(row, favorite_counts.get(row.route_id, 0)) for row in official_rows]
+        community_favorites = [
+            (row, favorite_counts.get(row.route_id, 0)) for row in community_rows
+        ]
+        return HomeResponse(
+            featured_official=self._summaries(favorites),
+            trending_community=self._summaries(community_favorites),
+            themes=themes,
+            topics=topics,
+        )
 
     def get_route(
         self, *, route_id: uuid.UUID, viewer_id: uuid.UUID | None = None
