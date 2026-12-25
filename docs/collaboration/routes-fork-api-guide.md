@@ -166,7 +166,7 @@ Fork → 修改 → 提交 → 审核 → 冲突 → 下线旧发布 → 发布�
 
 | HTTP | `error.code` | 触发场景 | 前端处理建议 |
 | --- | --- | --- | --- |
-| 400 | `INVALID_CURSOR` / `INVALID_DURATION` | 游标与排序错配、duration 非法 | 重置分页/参数 |
+| 400 | `INVALID_CURSOR` / `INVALID_DURATION_FILTER` | 游标与排序错配、duration 非法 | 重置分页/参数 |
 | 401 | `UNAUTHORIZED` | 未登录或 token 失效 | 跳转登录 |
 | 404 | `ROUTE_NOT_FOUND` | 路线不存在/未发布/已下线，Fork 或读取 | 提示路线不可用、刷新列表 |
 | 409 | `ROUTE_ALREADY_PUBLISHED` | 路线已有在架发布记录时直接发新版本 | 引导先下线旧发布记录再发布 |
