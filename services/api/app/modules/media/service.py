@@ -93,6 +93,10 @@ def _delete_stored_object(store: ObjectStore, key: str, *, reason: str) -> None:
 
 @event.listens_for(Session, "after_commit")
 def _cleanup_media_objects_after_commit(session: Session) -> None:
+    # scan_pending 每条资产包在 savepoint 中；退出 savepoint 也会触发 after_commit，
+    # 但外层事务尚未提交，不能提前删除原件或丢弃回滚补偿队列。
+    if session.in_nested_transaction():
+        return
     actions = session.info.pop(_AFTER_COMMIT_DELETIONS, [])
     # 数据库已提交，本轮写入的 clean 产物不再是孤儿，取消回滚补偿。
     session.info.pop(_AFTER_ROLLBACK_DELETIONS, None)
@@ -102,6 +106,9 @@ def _cleanup_media_objects_after_commit(session: Session) -> None:
 
 @event.listens_for(Session, "after_rollback")
 def _cleanup_media_objects_after_rollback(session: Session) -> None:
+    # 同上：单条资产的 savepoint 回滚不能清掉同批前面已通过资产的清理队列。
+    if session.in_nested_transaction():
+        return
     actions = session.info.pop(_AFTER_ROLLBACK_DELETIONS, [])
     # 回滚后隔离区原件未删，清理本轮新写入的 clean/thumb，避免孤儿挡重试。
     session.info.pop(_AFTER_COMMIT_DELETIONS, None)
@@ -573,6 +580,14 @@ class MediaService:
             .execution_options(synchronize_session=False)
         )
 
+    def _schedule_scan_retry(self, media_id: uuid.UUID) -> None:
+        """记录重试时间失败（例如连接已断/锁超时）不能中断整批扫描。"""
+        try:
+            with self.db.begin_nested():
+                self._mark_scan_attempt(media_id)
+        except Exception:  # noqa: BLE001 - 轮转失败只影响公平性，不影响继续扫后面的资产
+            logger.warning("记录扫描重试时间失败：%s", media_id, exc_info=True)
+
     def scan_asset(
         self,
         media_id: uuid.UUID,
@@ -609,7 +624,6 @@ class MediaService:
                 detail="对象存储里找不到该文件，请重新上传",
                 request_id=request_id,
             )
-            self._queue_cleanup(_AFTER_COMMIT_DELETIONS, store, original_key)
             return out
 
         try:
@@ -662,14 +676,14 @@ class MediaService:
                     out = self.scan_asset(media_id, store=store, request_id=request_id)
             except AppError:
                 counts["skipped"] += 1
-                self._mark_scan_attempt(media_id)
+                self._schedule_scan_retry(media_id)
                 continue
             except Exception:
                 logger.exception(
                     "扫描资产 %s 发生未预期异常，保留 SCANNING 等待下一轮重试", media_id
                 )
                 counts["skipped"] += 1
-                self._mark_scan_attempt(media_id)
+                self._schedule_scan_retry(media_id)
                 continue
             if out.scan_state == ScanState.CLEAN.value:
                 counts["clean"] += 1

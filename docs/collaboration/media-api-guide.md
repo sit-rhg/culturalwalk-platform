@@ -257,8 +257,8 @@ cd services/api
 
 Windows 用 `.venv\Scripts\python.exe scripts\media_scan_worker.py ...`。
 
-- 默认 `--interval 2.0` 秒、`--limit 20`；队列有 clean/rejected 结果时立即继续处理下一批，空队列按 `--interval` 休眠；整轮异常或整批 skipped 时指数退避（以 `--interval` 为基数逐轮翻倍，上限 60 秒，±20% 抖动）。
-- 扫描成功/拒绝后的原件删除挂在数据库事务提交后执行；提交回滚时保留隔离区原件并清理本轮写出的 clean/缩略图，避免孤儿对象挡住重试。
+- 默认 `--interval 2.0` 秒、`--limit 20`；队列有 clean/rejected 结果时立即继续处理下一批，空队列按 `--interval` 休眠；整轮异常或整批 skipped 时指数退避（以 `--interval` 为基数逐轮翻倍，±20% 抖动后再截断，最终不超过 60 秒）。
+- 扫描成功/拒绝后的原件删除挂在数据库事务提交后执行；提交回滚时保留隔离区原件并清理本轮写出的 clean/缩略图，避免孤儿对象挡住重试。`scan_pending` 的每条资产使用 savepoint，savepoint 退出不触发顶层清理，只有外层事务真正提交/回滚才清理对象队列。
 - `SIGINT` / `SIGTERM` 优雅退出；单轮异常只记录日志并回滚，不中断常驻进程。
 - 多 worker 部署建议使用 PostgreSQL（`FOR UPDATE SKIP LOCKED` 抢占队列）；SQLite 仅适合本地单 worker。
 - 所需环境变量：`DATABASE_URL`（数据库）、`STORAGE_BACKEND=local|s3`、`MEDIA_STORAGE_ROOT`（本地对象根目录，默认 `var/media`）、`MEDIA_MAX_BYTES`（默认 10485760）；S3 模式还需要 S3 地址/桶/密钥配置。

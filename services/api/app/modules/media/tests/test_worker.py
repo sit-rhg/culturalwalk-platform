@@ -261,7 +261,7 @@ def test_retry_delay_backs_off_and_caps_with_jitter(
     assert media_worker._retry_delay(0, 3) == 0.0
     assert media_worker._retry_delay(1.0, 1) == pytest.approx(1.2)
     assert media_worker._retry_delay(1.0, 2) == pytest.approx(2.4)
-    assert media_worker._retry_delay(2.0, 10) == pytest.approx(72.0)
+    assert media_worker._retry_delay(2.0, 10) == pytest.approx(60.0)
 
 
 def test_run_forever_grows_backoff_across_skipped_batches(

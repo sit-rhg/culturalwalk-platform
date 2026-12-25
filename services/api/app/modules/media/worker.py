@@ -40,7 +40,8 @@ def _retry_delay(interval: float, failures: int) -> float:
         return max(0.0, interval)
     exponent = min(failures - 1, 6)
     base = min(interval * (2**exponent), MAX_BACKOFF_SECONDS)
-    return base * random.uniform(1 - _BACKOFF_JITTER_RATIO, 1 + _BACKOFF_JITTER_RATIO)
+    jittered = base * random.uniform(1 - _BACKOFF_JITTER_RATIO, 1 + _BACKOFF_JITTER_RATIO)
+    return min(jittered, MAX_BACKOFF_SECONDS)
 
 
 def run_once(

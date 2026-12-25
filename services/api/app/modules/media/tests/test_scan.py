@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.media.adapters.objects import LocalObjectStore
@@ -212,6 +213,157 @@ def test_scan_asset_keeps_original_until_commit_and_cleans_on_rollback(
         assert refreshed.object_key == original_key
         assert store.exists(original_key)
         assert list(_keys(store, "clean")) == []
+
+
+def test_scan_pending_keeps_original_until_outer_commit_under_savepoints(
+    session_factory: sessionmaker[Session], store: LocalObjectStore
+) -> None:
+    """scan_pending 里每条资产包在 savepoint 中，savepoint 退出不能提前消费外层清理队列。"""
+    with session_factory() as session:
+        asset = _stage(session, store, _jpeg_with_gps())
+        asset_id = asset.id
+        original_key = asset.object_key
+
+        # SQLite 驱动默认在第一条 DML 才真正 BEGIN；先做一次无副作用写入，
+        # 让 savepoint 嵌在真实事务里（PostgreSQL 的 SELECT 已开启事务）。
+        session.execute(
+            update(MediaAsset)
+            .where(MediaAsset.id == asset_id)
+            .values(updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+
+        counts = MediaService(session).scan_pending(store=store, limit=10)
+        assert counts == {"scanned": 1, "clean": 1, "rejected": 0, "skipped": 0}
+        # savepoint 已退出，但外层事务尚未 commit，原件必须仍在。
+        assert store.exists(original_key)
+        assert list(_keys(store, "clean"))
+
+        session.rollback()
+
+        refreshed = session.get(MediaAsset, asset_id)
+        assert refreshed is not None
+        assert refreshed.scan_state is ScanState.SCANNING
+        assert refreshed.object_key == original_key
+        assert store.exists(original_key)
+        assert list(_keys(store, "clean")) == []
+
+
+def test_scan_pending_keeps_queues_when_another_asset_rolls_back(
+    session_factory: sessionmaker[Session], store: LocalObjectStore
+) -> None:
+    """后一条资产的 savepoint 回滚，不能误清同批前面成功资产的清理队列。"""
+    with session_factory() as session:
+        first = _stage(session, store, _jpeg_with_gps())
+        second = _stage(session, store, _jpeg_with_gps())
+        first.updated_at = utcnow() - timedelta(minutes=1)
+        second.updated_at = utcnow()
+        first_original = first.object_key
+        second_original = second.object_key
+        first_id, second_id = first.id, second.id
+        session.commit()
+        # SQLite 驱动默认在第一条 DML 才真正 BEGIN；先做一次无副作用写入，
+        # 让 savepoint 嵌在真实事务里（PostgreSQL 的 SELECT 已开启事务）。
+        session.execute(
+            update(MediaAsset)
+            .where(MediaAsset.id == first_id)
+            .values(updated_at=first.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+
+        class _FailKeyStore:
+            def __init__(self, inner: LocalObjectStore, fail_key: str) -> None:
+                self.inner = inner
+                self.fail_key = fail_key
+
+            def get(self, key: str) -> bytes:
+                if key == self.fail_key:
+                    raise RuntimeError("disk io")
+                return self.inner.get(key)
+
+            def put(self, key: str, data: bytes) -> None:
+                self.inner.put(key, data)
+
+            def delete(self, key: str) -> None:
+                self.inner.delete(key)
+
+            def exists(self, key: str) -> bool:
+                return self.inner.exists(key)
+
+        service = MediaService(session)
+        counts = service.scan_pending(
+            store=_FailKeyStore(store, second_original),  # type: ignore[arg-type]
+            limit=10,
+        )
+        assert counts == {"scanned": 2, "clean": 1, "rejected": 0, "skipped": 1}
+        # 第一条资产成功、第二条 savepoint 回滚：外层事务未回滚前，成功资产队列仍在。
+        assert store.exists(first_original)
+        assert list(_keys(store, "clean"))
+
+        session.rollback()
+
+        first_asset = session.get(MediaAsset, first_id)
+        second_asset = session.get(MediaAsset, second_id)
+        assert first_asset is not None and second_asset is not None
+        assert first_asset.scan_state is ScanState.SCANNING
+        assert second_asset.scan_state is ScanState.SCANNING
+        assert store.exists(first_original)
+        assert store.exists(second_original)
+        assert list(_keys(store, "clean")) == []
+
+
+def test_scan_pending_continues_when_retry_timestamp_update_fails(
+    session_factory: sessionmaker[Session],
+    store: LocalObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """记录重试时间的 UPDATE 失败时只记告警，不能中断同批后续资产。"""
+    with session_factory() as session:
+        first = _stage(session, store, _jpeg_with_gps())
+        second = _stage(session, store, _jpeg_with_gps())
+        first.updated_at = utcnow() - timedelta(minutes=1)
+        second.updated_at = utcnow()
+        first_original = first.object_key
+        second_id = second.id
+        session.commit()
+
+        class _FailKeyStore:
+            def __init__(self, inner: LocalObjectStore, fail_key: str) -> None:
+                self.inner = inner
+                self.fail_key = fail_key
+
+            def get(self, key: str) -> bytes:
+                if key == self.fail_key:
+                    raise RuntimeError("disk io")
+                return self.inner.get(key)
+
+            def put(self, key: str, data: bytes) -> None:
+                self.inner.put(key, data)
+
+            def delete(self, key: str) -> None:
+                self.inner.delete(key)
+
+            def exists(self, key: str) -> bool:
+                return self.inner.exists(key)
+
+        service = MediaService(session)
+
+        def _fail_mark(_media_id: uuid.UUID) -> None:
+            raise RuntimeError("db write failed")
+
+        monkeypatch.setattr(service, "_mark_scan_attempt", _fail_mark)
+        counts = service.scan_pending(
+            store=_FailKeyStore(store, first_original),  # type: ignore[arg-type]
+            limit=10,
+        )
+        session.commit()
+
+        assert counts == {"scanned": 2, "clean": 1, "rejected": 0, "skipped": 1}
+        assert store.exists(first_original)
+        refreshed = session.get(MediaAsset, second_id)
+        assert refreshed is not None
+        assert refreshed.scan_state is ScanState.CLEAN
+        assert list(_keys(store, "clean"))
 
 
 def test_scan_asset_replaces_orphan_clean_object(
