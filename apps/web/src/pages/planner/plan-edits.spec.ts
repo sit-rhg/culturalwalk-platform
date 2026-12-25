@@ -8,8 +8,14 @@ import {
   computeReorderedPlaceIds,
   createPlanDayEditor,
   createPlanEditHistory,
+  hasUnresolvedStops,
+  stopActionAriaLabel,
+  stopEditBlockReason,
+  undoActionAriaLabel,
+  undoBlockReason,
   type PlanDayItem,
 } from './plan-edits'
+import plannerPageSource from './index.vue?raw'
 
 const NAMES: Record<string, string> = {
   p1: '岳麓书院',
@@ -348,5 +354,129 @@ describe('页面调序控制器', () => {
 
     await editor.undo()
     expect(reorder).not.toHaveBeenCalled()
+  })
+})
+
+describe('转草稿/保存互斥与缺失站点提示', () => {
+  it('hasUnresolvedStops 识别 place_missing 与空景点 ID', () => {
+    expect(hasUnresolvedStops(itemsOf(planOf(['p1', 'p2'])))).toBe(false)
+    expect(hasUnresolvedStops(undefined)).toBe(false)
+    expect(hasUnresolvedStops(itemsOf(planOf(['p1', null])))).toBe(true)
+    const noId = itemsOf(planOf(['p1']))
+    noId[0].place = { ...(noId[0].place ?? {}), id: '' } as never
+    expect(hasUnresolvedStops(noId)).toBe(true)
+  })
+
+  it('canEdit 返回 false 时禁止调序/删除/撤销，恢复后继续可用', async () => {
+    const original = planOf(['p1', 'p2'])
+    const moved = planOf(['p2', 'p1'])
+    const reorder = vi.fn().mockResolvedValueOnce(moved).mockResolvedValueOnce(original)
+    let allowed = false
+    let current = original
+    const editor = createPlanDayEditor({
+      getPlan: () => current,
+      setPlan: (next) => {
+        current = next
+      },
+      reorderPlanDay: reorder as never,
+      canEdit: () => allowed,
+      newKey: () => 'key-can-edit',
+    })
+
+    await editor.moveStop(1, itemsOf(original), 0, 1)
+    await editor.removeStop(1, itemsOf(original), 0)
+    await editor.undo()
+    expect(reorder).not.toHaveBeenCalled()
+    expect(current).toBe(original)
+
+    allowed = true
+    await editor.moveStop(1, itemsOf(original), 0, 1)
+    expect(reorder).toHaveBeenCalledTimes(1)
+    expect(current).toBe(moved)
+
+    allowed = false
+    await editor.undo()
+    await editor.removeStop(1, itemsOf(moved), 0)
+    expect(reorder).toHaveBeenCalledTimes(1)
+    expect(current).toBe(moved)
+
+    allowed = true
+    await editor.undo()
+    expect(reorder).toHaveBeenCalledTimes(2)
+    expect(current).toBe(original)
+  })
+
+  it('当天存在缺失站点时直接操作写入可读错误且不发请求', async () => {
+    const original = planOf(['p1', null, 'p3'])
+    const reorder = vi.fn()
+    const { editor, getPlan } = setup(original, reorder)
+
+    await editor.moveStop(1, itemsOf(original), 0, 1)
+    expect(reorder).not.toHaveBeenCalled()
+    expect(getPlan()).toBe(original)
+    expect(editor.editError.value).toBe('当天有地点待核实，暂时不能调整')
+
+    await editor.removeStop(1, itemsOf(original), 2)
+    expect(reorder).not.toHaveBeenCalled()
+    expect(editor.editError.value).toBe('当天有地点待核实，暂时不能调整')
+  })
+
+  it('stopEditBlockReason 覆盖互斥、缺失站点与边界原因', () => {
+    const base = {
+      converting: false,
+      draftId: '',
+      reorderingDay: null,
+      dayLength: 3,
+      index: 1,
+      hasMissingPlace: false,
+    }
+    expect(stopEditBlockReason(base, 'up')).toBe('')
+    expect(stopEditBlockReason(base, 'down')).toBe('')
+    expect(stopEditBlockReason(base, 'remove')).toBe('')
+    expect(stopEditBlockReason({ ...base, converting: true }, 'up')).toBe('正在转成草稿，暂时不能调整')
+    expect(stopEditBlockReason({ ...base, draftId: 'draft-1' }, 'down')).toBe('已转成草稿，不能再调整行程')
+    expect(stopEditBlockReason({ ...base, reorderingDay: 1 }, 'remove')).toBe('正在保存修改，请稍候')
+    expect(stopEditBlockReason({ ...base, hasMissingPlace: true }, 'up')).toBe('当天有地点待核实，暂时不能调整')
+    expect(stopEditBlockReason({ ...base, index: 0 }, 'up')).toBe('已经是第一站')
+    expect(stopEditBlockReason({ ...base, index: 2 }, 'down')).toBe('已经是最后一站')
+    expect(stopEditBlockReason({ ...base, dayLength: 1, index: 0 }, 'remove')).toBe('每天至少保留 1 站')
+  })
+
+  it('stopActionAriaLabel 在禁用时把原因并入可访问名称', () => {
+    expect(stopActionAriaLabel('上移', '岳麓书院')).toBe('上移 岳麓书院')
+    expect(stopActionAriaLabel('删除', '岳麓书院', '每天至少保留 1 站')).toBe('删除 岳麓书院（每天至少保留 1 站）')
+    expect(stopActionAriaLabel('上移', '岳麓书院', '已经是第一站')).toBe('上移 岳麓书院（已经是第一站）')
+  })
+
+  it('undoBlockReason 与 undoActionAriaLabel 覆盖互斥、空栈与可撤销标签', () => {
+    const enabled = { converting: false, draftId: '', reorderingDay: null, canUndo: true }
+    expect(undoBlockReason(enabled)).toBe('')
+    expect(undoActionAriaLabel(enabled, '上移 岳麓书院')).toBe('撤销上一步：上移 岳麓书院')
+    expect(undoBlockReason({ ...enabled, canUndo: false })).toBe('还没有可撤销的操作')
+    expect(undoActionAriaLabel({ ...enabled, canUndo: false }, '')).toBe('撤销上一步（还没有可撤销的操作）')
+    expect(undoBlockReason({ ...enabled, converting: true })).toBe('正在转成草稿，暂时不能撤销')
+    expect(undoBlockReason({ ...enabled, draftId: 'draft-1' })).toBe('已转成草稿，不能再撤销修改')
+    expect(undoBlockReason({ ...enabled, reorderingDay: 1 })).toBe('正在保存修改，请稍候')
+    expect(undoActionAriaLabel(enabled, '')).toBe('撤销上一步')
+  })
+})
+
+describe('规划页模板绑定（源级断言）', () => {
+  it('编辑器 canEdit 同时拦截转草稿在途与已生成草稿', () => {
+    expect(plannerPageSource).toMatch(/canEdit:\s*\(\)\s*=>\s*!converting\.value\s*&&\s*draftId\.value\s*===\s*''/)
+  })
+
+  it('每站按钮按禁用原因绑定 disabled/title/aria-label', () => {
+    for (const action of ['up', 'down', 'remove']) {
+      expect(plannerPageSource).toContain(`:disabled="stopBlockReason(day, index, '${action}') !== ''"`)
+      expect(plannerPageSource).toContain(`:title="stopBlockReason(day, index, '${action}') || undefined"`)
+      expect(plannerPageSource).toContain(`:aria-label="stopAriaLabel(day, item, index, '${action}')"`)
+    }
+  })
+
+  it('撤销按钮将禁用原因并入 aria-label 与 title', () => {
+    expect(plannerPageSource).toContain(`:disabled="undoBlockedReason !== ''"`)
+    expect(plannerPageSource).toContain(`:aria-label="undoAriaText"`)
+    expect(plannerPageSource).toContain(`:title="undoBlockedReason || (undoLabel ?`)
   })
 })

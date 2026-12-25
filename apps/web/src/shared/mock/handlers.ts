@@ -31,6 +31,7 @@ import {
   buildPlan,
   buildProfile,
   makeId,
+  summarizePlanCost,
   type MockPlanDetail,
 } from './workspace'
 
@@ -48,6 +49,17 @@ type RouteSummary = Schemas['RouteSummary']
 type Submission = Schemas['Submission']
 type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
+
+interface RoutePoint {
+  name: string
+  lat: number
+  lon: number
+}
+
+interface PlanPreferences {
+  startPoint: RoutePoint | null
+  transports: string[]
+}
 
 export class MockError extends Error {
   constructor(
@@ -103,6 +115,7 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, MockPlanDetail>(),
+  planPreferences: new Map<string, PlanPreferences>(),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -174,11 +187,43 @@ function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number)
   return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)))
 }
 
-/** mock 没有地图服务：按直线距离与交通方式估算相邻站点路段，形状对齐 RouteLeg。 */
-function approximateLeg(from: Place, to: Place, preferred: string | null | undefined): RouteLeg {
-  const distance = Math.max(1, Math.round(haversineMeters(from.lat, from.lon, to.lat, to.lon) * 1.25))
-  const mode: LegMode =
-    distance <= 2000 ? 'walk' : isLegMode(preferred) && preferred !== 'walk' ? preferred : 'metro'
+function normalizeTransports(raw: unknown): LegMode[] {
+  if (!Array.isArray(raw)) return []
+  const modes: LegMode[] = []
+  for (const value of raw) {
+    if (isLegMode(value) && !modes.includes(value)) modes.push(value)
+  }
+  return modes
+}
+
+function parseStartPoint(raw: PlanInput['start_point']): RoutePoint | null {
+  if (!raw || typeof raw !== 'object') return null
+  if (typeof raw.lat !== 'number' || !Number.isFinite(raw.lat)) return null
+  if (typeof raw.lon !== 'number' || !Number.isFinite(raw.lon)) return null
+  const label = typeof raw.label === 'string' ? raw.label.trim() : ''
+  return { name: label || '出发地', lat: raw.lat, lon: raw.lon }
+}
+
+const LEG_MODE_PRIORITY: LegMode[] = ['metro', 'bus', 'taxi', 'bike', 'walk']
+
+/** 与后端 spatial.choose_leg_mode 一致：按直线距离阈值与可选交通方式选路。 */
+function chooseLegMode(distanceMeters: number, modes: LegMode[]): LegMode {
+  const allowed: LegMode[] = []
+  for (const mode of modes) {
+    if (isLegMode(mode) && !allowed.includes(mode)) allowed.push(mode)
+  }
+  if (allowed.length === 0) return 'walk'
+  if (allowed.length === 1) return allowed[0]
+  if (distanceMeters < 1500 && allowed.includes('walk')) return 'walk'
+  if (distanceMeters < 3000 && allowed.includes('bike')) return 'bike'
+  return LEG_MODE_PRIORITY.find((mode) => allowed.includes(mode)) ?? allowed[0]
+}
+
+/** mock 没有地图服务：按直线距离估算相邻站点路段，用 degraded 标明估算结果。 */
+function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): RouteLeg {
+  const straight = haversineMeters(from.lat, from.lon, to.lat, to.lon)
+  const mode = chooseLegMode(straight, modes)
+  const distance = Math.max(1, Math.round(straight * 1.25))
   const metersPerMinute: Record<LegMode, number> = { walk: 80, bike: 250, metro: 500, bus: 300, taxi: 400 }
   const overheadMinutes: Record<LegMode, number> = { walk: 0, bike: 0, metro: 6, bus: 8, taxi: 4 }
   return {
@@ -192,23 +237,8 @@ function approximateLeg(from: Place, to: Place, preferred: string | null | undef
       [from.lon, from.lat],
       [to.lon, to.lat],
     ],
-    degraded: false,
+    degraded: true,
   }
-}
-
-function priceTotals(items: PlanDayItem[]): { min: number; max: number; unknown: number } {
-  let min = 0
-  let max = 0
-  let unknown = 0
-  for (const item of items) {
-    if (item.price_min == null && item.price_max == null) {
-      unknown += 1
-      continue
-    }
-    min += item.price_min ?? item.price_max ?? 0
-    max += item.price_max ?? item.price_min ?? 0
-  }
-  return { min, max, unknown }
 }
 
 function bump(draft: RouteDraft): void {
@@ -795,6 +825,10 @@ const table: Array<[string, string, Handler]> = [
     await sleep(900)
     const plan = buildPlan(input)
     state.plans.set(plan.id, plan)
+    state.planPreferences.set(plan.id, {
+      startPoint: parseStartPoint(input.start_point),
+      transports: normalizeTransports(input.transport),
+    })
     return plan
   }],
 
@@ -858,28 +892,33 @@ const table: Array<[string, string, Handler]> = [
       resolved.push({ item, place })
     }
 
-    let previous: Place | null = null
+    const prefs = state.planPreferences.get(plan.id)
+    const storedTransports = normalizeTransports(prefs?.transports ?? [])
+    const transports: LegMode[] = storedTransports.length > 0 ? storedTransports : ['walk']
+    let previous: RoutePoint | null =
+      dayIndex === 1 && prefs?.startPoint ? { ...prefs.startPoint } : null
     const items: PlanDayItem[] = resolved.map(({ item, place }, index) => {
-      const legFromPrev = previous ? approximateLeg(previous, place, item.transport) : null
-      previous = place
-      return { ...item, order: index + 1, place, place_missing: false, leg_from_prev: legFromPrev }
+      const current: RoutePoint = { name: place.name, lat: place.lat, lon: place.lon }
+      const legFromPrev = previous ? approximateLeg(previous, current, transports) : null
+      previous = current
+      return {
+        ...item,
+        order: index + 1,
+        place,
+        place_missing: false,
+        transport: legFromPrev?.mode ?? transports[0],
+        leg_from_prev: legFromPrev,
+      }
     })
     const nextDaysPlan = daysPlan.map((day) => (day === targetDay ? { ...day, items } : day))
 
-    // mock 的 buildPlan 费用包含站点之外的基准项：保留基准，只按站点价格变动调整，
-    // 这样纯调序不会改变费用、删点会扣减对应区间。
-    const base = plan.cost ?? { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 }
-    const before = priceTotals(daysPlan.flatMap((day) => day.items ?? []))
-    const after = priceTotals(nextDaysPlan.flatMap((day) => day.items ?? []))
     const updated: PlanDetail = {
       ...plan,
       days_plan: nextDaysPlan,
-      cost: {
-        min_total: Math.max(0, (base.min_total ?? 0) + after.min - before.min),
-        max_total: Math.max(0, (base.max_total ?? 0) + after.max - before.max),
-        currency: base.currency ?? 'CNY',
-        unknown_count: Math.max(0, (base.unknown_count ?? 0) + after.unknown - before.unknown),
-      },
+      cost: summarizePlanCost(
+        nextDaysPlan.flatMap((day) => day.items ?? []),
+        plan.people ?? 1,
+      ),
     }
     state.plans.set(plan.id, updated)
     return updated
@@ -888,6 +927,7 @@ const table: Array<[string, string, Handler]> = [
   ['DELETE', '/plans/:plan_id', ({ user }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
     if (!state.plans.delete(params.plan_id)) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    state.planPreferences.delete(params.plan_id)
     return undefined
   }],
 

@@ -264,6 +264,33 @@ export function buildProfile(userId: string): UserProfile | null {
 
 export type MockPlanDetail = PlanDetail & { preference_text: string | null }
 
+interface PricedPlanItem {
+  price_min?: number | null
+  price_max?: number | null
+}
+
+/** 与真实后端 pricing.summarize 一致：按每人票价合计，任一价格缺失即计入待核价。 */
+export function summarizePlanCost(items: PricedPlanItem[], people = 1): CostSummary {
+  const headcount = Math.max(1, Math.trunc(Number.isFinite(people) ? people : 1))
+  let min = 0
+  let max = 0
+  let unknown = 0
+  for (const item of items) {
+    if (item.price_min == null || item.price_max == null) {
+      unknown += 1
+      continue
+    }
+    min += Math.min(item.price_min, item.price_max)
+    max += Math.max(item.price_min, item.price_max)
+  }
+  return {
+    min_total: min * headcount,
+    max_total: max * headcount,
+    currency: 'CNY',
+    unknown_count: unknown,
+  }
+}
+
 export function buildPlan(input: PlanInput): MockPlanDetail {
   const days = Math.max(1, Math.min(input.days, 7))
   const perDay = input.pace === 'packed' ? 4 : input.pace === 'relaxed' ? 2 : 3
@@ -290,7 +317,6 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
     })
     return { day_index: dayIndex + 1, items }
   })
-  const nights = Math.max(0, days - 1)
   return {
     id: makeId('plan'),
     state: 'READY',
@@ -308,12 +334,10 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
       { agent: 'critic', status: 'done', duration_ms: 900 },
       { agent: 'verifier', status: 'done', duration_ms: 700 },
     ],
-    cost: {
-      min_total: days * 4000 + (input.include_lodging ? nights * 25000 : 0),
-      max_total: days * 9000 + (input.include_lodging ? nights * 45000 : 0),
-      currency: 'CNY',
-      unknown_count: 0,
-    },
+    cost: summarizePlanCost(
+      daysPlan.flatMap((day) => day.items),
+      input.people,
+    ),
     days_plan: daysPlan,
   }
 }

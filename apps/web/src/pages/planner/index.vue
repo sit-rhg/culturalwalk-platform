@@ -37,7 +37,16 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
-import { createPlanDayEditor, type PlanDayItem } from './plan-edits'
+import {
+  createPlanDayEditor,
+  hasUnresolvedStops,
+  stopActionAriaLabel,
+  stopEditBlockReason,
+  undoActionAriaLabel,
+  undoBlockReason,
+  type PlanDayItem,
+  type StopEditAction,
+} from './plan-edits'
 import {
   createPlanSubmitter,
   draftIdFromResponse,
@@ -88,12 +97,17 @@ const errorMessage = ref('')
 const errorStatus = ref(0)
 const lastPayload = ref<PlanInput | null>(null)
 const plan = ref<PlanDetail | null>(null)
+/** 转草稿状态先于编辑器创建，供 canEdit 闭包实时读取。 */
+const converting = ref(false)
+const draftError = ref('')
+const draftId = ref('')
 const planEdits = createPlanDayEditor({
   getPlan: () => plan.value,
   setPlan: (next) => {
     plan.value = next
   },
   reorderPlanDay,
+  canEdit: () => !converting.value && draftId.value === '',
 })
 const {
   reorderingDay,
@@ -105,6 +119,14 @@ const {
   undo: undoLastEdit,
   reset: resetPlanEdits,
 } = planEdits
+const undoEditState = computed(() => ({
+  converting: converting.value,
+  draftId: draftId.value,
+  reorderingDay: reorderingDay.value,
+  canUndo: canUndo.value,
+}))
+const undoBlockedReason = computed(() => undoBlockReason(undoEditState.value))
+const undoAriaText = computed(() => undoActionAriaLabel(undoEditState.value, undoLabel.value))
 const liveSteps = ref<PlanStep[]>([])
 
 /** 我的已存行程列表（REQ-03） */
@@ -114,11 +136,7 @@ const savedError = ref('')
 const deletingPlanId = ref<string | null>(null)
 const loadingPlanDetail = ref(false)
 
-/** 转草稿与公开分享（REQ-09） */
-const converting = ref(false)
-const draftError = ref('')
-const draftId = ref('')
-
+/** 公开分享（REQ-09） */
 const sharing = ref(false)
 const sharePath = ref('')
 const shareNotice = ref('')
@@ -444,7 +462,7 @@ function retry(): void {
 }
 
 async function convertToDraft(): Promise<void> {
-  if (!plan.value || converting.value || reorderingDay.value !== null) return
+  if (!plan.value || converting.value || draftId.value !== '' || reorderingDay.value !== null) return
   converting.value = true
   draftError.value = ''
   try {
@@ -531,6 +549,26 @@ onBeforeUnmount(() => {
 
 function stopName(item: PlanDayItem): string {
   return item.place?.name ?? '待定地点'
+}
+
+const STOP_ACTION_TEXT: Record<StopEditAction, string> = { up: '上移', down: '下移', remove: '删除' }
+
+function stopBlockReason(day: PlanDay, index: number, action: StopEditAction): string {
+  return stopEditBlockReason(
+    {
+      converting: converting.value,
+      draftId: draftId.value,
+      reorderingDay: reorderingDay.value,
+      dayLength: day.items?.length ?? 0,
+      index,
+      hasMissingPlace: hasUnresolvedStops(day.items),
+    },
+    action,
+  )
+}
+
+function stopAriaLabel(day: PlanDay, item: PlanDayItem, index: number, action: StopEditAction): string {
+  return stopActionAriaLabel(STOP_ACTION_TEXT[action], stopName(item), stopBlockReason(day, index, action))
 }
 
 function choosePreset(preset: PlanPreset): void {
@@ -773,8 +811,9 @@ function choosePreset(preset: PlanPreset): void {
               v-if="plan.state === 'READY'"
               class="btn ghost small"
               type="button"
-              :disabled="converting || reorderingDay !== null || !canUndo"
-              :title="undoLabel ? `撤销：${undoLabel}` : '还没有可撤销的操作'"
+              :disabled="undoBlockedReason !== ''"
+              :title="undoBlockedReason || (undoLabel ? `撤销：${undoLabel}` : undefined)"
+              :aria-label="undoAriaText"
               @click="undoLastEdit"
             >
               撤销上一步
@@ -874,9 +913,9 @@ function choosePreset(preset: PlanPreset): void {
                   <button
                     class="stop-action-btn"
                     type="button"
-                    :disabled="index === 0 || reorderingDay !== null || item.place_missing || !item.place?.id"
-                    :title="index === 0 ? '已经是第一站' : undefined"
-                    :aria-label="`上移 ${stopName(item)}`"
+                    :disabled="stopBlockReason(day, index, 'up') !== ''"
+                    :title="stopBlockReason(day, index, 'up') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'up')"
                     @click="moveStop(day.day_index ?? 0, day.items, index, -1)"
                   >
                     上移
@@ -884,14 +923,9 @@ function choosePreset(preset: PlanPreset): void {
                   <button
                     class="stop-action-btn"
                     type="button"
-                    :disabled="
-                      index === (day.items?.length ?? 0) - 1 ||
-                      reorderingDay !== null ||
-                      item.place_missing ||
-                      !item.place?.id
-                    "
-                    :title="index === (day.items?.length ?? 0) - 1 ? '已经是最后一站' : undefined"
-                    :aria-label="`下移 ${stopName(item)}`"
+                    :disabled="stopBlockReason(day, index, 'down') !== ''"
+                    :title="stopBlockReason(day, index, 'down') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'down')"
                     @click="moveStop(day.day_index ?? 0, day.items, index, 1)"
                   >
                     下移
@@ -899,14 +933,9 @@ function choosePreset(preset: PlanPreset): void {
                   <button
                     class="stop-action-btn danger"
                     type="button"
-                    :disabled="
-                      (day.items?.length ?? 0) <= 1 ||
-                      reorderingDay !== null ||
-                      item.place_missing ||
-                      !item.place?.id
-                    "
-                    :title="(day.items?.length ?? 0) <= 1 ? '每天至少保留 1 站' : undefined"
-                    :aria-label="`删除 ${stopName(item)}`"
+                    :disabled="stopBlockReason(day, index, 'remove') !== ''"
+                    :title="stopBlockReason(day, index, 'remove') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'remove')"
                     @click="removeStop(day.day_index ?? 0, day.items, index)"
                   >
                     删除
