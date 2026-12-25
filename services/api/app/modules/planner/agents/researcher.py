@@ -16,6 +16,9 @@ from app.modules.planner.agents.base import (
     PlaceSource,
     PlanContext,
     build_agent_llm,
+    effective_avoid_terms,
+    filter_avoided_candidates,
+    is_avoided_candidate,
     is_usable_llm_result,
     mark_step_degraded,
     parse_llm_json,
@@ -54,10 +57,16 @@ class ResearcherAgent:
             return ctx
 
         target_pool = min(len(allowed), max(ctx.days * MIN_SHORTLIST_PER_DAY, MIN_SHORTLIST_TOTAL))
+        min_required = min(len(allowed), max(1, ctx.days))
         pref_text = preference_text_of(ctx.preferences)
-        should_call_llm = self._llm is not None or bool(pref_text) or len(allowed) > target_pool
+        pre_avoid = effective_avoid_terms(ctx)
+        clean_allowed = filter_avoided_candidates(allowed, pre_avoid, min_keep=min_required)
+
+        should_call_llm = (
+            self._llm is not None or bool(pref_text) or len(clean_allowed) > target_pool
+        )
         if not should_call_llm:
-            ctx.candidates = allowed[:target_pool]
+            ctx.candidates = clean_allowed[:target_pool]
             return ctx
 
         client = self._llm or build_agent_llm(timeout_seconds=RESEARCHER_TIMEOUT_SECONDS)
@@ -69,7 +78,7 @@ class ResearcherAgent:
                 "tags": list(item.tags) or ([item.category] if item.category else []),
                 "price_max": item.price_max,
             }
-            for item in allowed[:MAX_LLM_CARDS]
+            for item in clean_allowed[:MAX_LLM_CARDS]
         ]
         system_prompt = (
             "你是长沙文化旅行调研员。根据用户需求从候选池筛选契合的文化点位。"
@@ -94,7 +103,7 @@ class ResearcherAgent:
         if parsed is None:
             if result.degraded:
                 mark_step_degraded(ctx, self.name.value, "llm_fallback")
-            ctx.candidates = allowed[:target_pool]
+            ctx.candidates = clean_allowed[:target_pool]
             return ctx
 
         raw_thesis = parsed.get("cultural_thesis")
@@ -106,25 +115,44 @@ class ResearcherAgent:
                 str(word).strip() for word in raw_avoid if isinstance(word, str) and word.strip()
             ][:10]
 
+        post_avoid = effective_avoid_terms(ctx)
+        clean_post = filter_avoided_candidates(allowed, post_avoid, min_keep=min_required)
+        clean_by_id = {item.place_id: item for item in clean_post}
         allowed_by_id = {item.place_id: item for item in allowed}
+
         picked: list[Candidate] = []
         seen: set[str] = set()
         raw_ids = parsed.get("shortlist_ids")
         if isinstance(raw_ids, list):
             for raw_id in raw_ids:
                 pid = str(raw_id)
-                if pid in allowed_by_id and pid not in seen:
+                cand = clean_by_id.get(pid)
+                if cand is None:
+                    raw_cand = allowed_by_id.get(pid)
+                    if raw_cand is not None and not is_avoided_candidate(raw_cand, post_avoid):
+                        cand = raw_cand
+                if cand is not None and pid not in seen:
                     seen.add(pid)
-                    picked.append(allowed_by_id[pid])
+                    picked.append(cand)
 
-        # 后置保底：AI 筛选不足下限时按原规则顺序补齐，绝不饿死下游 Planner。
-        if len(picked) < target_pool:
+        # 后置保底：优先仅从未命中的干净候选池补位，绝不把刚过滤掉的避雷点重新塞回候选池。
+        clean_target = min(target_pool, len(clean_post))
+        if len(picked) < clean_target:
+            for item in clean_post:
+                if item.place_id in seen:
+                    continue
+                seen.add(item.place_id)
+                picked.append(item)
+                if len(picked) >= clean_target:
+                    break
+
+        if len(picked) < min_required:
             for item in allowed:
                 if item.place_id in seen:
                     continue
                 seen.add(item.place_id)
                 picked.append(item)
-                if len(picked) >= target_pool:
+                if len(picked) >= min_required:
                     break
 
         ctx.candidates = picked
