@@ -7,6 +7,8 @@ import { errorMessage as readError, favoriteState } from '@/api/adapters'
 import { fetchRouteDetail, setRouteFavorite } from '@/api/endpoints'
 import CommentThread from '@/modules/comment-thread/index.vue'
 import RouteCover from '@/modules/route-cover/index.vue'
+import ForkConfirmModal from '@/modules/route-fork/ForkConfirmModal.vue'
+import { forkActionLabel, useForkRoute } from '@/modules/route-fork/use-fork-route'
 import { ApiError } from '@/shared/api'
 import { audienceLabel } from '@/shared/audience'
 import { resolvePlacePhotos, resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
@@ -42,6 +44,17 @@ const routeId = computed(() => {
   const raw = route.params.id
   return Array.isArray(raw) ? (raw[0] ?? '') : String(raw ?? '')
 })
+
+const {
+  isOpen: forkOpen,
+  submitting: forkSubmitting,
+  errorText: forkError,
+  isKeyReused: forkKeyReused,
+  activeIsAuthor: forkIsAuthor,
+  open: openForkDialog,
+  close: closeForkDialog,
+  confirm: confirmFork,
+} = useForkRoute()
 
 const detail = ref<RouteDetail | null>(null)
 // 没核价的节点按“待核实”说，别显示成 ¥0（看上去像免费）。
@@ -161,9 +174,16 @@ function pickPlacePhoto(offset: number, idx: number): void {
 
 const errorTitle = computed(() => (notFound.value ? '这条路线不存在或已下架' : '路线加载失败'))
 /** 后端只允许路线作者置顶评论，管理员也不行 */
-const canPin = computed(
+const isAuthor = computed(
   () => Boolean(detail.value?.author?.id) && detail.value?.author?.id === currentUser.value?.id,
 )
+const canPin = computed(() => isAuthor.value)
+const forkLabel = computed(() => forkActionLabel(isAuthor.value))
+
+function handleFork(): void {
+  if (!detail.value) return
+  openForkDialog({ routeId: routeId.value, isAuthor: isAuthor.value })
+}
 
 function scrollBehavior(): ScrollBehavior {
   if (
@@ -311,6 +331,14 @@ async function toggleFavorite(): Promise<void> {
               >
                 <Icon name="heart" :size="14" />
                 {{ detail.is_favorited ? '已收藏' : '收藏' }}
+              </button>
+              <button
+                class="btn ghost small"
+                type="button"
+                :aria-label="`${forkLabel}：${detail.title}`"
+                @click="handleFork"
+              >
+                {{ forkLabel }}
               </button>
               <RouterLink v-if="!isLoggedIn" class="muted login-tip" to="/login">登录后收藏</RouterLink>
               <span v-if="favoriteHint" :class="favoriteOk ? 'ok-text' : 'error-text'">
@@ -530,6 +558,16 @@ async function toggleFavorite(): Promise<void> {
         <CommentThread :route-id="routeId" :can-pin="canPin" @created="onCommentCreated" />
       </section>
     </template>
+
+    <ForkConfirmModal
+      :open="forkOpen"
+      :is-author="forkIsAuthor"
+      :submitting="forkSubmitting"
+      :error="forkError"
+      :key-reused="forkKeyReused"
+      @close="closeForkDialog"
+      @confirm="confirmFork"
+    />
   </div>
 </template>
 

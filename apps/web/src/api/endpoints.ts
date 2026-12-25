@@ -46,6 +46,14 @@ export async function fetchRouteDetail(routeId: string): Promise<RouteDetail> {
   return api.get<RouteDetail>(`/routes/${seg(routeId)}`)
 }
 
+/** Fork 已发布路线：无请求体，靠 Idempotency-Key 让同一确认操作的重试落到同一草稿。 */
+export async function forkRoute(
+  routeId: string,
+  idempotencyKey: string,
+): Promise<Schemas['RouteDraft']> {
+  return api.post<Schemas['RouteDraft']>(`/routes/${seg(routeId)}/fork`, undefined, { idempotencyKey })
+}
+
 /** 收藏 / 取消收藏：后端两个方向都返回 204，没有 body，状态只能在本地翻转。 */
 export async function setRouteFavorite(routeId: string, favorited: boolean): Promise<boolean> {
   if (favorited) await api.post<void>(`/routes/${seg(routeId)}/favorite`)

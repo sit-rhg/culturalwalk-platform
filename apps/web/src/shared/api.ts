@@ -272,9 +272,12 @@ export async function request<T>(path: string, init: RequestOptions = {}): Promi
     const [pathname, search] = path.split('?')
     const query = new URLSearchParams(search ?? '')
     const body = init.body ? JSON.parse(String(init.body)) : undefined
+    const idempotencyKey =
+      init.idempotencyKey ?? ((init.idempotent ?? method !== 'GET') ? uuid() : undefined)
     try {
       return await handleMock<T>(method, pathname, query, body, accessToken, {
         demo: Boolean(init.forceMock),
+        idempotencyKey,
       })
     } catch (error) {
       if (error instanceof MockError) {
