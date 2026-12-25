@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -69,9 +69,8 @@ from app.modules.notifications.service import (
     REVIEW_REQUEST_CHANGES,
     NotificationsService,
 )
-from app.modules.routes.models import DraftState, RouteDraft, RouteVersion
 from app.modules.routes.schemas import RouteDraftOut
-from app.modules.routes.service import RoutesService
+from app.modules.routes.service import DraftSummary, RoutesService
 
 # 允许的审核角色。仓库只有 user/editor/admin 三种角色，没有独立的 reviewer：
 # reviewer 的职责按 docs/00 §5 由 editor/admin 承担（admin 是 editor 的超集，
@@ -181,7 +180,7 @@ class ModerationService:
         request_hash = _input_hash(payload, target_id=draft_id)
 
         # 归属权校验必须先于幂等查询：否则非作者可用草稿 ID + 旧幂等键探测/读出他人投稿。
-        draft = self._load_owned_draft(draft_id=draft_id, owner_id=author_id)
+        draft = self.routes.get_draft_for_owner(draft_id=draft_id, owner_id=author_id)
 
         # 幂等重放先于状态检查：网络重试发生在投稿已创建之后，
         # 此时草稿已经是 SUBMITTED_LOCKED，按状态先判会把重试误报成 409。
@@ -196,23 +195,23 @@ class ModerationService:
             return existing
 
         self._check_lock_version(draft, expected_lock_version)
-        if draft.state is not DraftState.EDITING:
+        if draft.state != "EDITING":
             raise Conflict(
                 "草稿当前不在可提交状态",
                 code="DRAFT_NOT_EDITABLE",
-                details=[{"field": "state", "reason": draft.state.value}],
+                details=[{"field": "state", "reason": draft.state}],
             )
 
         # 先 CAS 锁草稿，再冻结版本：两个提交请求并发时，只有一个能把
         # EDITING 改成 SUBMITTED_LOCKED，另一个拿 409，不会建出两份投稿。
-        self._lock_draft(
-            draft=draft,
-            from_state=DraftState.EDITING,
-            to_state=DraftState.SUBMITTED_LOCKED,
+        self.routes.transition_draft_state(
+            draft_id=draft.id,
+            from_state="EDITING",
+            to_state="SUBMITTED_LOCKED",
             expected_lock_version=expected_lock_version,
         )
 
-        version = self.routes.freeze_version(draft_id=draft.id, actor_id=author_id)
+        version = self.routes.freeze_version_summary(draft_id=draft.id, actor_id=author_id)
         self._supersede_previous(draft_id=draft.id)
 
         submission = Submission(
@@ -273,12 +272,12 @@ class ModerationService:
         idempotency_key: str,
         expected_lock_version: int | None = None,
         request_id: str | None = None,
-    ) -> RouteDraft:
+    ) -> DraftSummary:
         """作者撤回到 EDITING。已被领取的投稿只能等 reviewer release / 租约过期。"""
         author_id = _user_id_of(author)
         request_hash = _input_hash(None, target_id=draft_id)
 
-        draft = self._load_owned_draft(draft_id=draft_id, owner_id=author_id)
+        draft = self.routes.get_draft_for_owner(draft_id=draft_id, owner_id=author_id)
         # 幂等键绑在「被撤回的那次投稿」上：重投之后用旧 key 重试，
         # 只能回放原来那次撤回，不能把新投稿也撤掉（B6）；同时先核对跨草稿复用 409。
         replayed_snap = self.repo.get_idempotency_response(
@@ -296,11 +295,11 @@ class ModerationService:
             raise Conflict("该草稿没有可撤回的投稿", code="SUBMISSION_NOT_FOUND")
 
         self._check_lock_version(draft, expected_lock_version)
-        if draft.state is not DraftState.SUBMITTED_LOCKED:
+        if draft.state != "SUBMITTED_LOCKED":
             raise Conflict(
                 "草稿当前不在审核中",
                 code="DRAFT_NOT_SUBMITTED",
-                details=[{"field": "state", "reason": draft.state.value}],
+                details=[{"field": "state", "reason": draft.state}],
             )
         if submission.state is not SubmissionState.PENDING_REVIEW:
             raise Conflict("当前投稿已结束，不能撤回", code="SUBMISSION_NOT_PENDING")
@@ -316,12 +315,13 @@ class ModerationService:
             self.repo.reclaim_expired(now=_now())
             self.db.refresh(task)
 
-        self._lock_draft(
-            draft=draft,
-            from_state=DraftState.SUBMITTED_LOCKED,
-            to_state=DraftState.EDITING,
+        updated = self.routes.transition_draft_state(
+            draft_id=draft.id,
+            from_state="SUBMITTED_LOCKED",
+            to_state="EDITING",
             expected_lock_version=expected_lock_version,
         )
+        draft = updated
         submission.state = SubmissionState.WITHDRAWN
         submission.withdraw_key = idempotency_key
         submission.withdraw_hash = request_hash
@@ -560,28 +560,28 @@ class ModerationService:
         decision = payload.action
         if decision is ReviewDecision.APPROVE:
             submission.state = SubmissionState.APPROVED
-            next_draft_state = DraftState.APPROVED_LOCKED
+            next_draft_state = "APPROVED_LOCKED"
         elif decision is ReviewDecision.REQUEST_CHANGES:
             submission.state = SubmissionState.CHANGES_REQUESTED
-            next_draft_state = DraftState.EDITING
+            next_draft_state = "EDITING"
         else:
             submission.state = SubmissionState.REJECTED
-            next_draft_state = DraftState.EDITING
+            next_draft_state = "EDITING"
 
-        draft = self.db.get(RouteDraft, submission.draft_id)
+        draft = self.routes.get_draft_summary(draft_id=submission.draft_id)
         if draft is None:
             raise Conflict("投稿关联的草稿不存在", code="DRAFT_NOT_FOUND")
-        if draft.state is not DraftState.SUBMITTED_LOCKED:
+        if draft.state != "SUBMITTED_LOCKED":
             raise Conflict(
                 "草稿当前不在审核中，投稿状态可能已过期",
                 code="DRAFT_NOT_SUBMITTED",
-                details=[{"field": "state", "reason": draft.state.value}],
+                details=[{"field": "state", "reason": draft.state}],
             )
         # 审核通过/打回都要放开草稿锁：通过后锁成 APPROVED_LOCKED 等发布，
         # 打回则回到 EDITING 让作者改。
-        self._lock_draft(
-            draft=draft,
-            from_state=DraftState.SUBMITTED_LOCKED,
+        draft = self.routes.transition_draft_state(
+            draft_id=draft.id,
+            from_state="SUBMITTED_LOCKED",
             to_state=next_draft_state,
         )
         self.db.add(
@@ -619,7 +619,7 @@ class ModerationService:
         self,
         *,
         submission: Submission,
-        draft: RouteDraft,
+        draft: DraftSummary,
         decision: ReviewDecision,
         reason: str,
     ) -> None:
@@ -664,26 +664,9 @@ class ModerationService:
         if submission.submitted_by != viewer_id and not viewer.is_staff():
             raise Forbidden("只能查看自己的投稿", code="SUBMISSION_FORBIDDEN")
 
-        version = self.db.get(RouteVersion, submission.version_id)
+        version = self.routes.get_version_snapshot(version_id=submission.version_id)
         snapshot = dict(version.snapshot) if version is not None else {}
-        previous_snapshot: dict[str, Any] | None = None
-        if version is not None:
-            stmt = (
-                select(RouteVersion)
-                .where(
-                    RouteVersion.draft_id == version.draft_id,
-                    RouteVersion.version_no < version.version_no,
-                )
-                .order_by(RouteVersion.version_no.desc())
-                .limit(1)
-            )
-            previous = self.db.scalars(stmt).first()
-            if previous is None:
-                draft = self.db.get(RouteDraft, version.draft_id)
-                if draft is not None and draft.base_version_id is not None:
-                    previous = self.db.get(RouteVersion, draft.base_version_id)
-            if previous is not None:
-                previous_snapshot = dict(previous.snapshot)
+        previous_snapshot = self.routes.get_previous_snapshot(version_id=submission.version_id)
 
         author = IdentityService(self.db).get_user(submission.submitted_by)
         place_names = self.routes.place_names(_snapshot_place_ids(snapshot, previous_snapshot))
@@ -719,19 +702,9 @@ class ModerationService:
             return [], next_cursor
 
         version_ids = [pub.version_id for pub in page]
-        versions = {
-            ver.id: ver
-            for ver in self.db.scalars(select(RouteVersion).where(RouteVersion.id.in_(version_ids)))
-        }
-        draft_ids = list({ver.draft_id for ver in versions.values()})
-        drafts = (
-            {
-                draft.id: draft
-                for draft in self.db.scalars(select(RouteDraft).where(RouteDraft.id.in_(draft_ids)))
-            }
-            if draft_ids
-            else {}
-        )
+        versions = self.routes.batch_version_meta(version_ids)
+        draft_ids = {ver.draft_id for ver in versions.values()}
+        drafts = self.routes.batch_draft_summaries(draft_ids)
         identity = IdentityService(self.db)
         author_cache: dict[uuid.UUID, AuthorOut | None] = {}
 
@@ -812,7 +785,7 @@ class ModerationService:
                 code="VERSION_MISMATCH",
                 details=[{"field": "version_id", "reason": "不是该投稿被批准的版本"}],
             )
-        version = self.db.get(RouteVersion, submission.version_id)
+        version = self.routes.get_version_snapshot(version_id=submission.version_id)
         if version is None:
             raise Conflict("被批准的版本不存在", code="VERSION_NOT_FOUND")
         if (
@@ -824,8 +797,7 @@ class ModerationService:
                 code="CONTENT_HASH_MISMATCH",
             )
 
-        draft = self.db.get(RouteDraft, submission.draft_id)
-        route_id = self._resolve_route_id(draft=draft, version=version)
+        route_id = self.routes.bind_route_id(draft_id=submission.draft_id, version_id=version.id)
         already = self.repo.get_published_by_route(route_id)
         if already is not None:
             raise Conflict(
@@ -867,10 +839,10 @@ class ModerationService:
         # 发布后草稿才有稳定的 route：回填到投稿与版本，前端详情页才能串起来。
         submission.route_id = route_id
         # 稳定主表的指针切换必须走 routes 的 service，不能由 moderation 直接写表。
-        self.routes.sync_published_route(
+        self.routes.sync_published_route_by_ids(
             route_id=route_id,
-            version=version,
-            draft=draft,
+            version_id=version.id,
+            draft_id=submission.draft_id,
             published_by=actor_id,
         )
         self.audit.write(
@@ -891,28 +863,6 @@ class ModerationService:
             entity=publication,
         )
         return publication
-
-    def _resolve_route_id(self, *, draft: RouteDraft | None, version: RouteVersion) -> uuid.UUID:
-        """草稿第一次发布时分配路线 ID，并回填到该草稿的版本行。
-
-        用 UUID 而不是自增：route_id 是公开读取的标识，不能暴露内部计数。
-
-        这里必须是**确定性**的（由 draft_id 派生）。否则两个请求同时首次发布同一
-        草稿时会各生成一个随机 route_id，部分唯一索引按 route_id 判重就拦不住，
-        两条 PUBLISHED 仍然会落库。
-        """
-        route_id = (draft.route_id if draft is not None else None) or version.route_id
-        if route_id is not None:
-            return route_id
-        route_id = uuid.uuid5(uuid.NAMESPACE_URL, f"culturalwalk:route-draft:{version.draft_id}")
-        if draft is not None:
-            draft.route_id = route_id
-        self.db.execute(
-            update(RouteVersion)
-            .where(RouteVersion.draft_id == version.draft_id, RouteVersion.route_id.is_(None))
-            .values(route_id=route_id)
-        )
-        return route_id
 
     # ===== 下线 =====
     def unpublish(
@@ -1003,39 +953,9 @@ class ModerationService:
             raise NotFound("审核任务不存在", code="TASK_NOT_FOUND")
         return task
 
-    def _load_owned_draft(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> RouteDraft:
-        draft = self.db.get(RouteDraft, draft_id)
-        if draft is None:
-            raise NotFound("草稿不存在", code="DRAFT_NOT_FOUND")
-        if draft.owner_id != owner_id:
-            # 与 routes 一致：不是 404，明确告诉调用方无权操作。
-            raise Forbidden("只能操作自己的草稿", code="DRAFT_FORBIDDEN")
-        return draft
-
-    def _check_lock_version(self, draft: RouteDraft, expected: int | None) -> None:
+    def _check_lock_version(self, draft: DraftSummary, expected: int | None) -> None:
         if expected is not None and draft.lock_version != expected:
             raise PreconditionFailed("草稿已被修改，请刷新后重试", code="STALE_DRAFT_VERSION")
-
-    def _lock_draft(
-        self,
-        *,
-        draft: RouteDraft,
-        from_state: DraftState,
-        to_state: DraftState,
-        expected_lock_version: int | None = None,
-    ) -> None:
-        """条件 UPDATE 推草稿状态：并发下只有一个请求能改成功。"""
-        stmt = update(RouteDraft).where(RouteDraft.id == draft.id, RouteDraft.state == from_state)
-        if expected_lock_version is not None:
-            stmt = stmt.where(RouteDraft.lock_version == expected_lock_version)
-        result = self.db.execute(
-            stmt.values(state=to_state, lock_version=RouteDraft.lock_version + 1, updated_at=_now())
-        )
-        if (result.rowcount or 0) == 0:
-            if expected_lock_version is not None:
-                raise PreconditionFailed("草稿已被修改，请刷新后重试", code="STALE_DRAFT_VERSION")
-            raise Conflict("草稿状态已变化，请刷新后重试", code="DRAFT_STATE_CHANGED")
-        self.db.refresh(draft)
 
     def _lease_active(self, task: ReviewTask) -> bool:
         return task.lease_expires_at is not None and _as_utc(task.lease_expires_at) > _now()
