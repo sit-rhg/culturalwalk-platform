@@ -148,6 +148,28 @@ class AuditService:
         )
         return [_to_out(row) for row in rows]
 
+    def match_latest_actor_object_ids(
+        self,
+        *,
+        object_type: str,
+        actions: Iterable[str],
+        q: str,
+    ) -> set[str]:
+        """查询最新一条指定动作的 actor 标签模糊命中 q 的对象 id 集合。
+
+        仅取每个对象最新一条审计，保证与列表展示的 submitted_by 语义一致。
+        """
+        keyword = q.strip()
+        if not keyword:
+            return set()
+        return set(
+            self.repo.latest_object_ids_by_actor(
+                object_type=object_type,
+                actions=actions,
+                q=keyword,
+            )
+        )
+
 
 def _to_out(row: AuditLog) -> AuditLogOut:
     return AuditLogOut(

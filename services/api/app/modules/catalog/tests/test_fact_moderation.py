@@ -97,6 +97,27 @@ def _audit_actions(session_factory: sessionmaker[Session], object_id: str) -> li
         return [row.action for row in rows]
 
 
+def _write_contribution_audit(
+    session_factory: sessionmaker[Session],
+    fact_id: str,
+    *,
+    actor_username: str | None,
+    actor_id: str | None = None,
+    created_at: datetime = BASE_TIME,
+    action: str = "place.fact.contribute",
+) -> None:
+    with session_factory() as db:
+        AuditService(db).write(
+            action=action,
+            object_type="place_fact",
+            object_id=fact_id,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            created_at=created_at,
+        )
+        db.commit()
+
+
 def test_moderation_endpoints_require_editor_role(
     client: TestClient, session_factory: sessionmaker[Session]
 ) -> None:
@@ -436,3 +457,281 @@ def test_search_and_cursor_pagination_without_duplicates(
     assert rej_p2.json()["next_cursor"] is None
     rej_ids = [i["fact_id"] for i in rej_p1.json()["items"] + rej_p2.json()["items"]]
     assert len(set(rej_ids)) == 3
+
+
+def test_pending_search_matches_submitter_case_insensitively_and_partially(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    place_id = _seed_place(session_factory, name="湘江评论旧址")
+    matched_id, _ = _seed_fact(session_factory, place_id, claim="线索甲", source_title="来源甲")
+    other_id, _ = _seed_fact(session_factory, place_id, claim="线索乙", source_title="来源乙")
+    _write_contribution_audit(session_factory, str(matched_id), actor_username="Contributor-Zhang")
+    _write_contribution_audit(session_factory, str(other_id), actor_username="another-person")
+    # 非法 object_id 不得在 UUID 转换时把列表查询打挂，也不得误命中。
+    _write_contribution_audit(
+        session_factory, "legacy-non-uuid", actor_username="Contributor-Zhang"
+    )
+
+    resp = client.get(
+        PENDING_URL,
+        params={"status": "pending", "q": "TRIBUTOR-ZH"},
+        headers=_headers("editor"),
+    )
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    assert [item["fact_id"] for item in items] == [str(matched_id)]
+    assert items[0]["submitted_by"] == "Contributor-Zhang"
+
+    miss = client.get(
+        PENDING_URL,
+        params={"status": "pending", "q": "no-such-submitter"},
+        headers=_headers("editor"),
+    )
+    assert miss.status_code == 200, miss.text
+    assert miss.json() == {"items": [], "next_cursor": None}
+
+
+def test_verified_search_uses_latest_submitter_and_actor_id_fallback(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    place_id = _seed_place(session_factory, name="天心阁")
+    fact_id, _ = _seed_fact(
+        session_factory,
+        place_id,
+        claim="已核实线索",
+        confidence=FactConfidence.VERIFIED,
+    )
+    _write_contribution_audit(
+        session_factory,
+        str(fact_id),
+        actor_username="old-submitter",
+        created_at=BASE_TIME,
+    )
+    _write_contribution_audit(
+        session_factory,
+        str(fact_id),
+        actor_username="new-submitter",
+        created_at=BASE_TIME + timedelta(minutes=1),
+    )
+
+    fallback_id, _ = _seed_fact(
+        session_factory,
+        place_id,
+        claim="缺用户名线索",
+        confidence=FactConfidence.LIKELY,
+    )
+    actor_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    _write_contribution_audit(
+        session_factory,
+        str(fallback_id),
+        actor_username=None,
+        actor_id=actor_id,
+        created_at=BASE_TIME,
+    )
+
+    old = client.get(
+        PENDING_URL,
+        params={"status": "verified", "q": "old-submitter"},
+        headers=_headers("editor"),
+    )
+    assert old.status_code == 200, old.text
+    assert old.json()["items"] == []
+
+    latest = client.get(
+        PENDING_URL,
+        params={"status": "verified", "q": "NEW-SUB"},
+        headers=_headers("editor"),
+    )
+    assert latest.status_code == 200, latest.text
+    latest_items = latest.json()["items"]
+    assert [item["fact_id"] for item in latest_items] == [str(fact_id)]
+    assert latest_items[0]["submitted_by"] == "new-submitter"
+
+    fallback = client.get(
+        PENDING_URL,
+        params={"status": "verified", "q": "AAAA-BBBB"},
+        headers=_headers("editor"),
+    )
+    assert fallback.status_code == 200, fallback.text
+    fallback_items = fallback.json()["items"]
+    assert [item["fact_id"] for item in fallback_items] == [str(fallback_id)]
+    assert fallback_items[0]["submitted_by"] == actor_id
+
+
+def test_submitter_search_skips_latest_empty_actor_like_list_display(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    place_id = _seed_place(session_factory, name="贾谊故居")
+    fact_id, _ = _seed_fact(session_factory, place_id, claim="空提交人线索")
+    _write_contribution_audit(
+        session_factory,
+        str(fact_id),
+        actor_username="earlier-submitter",
+        created_at=BASE_TIME,
+    )
+    _write_contribution_audit(
+        session_factory,
+        str(fact_id),
+        actor_username=None,
+        actor_id=None,
+        created_at=BASE_TIME + timedelta(minutes=1),
+    )
+
+    resp = client.get(
+        PENDING_URL,
+        params={"status": "pending", "q": "EARLIER-SUB"},
+        headers=_headers("editor"),
+    )
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    assert [item["fact_id"] for item in items] == [str(fact_id)]
+    assert items[0]["submitted_by"] == "earlier-submitter"
+
+
+def test_moderation_search_still_matches_place_claim_and_source(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    pending_place_id = _seed_place(session_factory, name="岳麓旧迹")
+    pending_fact_id, _ = _seed_fact(
+        session_factory,
+        pending_place_id,
+        claim="千年学府遗存",
+        source_title="岳麓志",
+    )
+    verified_place_id = _seed_place(session_factory, name="天心古阁")
+    verified_fact_id, _ = _seed_fact(
+        session_factory,
+        verified_place_id,
+        claim="清代砖石城墙",
+        confidence=FactConfidence.VERIFIED,
+        source_title="天心阁碑记",
+    )
+
+    cases = [
+        ("pending", "岳麓旧迹", str(pending_fact_id)),
+        ("pending", "千年学府", str(pending_fact_id)),
+        ("pending", "岳麓志", str(pending_fact_id)),
+        ("verified", "天心古阁", str(verified_fact_id)),
+        ("verified", "清代砖石", str(verified_fact_id)),
+        ("verified", "天心阁碑记", str(verified_fact_id)),
+    ]
+    for status, q, expected_fact_id in cases:
+        resp = client.get(
+            PENDING_URL,
+            params={"status": status, "q": q},
+            headers=_headers("editor"),
+        )
+        assert resp.status_code == 200, resp.text
+        assert [item["fact_id"] for item in resp.json()["items"]] == [expected_fact_id]
+
+
+def test_moderation_search_escapes_like_wildcards_in_all_fields(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    place_id = _seed_place(session_factory, name="检索测试地点")
+    percent_claim_id, _ = _seed_fact(session_factory, place_id, claim="折扣 100% 有效")
+    percent_actor_id, _ = _seed_fact(session_factory, place_id, claim="普通线索甲")
+    underscore_actor_id, _ = _seed_fact(session_factory, place_id, claim="普通线索乙")
+    plain_id, _ = _seed_fact(session_factory, place_id, claim="普通线索丙")
+    _write_contribution_audit(session_factory, str(percent_claim_id), actor_username="alice")
+    _write_contribution_audit(
+        session_factory, str(percent_actor_id), actor_username="literal%actor"
+    )
+    _write_contribution_audit(
+        session_factory, str(underscore_actor_id), actor_username="alias_user"
+    )
+    _write_contribution_audit(session_factory, str(plain_id), actor_username="aliasXuser")
+
+    def search(q: str) -> list[str]:
+        resp = client.get(
+            PENDING_URL,
+            params={"status": "pending", "q": q},
+            headers=_headers("editor"),
+        )
+        assert resp.status_code == 200, resp.text
+        return [item["fact_id"] for item in resp.json()["items"]]
+
+    assert search("100%") == [str(percent_claim_id)]
+    assert search("literal%actor") == [str(percent_actor_id)]
+    assert search("alias_user") == [str(underscore_actor_id)]
+    assert set(search("%")) == {str(percent_claim_id), str(percent_actor_id)}
+
+
+def test_submitted_by_search_keeps_cursor_pagination(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    place_id = _seed_place(session_factory, name="分页测试地点")
+    expected_ids: set[str] = set()
+    for i in range(3):
+        fact_id, _ = _seed_fact(
+            session_factory,
+            place_id,
+            claim=f"分页线索 {i}",
+            created_at=BASE_TIME + timedelta(minutes=i),
+        )
+        _write_contribution_audit(
+            session_factory,
+            str(fact_id),
+            actor_username="page-contributor",
+            created_at=BASE_TIME + timedelta(minutes=i),
+        )
+        expected_ids.add(str(fact_id))
+    other_id, _ = _seed_fact(
+        session_factory,
+        place_id,
+        claim="其他线索",
+        created_at=BASE_TIME + timedelta(minutes=10),
+    )
+    _write_contribution_audit(session_factory, str(other_id), actor_username="someone-else")
+
+    page1 = client.get(
+        PENDING_URL,
+        params={"status": "pending", "q": "page-contrib", "limit": 2},
+        headers=_headers("editor"),
+    )
+    assert page1.status_code == 200, page1.text
+    body1 = page1.json()
+    assert len(body1["items"]) == 2
+    assert body1["next_cursor"]
+
+    page2 = client.get(
+        PENDING_URL,
+        params={
+            "status": "pending",
+            "q": "page-contrib",
+            "limit": 2,
+            "cursor": body1["next_cursor"],
+        },
+        headers=_headers("editor"),
+    )
+    assert page2.status_code == 200, page2.text
+    body2 = page2.json()
+    assert len(body2["items"]) == 1
+    assert body2["next_cursor"] is None
+
+    seen = [item["fact_id"] for item in body1["items"] + body2["items"]]
+    assert len(seen) == 3
+    assert set(seen) == expected_ids
+
+
+def test_rejected_search_still_matches_reject_reason(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    place_id = _seed_place(session_factory, name="驳回检索地点")
+    fact_id, _ = _seed_fact(session_factory, place_id, claim="待驳回线索")
+    rejected = client.patch(
+        f"{BASE}/{place_id}/facts/{fact_id}",
+        headers=_headers("editor"),
+        json={"action": "reject", "reject_reason": "档案缺失，待补充可靠出处"},
+    )
+    assert rejected.status_code == 200, rejected.text
+
+    resp = client.get(
+        PENDING_URL,
+        params={"status": "rejected", "q": "可靠出处"},
+        headers=_headers("editor"),
+    )
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    assert [item["fact_id"] for item in items] == [str(fact_id)]
+    assert items[0]["reject_reason"] == "档案缺失，待补充可靠出处"
