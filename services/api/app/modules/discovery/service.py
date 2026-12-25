@@ -395,8 +395,12 @@ class DiscoveryService:
             if count < 1:
                 continue
             theme = definition.theme
-            if theme not in all_tags and definition.fallback_theme:
-                theme = definition.fallback_theme
+            if theme not in all_tags:
+                fallback = definition.fallback_theme
+                if fallback is not None and fallback in all_tags:
+                    theme = fallback
+                else:
+                    theme = next(tag for tag in definition.tags if tag in all_tags)
             topics.append(
                 HomeTopicOut(
                     id=definition.id,

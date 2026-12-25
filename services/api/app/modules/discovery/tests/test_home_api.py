@@ -203,6 +203,34 @@ def test_home_themes_and_topics_are_deterministic_and_capped(client, db_session:
     assert all(item["route_count"] >= 1 for item in topics)
 
 
+def test_home_topic_theme_falls_back_to_first_matched_tag(client, db_session: Session) -> None:
+    _publish(
+        db_session,
+        title="散步路线",
+        tags=["散步"],
+        published_at=datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+    )
+    _publish(
+        db_session,
+        title="街巷路线",
+        tags=["街巷"],
+        published_at=datetime(2026, 12, 20, 9, 0, tzinfo=UTC),
+    )
+
+    body = client.get(HOME_API).json()
+    themes = {item["tag"] for item in body["themes"]}
+    by_id = {item["id"]: item for item in body["topics"]}
+    # 江景/夜景都不在已发布标签里时，必须回退到命中的定义标签，保证 theme 筛选有结果。
+    assert by_id["jiangjing"]["theme"] == "散步"
+    assert by_id["shijing"]["theme"] == "街巷"
+    assert by_id["yeshi"]["theme"] == "街巷"
+    for topic in body["topics"]:
+        assert topic["theme"] in themes
+        routes = client.get("/api/v1/routes", params={"theme": topic["theme"]})
+        assert routes.status_code == 200
+        assert routes.json()["items"], topic["id"]
+
+
 def test_home_etag_and_304(client, db_session: Session) -> None:
     _publish(db_session, title="缓存路线", tags=["历史"])
     first = client.get(HOME_API)
