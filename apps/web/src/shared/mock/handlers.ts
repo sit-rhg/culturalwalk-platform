@@ -37,7 +37,10 @@ import {
 type Comment = Schemas['Comment']
 type Notification = Schemas['Notification']
 type Place = Schemas['Place']
+type PlanDetail = Schemas['PlanDetail']
 type PlanInput = Schemas['PlanInput']
+type PlanDayItem = NonNullable<NonNullable<PlanDetail['days_plan']>[number]['items']>[number]
+type RouteLeg = Schemas['RouteLeg']
 type ReviewTask = Schemas['ReviewTask']
 type RouteDraft = Schemas['RouteDraft']
 type RouteDraftDetail = Schemas['RouteDraftDetail']
@@ -153,6 +156,59 @@ function mediaFail(error: unknown): never {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+const LEG_MODES = ['walk', 'metro', 'bus', 'taxi', 'bike'] as const
+type LegMode = (typeof LEG_MODES)[number]
+
+function isLegMode(value: unknown): value is LegMode {
+  return typeof value === 'string' && (LEG_MODES as readonly string[]).includes(value)
+}
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number): number => (deg * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+  const a =
+    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)))
+}
+
+/** mock 没有地图服务：按直线距离与交通方式估算相邻站点路段，形状对齐 RouteLeg。 */
+function approximateLeg(from: Place, to: Place, preferred: string | null | undefined): RouteLeg {
+  const distance = Math.max(1, Math.round(haversineMeters(from.lat, from.lon, to.lat, to.lon) * 1.25))
+  const mode: LegMode =
+    distance <= 2000 ? 'walk' : isLegMode(preferred) && preferred !== 'walk' ? preferred : 'metro'
+  const metersPerMinute: Record<LegMode, number> = { walk: 80, bike: 250, metro: 500, bus: 300, taxi: 400 }
+  const overheadMinutes: Record<LegMode, number> = { walk: 0, bike: 0, metro: 6, bus: 8, taxi: 4 }
+  return {
+    from_name: from.name,
+    to_name: to.name,
+    mode,
+    distance_m: distance,
+    duration_minutes: Math.max(1, Math.ceil(distance / metersPerMinute[mode]) + overheadMinutes[mode]),
+    instruction: '从' + from.name + '前往' + to.name,
+    polyline: [
+      [from.lon, from.lat],
+      [to.lon, to.lat],
+    ],
+    degraded: false,
+  }
+}
+
+function priceTotals(items: PlanDayItem[]): { min: number; max: number; unknown: number } {
+  let min = 0
+  let max = 0
+  let unknown = 0
+  for (const item of items) {
+    if (item.price_min == null && item.price_max == null) {
+      unknown += 1
+      continue
+    }
+    min += item.price_min ?? item.price_max ?? 0
+    max += item.price_max ?? item.price_min ?? 0
+  }
+  return { min, max, unknown }
 }
 
 function bump(draft: RouteDraft): void {
@@ -746,6 +802,87 @@ const table: Array<[string, string, Handler]> = [
     const plan = state.plans.get(params.plan_id)
     if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
     return plan
+  }],
+
+  ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const plan = state.plans.get(params.plan_id)
+    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    if (plan.state !== 'READY') {
+      throw new MockError(409, 'PLAN_NOT_READY', '这份行程还没生成完，暂时不能微调')
+    }
+
+    const dayIndex = Number(params.day_index)
+    const daysPlan = plan.days_plan ?? []
+    const totalDays = plan.days ?? daysPlan.length
+    if (!Number.isInteger(dayIndex) || dayIndex < 1 || dayIndex > totalDays) {
+      throw new MockError(404, 'DAY_NOT_FOUND', '指定日期不存在')
+    }
+    const targetDay = daysPlan.find((day) => day.day_index === dayIndex)
+    if (!targetDay) throw new MockError(404, 'DAY_NOT_FOUND', '指定日期不存在')
+
+    const rawIds = body.place_ids
+    if (!Array.isArray(rawIds)) throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是数组')
+    if (rawIds.length < 1) throw new MockError(422, 'VALIDATION_FAILED', '每天至少保留 1 站')
+    if (rawIds.length > 6) throw new MockError(422, 'VALIDATION_FAILED', '每天最多安排 6 站')
+    if (!rawIds.every((id): id is string => typeof id === 'string' && id.length > 0)) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是非空的景点 ID 列表')
+    }
+    const placeIds: string[] = rawIds
+    if (new Set(placeIds).size !== placeIds.length) {
+      throw new MockError(422, 'VALIDATION_FAILED', '同一天不能重复安排相同景点')
+    }
+
+    const existingById = new Map<string, PlanDayItem>()
+    for (const item of targetDay.items ?? []) {
+      if (item.place?.id) existingById.set(item.place.id, item)
+    }
+    const resolved: Array<{ item: PlanDayItem; place: Place }> = []
+    for (const placeId of placeIds) {
+      const old = existingById.get(placeId)
+      const place = old?.place ?? PLACE_MAP[placeId]
+      if (!place || place.status === 'draft') {
+        throw new MockError(422, 'VALIDATION_FAILED', '包含不存在或尚未核验的景点')
+      }
+      const item: PlanDayItem = old ?? {
+        order: 0,
+        place_missing: false,
+        place,
+        stay_minutes: 90,
+        transport: 'walk',
+        price_min: 0,
+        price_max: 4000,
+        confidence: 'likely',
+        reason: '按新的安排加入的站点。',
+      }
+      resolved.push({ item, place })
+    }
+
+    let previous: Place | null = null
+    const items: PlanDayItem[] = resolved.map(({ item, place }, index) => {
+      const legFromPrev = previous ? approximateLeg(previous, place, item.transport) : null
+      previous = place
+      return { ...item, order: index + 1, place, place_missing: false, leg_from_prev: legFromPrev }
+    })
+    const nextDaysPlan = daysPlan.map((day) => (day === targetDay ? { ...day, items } : day))
+
+    // mock 的 buildPlan 费用包含站点之外的基准项：保留基准，只按站点价格变动调整，
+    // 这样纯调序不会改变费用、删点会扣减对应区间。
+    const base = plan.cost ?? { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 }
+    const before = priceTotals(daysPlan.flatMap((day) => day.items ?? []))
+    const after = priceTotals(nextDaysPlan.flatMap((day) => day.items ?? []))
+    const updated: PlanDetail = {
+      ...plan,
+      days_plan: nextDaysPlan,
+      cost: {
+        min_total: Math.max(0, (base.min_total ?? 0) + after.min - before.min),
+        max_total: Math.max(0, (base.max_total ?? 0) + after.max - before.max),
+        currency: base.currency ?? 'CNY',
+        unknown_count: Math.max(0, (base.unknown_count ?? 0) + after.unknown - before.unknown),
+      },
+    }
+    state.plans.set(plan.id, updated)
+    return updated
   }],
 
   ['DELETE', '/plans/:plan_id', ({ user }, params) => {

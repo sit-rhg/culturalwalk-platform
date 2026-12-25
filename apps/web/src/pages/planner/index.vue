@@ -8,6 +8,7 @@ import {
   deletePlan as apiDeletePlan,
   fetchMyPlans,
   fetchPlanDetail,
+  reorderPlanDay,
   sharePlan,
 } from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
@@ -36,6 +37,7 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
+import { createPlanDayEditor, type PlanDayItem } from './plan-edits'
 import {
   createPlanSubmitter,
   draftIdFromResponse,
@@ -86,6 +88,23 @@ const errorMessage = ref('')
 const errorStatus = ref(0)
 const lastPayload = ref<PlanInput | null>(null)
 const plan = ref<PlanDetail | null>(null)
+const planEdits = createPlanDayEditor({
+  getPlan: () => plan.value,
+  setPlan: (next) => {
+    plan.value = next
+  },
+  reorderPlanDay,
+})
+const {
+  reorderingDay,
+  editError,
+  undoLabel,
+  canUndo,
+  moveStop,
+  removeStop,
+  undo: undoLastEdit,
+  reset: resetPlanEdits,
+} = planEdits
 const liveSteps = ref<PlanStep[]>([])
 
 /** 我的已存行程列表（REQ-03） */
@@ -288,6 +307,7 @@ async function waitUntilReady(initial: PlanDetail, seq: number): Promise<PlanDet
 }
 
 function resetResultActions(): void {
+  resetPlanEdits()
   draftError.value = ''
   draftId.value = ''
   sharePath.value = ''
@@ -424,7 +444,7 @@ function retry(): void {
 }
 
 async function convertToDraft(): Promise<void> {
-  if (!plan.value || converting.value) return
+  if (!plan.value || converting.value || reorderingDay.value !== null) return
   converting.value = true
   draftError.value = ''
   try {
@@ -506,7 +526,12 @@ watch(
 onBeforeUnmount(() => {
   pageClosed = true
   clearPollTimer()
+  resetPlanEdits()
 })
+
+function stopName(item: PlanDayItem): string {
+  return item.place?.name ?? '待定地点'
+}
 
 function choosePreset(preset: PlanPreset): void {
   form.value = applyPreset(form.value, preset)
@@ -739,10 +764,20 @@ function choosePreset(preset: PlanPreset): void {
             <button
               class="btn small"
               type="button"
-              :disabled="converting || draftId !== ''"
+              :disabled="converting || draftId !== '' || reorderingDay !== null"
               @click="convertToDraft"
             >
               {{ converting ? '正在转换…' : '转成我的草稿' }}
+            </button>
+            <button
+              v-if="plan.state === 'READY'"
+              class="btn ghost small"
+              type="button"
+              :disabled="converting || reorderingDay !== null || !canUndo"
+              :title="undoLabel ? `撤销：${undoLabel}` : '还没有可撤销的操作'"
+              @click="undoLastEdit"
+            >
+              撤销上一步
             </button>
             <button
               class="btn ghost small"
@@ -764,6 +799,7 @@ function choosePreset(preset: PlanPreset): void {
           </div>
 
           <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
+          <p v-if="editError" class="error-text" role="alert">{{ editError }}</p>
           <p v-if="draftId" class="ok-text">
             已转成草稿，
             <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
@@ -834,6 +870,48 @@ function choosePreset(preset: PlanPreset): void {
                   {{ moneyRange(item.price_min, item.price_max) }}
                 </p>
                 <p v-if="item.reason" class="reason">{{ item.reason }}</p>
+                <div v-if="plan.state === 'READY'" class="stop-actions">
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="index === 0 || reorderingDay !== null || item.place_missing || !item.place?.id"
+                    :title="index === 0 ? '已经是第一站' : undefined"
+                    :aria-label="`上移 ${stopName(item)}`"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, -1)"
+                  >
+                    上移
+                  </button>
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="
+                      index === (day.items?.length ?? 0) - 1 ||
+                      reorderingDay !== null ||
+                      item.place_missing ||
+                      !item.place?.id
+                    "
+                    :title="index === (day.items?.length ?? 0) - 1 ? '已经是最后一站' : undefined"
+                    :aria-label="`下移 ${stopName(item)}`"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, 1)"
+                  >
+                    下移
+                  </button>
+                  <button
+                    class="stop-action-btn danger"
+                    type="button"
+                    :disabled="
+                      (day.items?.length ?? 0) <= 1 ||
+                      reorderingDay !== null ||
+                      item.place_missing ||
+                      !item.place?.id
+                    "
+                    :title="(day.items?.length ?? 0) <= 1 ? '每天至少保留 1 站' : undefined"
+                    :aria-label="`删除 ${stopName(item)}`"
+                    @click="removeStop(day.day_index ?? 0, day.items, index)"
+                  >
+                    删除
+                  </button>
+                </div>
               </div>
               <img
                 v-if="resolvePlacePrimaryPhoto(item.place?.name)"
@@ -1190,6 +1268,48 @@ function choosePreset(preset: PlanPreset): void {
   border: 1px solid var(--line-soft);
 }
 
+.stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.stop-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.stop-action-btn:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.stop-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stop-action-btn.danger {
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.stop-action-btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
 .cap-card {
   margin-bottom: 0;
   display: flex;
@@ -1508,6 +1628,12 @@ function choosePreset(preset: PlanPreset): void {
   .plan-stop-shot {
     width: 84px;
     height: 62px;
+  }
+}
+
+@media (max-width: 639px) {
+  .stop-actions .stop-action-btn {
+    flex: 1;
   }
 }
 </style>
