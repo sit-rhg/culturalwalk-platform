@@ -100,12 +100,14 @@ def test_scan_rejects_undecodable_bytes(
 ) -> None:
     with session_factory() as session:
         asset = _stage(session, store, b"not-an-image")
+        original_key = asset.object_key
         out = MediaService(session).scan_asset(asset.id, store=store)
         session.commit()
 
         assert out.scan_state == "rejected"
         assert out.zone == "quarantine"
         assert list(_keys(store, "clean")) == []
+        assert not store.exists(original_key)
 
 
 def test_declared_mime_mismatch_is_rejected(
