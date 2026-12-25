@@ -88,7 +88,13 @@ async function renderModal(props: {
   return rendered + (ctx?.teleports?.body ?? '')
 }
 
-async function publishForkedDraft(draftId: string, token: string): Promise<Schemas['Publication']> {
+async function publishForkedDraft(
+  draftId: string,
+  token: string,
+): Promise<{
+  submittedRouteId: Schemas['Submission']['route_id']
+  publication: Schemas['Publication']
+}> {
   const submission = await handleMock<Schemas['Submission']>(
     'POST',
     `/route-drafts/${draftId}/submit`,
@@ -96,6 +102,7 @@ async function publishForkedDraft(draftId: string, token: string): Promise<Schem
     {},
     token,
   )
+  const submittedRouteId = submission.route_id
   const tasks = await handleMock<{ items: Schemas['ReviewTask'][] }>(
     'GET',
     '/review/tasks',
@@ -112,13 +119,14 @@ async function publishForkedDraft(draftId: string, token: string): Promise<Schem
     { action: 'approve' },
     'mock-token:u-900',
   )
-  return handleMock<Schemas['Publication']>(
+  const publication = await handleMock<Schemas['Publication']>(
     'POST',
     `/submissions/${submission.id}/publish`,
     new URLSearchParams(),
     undefined,
     token,
   )
+  return { submittedRouteId, publication }
 }
 
 function installForkFixture() {
@@ -126,7 +134,14 @@ function installForkFixture() {
   const node = ROUTE_NODES['r-yuelu'][0] as ForkNodeFixture | undefined
   if (!route || !node) throw new Error('r-yuelu fixture missing')
   const original = {
+    title: route.title,
+    summary: route.summary,
     cover: route.cover_url,
+    channel: route.channel,
+    tags: route.theme_tags ? [...route.theme_tags] : route.theme_tags,
+    audience: route.audience ? [...route.audience] : route.audience,
+    duration: route.duration_minutes,
+    cost: route.cost ? { ...route.cost } : route.cost,
     media: node.media_asset_ids,
     sources: node.source_ids,
   }
@@ -134,7 +149,14 @@ function installForkFixture() {
   node.media_asset_ids = ['asset-a', 'asset-b']
   node.source_ids = ['source-a', 'source-b']
   return () => {
+    route.title = original.title
+    route.summary = original.summary
     route.cover_url = original.cover
+    route.channel = original.channel
+    route.theme_tags = original.tags
+    route.audience = original.audience
+    route.duration_minutes = original.duration
+    route.cost = original.cost
     if (original.media === undefined) delete node.media_asset_ids
     else node.media_asset_ids = original.media
     if (original.sources === undefined) delete node.source_ids
@@ -432,7 +454,39 @@ describe('mock /routes/:route_id/fork', () => {
       expect(replay.id).toBe(created.id)
       expect(replay.route_id).toBe('r-yuelu')
 
-      const published = await publishForkedDraft(created.id, 'mock-token:u-900')
+      await handleMock<Schemas['RouteDraft']>(
+        'PATCH',
+        `/route-drafts/${created.id}`,
+        new URLSearchParams(),
+        {
+          title: '岳麓山修订版',
+          summary: '修订后的路线摘要',
+          theme_tags: ['历史', '修订'],
+          audience: ['family', 'student'],
+          duration_minutes: 240,
+        },
+        'mock-token:u-900',
+      )
+      await handleMock<Schemas['RouteDraftDetail']>(
+        'PUT',
+        `/route-drafts/${created.id}/nodes`,
+        new URLSearchParams(),
+        {
+          nodes: [
+            { place_id: 'p-yuelushuyuan', stay_minutes: 120, transport: 'walk', price_min: 5000, price_max: 5000 },
+            { place_id: 'p-aiwanting', stay_minutes: 30, transport: 'walk', price_min: 100, price_max: 200 },
+          ],
+        },
+        'mock-token:u-900',
+      )
+      const routesBefore = await handleMock<{ items: Schemas['RouteSummary'][] }>(
+        'GET',
+        '/routes',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      const { submittedRouteId, publication: published } = await publishForkedDraft(created.id, 'mock-token:u-900')
       const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
         'GET',
         '/routes',
@@ -441,6 +495,17 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       const publishedRoute = routes.items.find((route) => route.id === published.route_id)
+      expect(submittedRouteId).toBe('r-yuelu')
+      expect(published.route_id).toBe('r-yuelu')
+      expect(routes.items).toHaveLength(routesBefore.items.length)
+      expect(routes.items.filter((route) => route.id === 'r-yuelu')).toHaveLength(1)
+      expect(publishedRoute?.title).toBe('岳麓山修订版')
+      expect(publishedRoute?.summary).toBe('修订后的路线摘要')
+      expect(publishedRoute?.theme_tags).toEqual(['历史', '修订'])
+      expect(publishedRoute?.audience).toEqual(['family', 'student'])
+      expect(publishedRoute?.duration_minutes).toBe(240)
+      expect(publishedRoute?.cost?.min_total).toBe(5100)
+      expect(publishedRoute?.cost?.max_total).toBe(5200)
       expect(publishedRoute?.channel).toBe('official')
       expect(publishedRoute?.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
     } finally {
@@ -485,7 +550,14 @@ describe('mock /routes/:route_id/fork', () => {
       expect(detail.nodes?.[0]?.media_asset_ids).toEqual([])
       expect(detail.nodes?.[0]?.source_ids).toEqual(['source-a', 'source-b'])
 
-      const published = await publishForkedDraft(created.id, 'mock-token:u-001')
+      const routesBefore = await handleMock<{ items: Schemas['RouteSummary'][] }>(
+        'GET',
+        '/routes',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-001',
+      )
+      const { submittedRouteId, publication: published } = await publishForkedDraft(created.id, 'mock-token:u-001')
       const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
         'GET',
         '/routes',
@@ -494,6 +566,12 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-001',
       )
       const publishedRoute = routes.items.find((route) => route.id === published.route_id)
+      expect(submittedRouteId).toBeNull()
+      expect(typeof published.route_id).toBe('string')
+      expect(published.route_id).not.toBe('r-yuelu')
+      expect(routes.items).toHaveLength(routesBefore.items.length + 1)
+      expect(routes.items.filter((route) => route.id === 'r-yuelu')).toHaveLength(1)
+      expect(routes.items.filter((route) => route.id === published.route_id)).toHaveLength(1)
       expect(publishedRoute?.channel).toBe('user')
       expect(publishedRoute?.cover_url).toBeNull()
     } finally {

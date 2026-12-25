@@ -568,6 +568,7 @@ const table: Array<[string, string, Handler]> = [
     if (nodes.length < 2) throw new MockError(422, 'VALIDATION_FAILED', '至少要放 2 个节点才能提交')
     const submission: Submission = {
       id: makeId('s'),
+      route_id: draft.route_id ?? null,
       version_id: makeId('v'),
       content_hash: 'sha256:mock-' + draft.id,
       state: 'PENDING_REVIEW',
@@ -630,8 +631,22 @@ const table: Array<[string, string, Handler]> = [
       draft.state = 'APPROVED_LOCKED'
       draft.route_id = routeId
     }
-    if (!state.routes.some((r) => r.id === routeId)) {
-      const publishingMeta = draftId ? state.draftPublishingMeta.get(draftId) : undefined
+    const publishingMeta = draftId ? state.draftPublishingMeta.get(draftId) : undefined
+    const existingRoute = state.routes.find((route) => route.id === routeId)
+    if (existingRoute) {
+      if (draft) {
+        existingRoute.title = draft.title
+        existingRoute.summary = draft.summary ?? null
+        existingRoute.theme_tags = [...(draft.theme_tags ?? [])]
+        existingRoute.audience = [...(draft.audience ?? [])]
+        existingRoute.duration_minutes = draft.duration_minutes ?? null
+      }
+      if (publishingMeta) {
+        existingRoute.channel = publishingMeta.channel
+        existingRoute.cover_url = publishingMeta.cover_url
+      }
+      if (draftId) existingRoute.cost = costOf(state.draftNodes[draftId] ?? [])
+    } else {
       state.routes.unshift({
         id: routeId,
         title: draft?.title ?? '新发布路线',
@@ -639,8 +654,8 @@ const table: Array<[string, string, Handler]> = [
         channel: publishingMeta?.channel ?? 'user',
         cover_url: publishingMeta?.cover_url ?? null,
         author: { id: user.id, username: user.username },
-        theme_tags: draft?.theme_tags ?? [],
-        audience: draft?.audience ?? [],
+        theme_tags: [...(draft?.theme_tags ?? [])],
+        audience: [...(draft?.audience ?? [])],
         duration_minutes: draft?.duration_minutes ?? 120,
         cost: costOf(draftId ? (state.draftNodes[draftId] ?? []) : []),
         comment_count: 0,
