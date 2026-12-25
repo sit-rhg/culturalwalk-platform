@@ -9,9 +9,10 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
     "lint": "eslint src --ext .ts,.vue",
-    "typecheck": "vue-tsc --noEmit",
+    "typecheck": "vue-tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:authoring-media": "playwright test --config playwright.authoring-media.config.ts",
     "gen": "node ../../packages/contracts/gen.mjs"
   },
   "dependencies": {

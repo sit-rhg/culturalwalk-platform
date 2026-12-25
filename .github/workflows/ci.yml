@@ -155,6 +155,11 @@ jobs:
           # vite 默认只绑 localhost，用 127.0.0.1 在 Linux 上可能连不上（IPv6 优先）
           E2E_BASE_URL: http://localhost:5173
         run: pnpm test:e2e
+      - name: E2E（作者端媒体上传，独立配置）
+        working-directory: apps/web
+        env:
+          E2E_CHANNEL: chromium
+        run: pnpm test:e2e:authoring-media
       - name: 失败时留证据
         if: failure()
         uses: actions/upload-artifact@v4
