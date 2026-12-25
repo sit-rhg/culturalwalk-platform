@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import BinaryIO
 
+from sqlalchemy import event, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,6 +40,7 @@ from app.core.errors import (
     Forbidden,
     NotFound,
     PayloadTooLarge,
+    ServiceUnavailable,
     Unauthorized,
     ValidationFailed,
 )
@@ -72,6 +75,39 @@ from app.modules.media.schemas import (
 _REVIEWER_ROLES = frozenset({"admin", "editor"})
 
 logger = logging.getLogger(__name__)
+
+# 扫描完成/拒绝后的对象清理不能早于数据库提交：提交回滚时不能丢原件。
+# 清理队列挂在 Session.info 上，由 SQLAlchemy 事件在真实 commit/rollback 后执行。
+_AFTER_COMMIT_DELETIONS = "media_after_commit_deletions"
+_AFTER_ROLLBACK_DELETIONS = "media_after_rollback_deletions"
+
+
+def _delete_stored_object(store: ObjectStore, key: str, *, reason: str) -> None:
+    try:
+        store.delete(key)
+    except ObjectNotFound:
+        return
+    except Exception:  # noqa: BLE001 - 清理尽力而为，不能把主流程成功改成失败
+        logger.warning("媒体对象清理失败（%s）：%s", reason, key, exc_info=True)
+
+
+@event.listens_for(Session, "after_commit")
+def _cleanup_media_objects_after_commit(session: Session) -> None:
+    actions = session.info.pop(_AFTER_COMMIT_DELETIONS, [])
+    # 数据库已提交，本轮写入的 clean 产物不再是孤儿，取消回滚补偿。
+    session.info.pop(_AFTER_ROLLBACK_DELETIONS, None)
+    for store, key in actions:
+        _delete_stored_object(store, key, reason="提交后清理")
+
+
+@event.listens_for(Session, "after_rollback")
+def _cleanup_media_objects_after_rollback(session: Session) -> None:
+    actions = session.info.pop(_AFTER_ROLLBACK_DELETIONS, [])
+    # 回滚后隔离区原件未删，清理本轮新写入的 clean/thumb，避免孤儿挡重试。
+    session.info.pop(_AFTER_COMMIT_DELETIONS, None)
+    for store, key in actions:
+        _delete_stored_object(store, key, reason="回滚后清理")
+
 
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -371,8 +407,8 @@ class MediaService:
     ) -> PublicMediaFile:
         """公开读图：只放行扫描通过、仍在 clean/ 下的对象，其余一律 404。
 
-        统一返回 404 而不是区分“隔离区/已删除/不存在”，避免通过状态码探测
-        别人上传过的资产。对象存储读取失败也按 404 处理，不把内部错误暴露给匿名用户。
+        统一返回 404 而不是区分“隔离区/已删除/不存在/对象缺失”，避免通过状态码
+        探测别人上传过的资产；对象存储不可用则返回 503，让客户端知道可稍后重试。
         """
         asset = self.repo.get(media_id)
         if (
@@ -395,8 +431,13 @@ class MediaService:
             )
         try:
             content = get_object_store().get(object_key)
-        except (ObjectNotFound, ObjectStoreRejected) as exc:
+        except ObjectNotFound as exc:
             raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND") from exc
+        except ObjectStoreRejected as exc:
+            logger.error("读取公开媒体对象失败：%s（%s）", object_key, exc, exc_info=True)
+            raise ServiceUnavailable(
+                "媒体存储暂时不可用，请稍后重试", code="MEDIA_STORAGE_UNAVAILABLE"
+            ) from exc
         return PublicMediaFile(content=content, media_type=media_type)
 
     def get_public_url(self, media_id: uuid.UUID | None) -> str | None:
@@ -503,12 +544,34 @@ class MediaService:
         )
         return self._asset_out(asset)
 
-    def _discard_rejected_object(self, store: ObjectStore, object_key: str) -> None:
-        """拒绝后清掉隔离区脏文件；清理失败只告警，不能阻断拒绝状态落库。"""
+    def _queue_cleanup(self, bucket: str, store: ObjectStore, key: str) -> None:
+        self.db.info.setdefault(bucket, []).append((store, key))
+
+    def _put_clean_object(self, store: ObjectStore, key: str, data: bytes) -> None:
+        """写 clean 产物；若上次崩溃留下同名对象，内容相同则复用，不同则替换。"""
         try:
-            store.delete(object_key)
-        except Exception:  # noqa: BLE001 - 存储清理是尽力而为，失败不应把整批扫描拖垮
-            logger.warning("清理被拒绝媒体的隔离区对象失败：%s", object_key, exc_info=True)
+            store.put(key, data)
+            return
+        except ObjectAlreadyExists:
+            pass
+        try:
+            existing: bytes | None = store.get(key)
+        except ObjectNotFound:
+            existing = None
+        if existing == data:
+            return
+        with contextlib.suppress(ObjectNotFound):
+            store.delete(key)
+        store.put(key, data)
+
+    def _mark_scan_attempt(self, media_id: uuid.UUID) -> None:
+        """暂时失败的资产挪到队尾：updated_at 升序轮转，避免队头饥饿。"""
+        self.db.execute(
+            update(MediaAsset)
+            .where(MediaAsset.id == media_id, MediaAsset.scan_state == ScanState.SCANNING)
+            .values(updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
 
     def scan_asset(
         self,
@@ -521,6 +584,9 @@ class MediaService:
 
         为什么要换 key：quarantine 与 clean 必须是两个前缀（开发范式 §11.1.1），
         对外 URL 只能指向 clean 里的对象；重编码后的字节才是被发布的那一份。
+        clean/thumb 先写、数据库状态随后更新；原件删除挂到 Session after_commit，
+        只有事务真正提交后才删。提交失败时 after_rollback 清掉本轮 clean/thumb，
+        原件保持不动，下一轮可安全重试。
         """
         asset = self.repo.get(media_id)
         if asset is None:
@@ -530,18 +596,21 @@ class MediaService:
         if asset.scan_state is not ScanState.SCANNING:
             raise Conflict("文件尚未确认上传", code="MEDIA_NOT_UPLOADED")
 
+        original_key = asset.object_key
         try:
-            raw = store.get(asset.object_key)
+            raw = store.get(original_key)
         except ObjectNotFound:
             # 对象不在存储里多半是「点了完成但文件没传成」。这里直接判拒绝：
             # 若继续停在 SCANNING，list_scanning 每轮都先取到它（limit 固定），
             # 后面真正传完的文件永远轮不到 —— 队头饥饿。
-            return self.mark_rejected(
+            out = self.mark_rejected(
                 asset.id,
                 code="MEDIA_OBJECT_MISSING",
                 detail="对象存储里找不到该文件，请重新上传",
                 request_id=request_id,
             )
+            self._queue_cleanup(_AFTER_COMMIT_DELETIONS, store, original_key)
+            return out
 
         try:
             outcome = scan_image(raw, asset.mime)
@@ -549,51 +618,58 @@ class MediaService:
             out = self.mark_rejected(
                 asset.id, code=rejected.code, detail=rejected.detail, request_id=request_id
             )
-            self._discard_rejected_object(store, asset.object_key)
+            self._queue_cleanup(_AFTER_COMMIT_DELETIONS, store, original_key)
             return out
 
-        name = asset.object_key.rsplit("/", 1)[-1].rsplit(".", 1)[0] or "image"
+        name = original_key.rsplit("/", 1)[-1].rsplit(".", 1)[0] or "image"
         clean_key = f"clean/{asset.owner_id}/{asset.id}/{name}.{suffix_for(outcome.mime)}"
-        store.put(clean_key, outcome.data)
-        store.put(f"{clean_key}.thumb.webp", outcome.thumbnail)
-        store.delete(asset.object_key)
-
-        asset.object_key = clean_key
-        asset.mime = outcome.mime
-        asset.size = len(outcome.data)
-        asset.checksum = hashlib.sha256(outcome.data).hexdigest()
-        asset.width = outcome.width
-        asset.height = outcome.height
-        # 复用 #110 的扫描通过钩子：zone/scan_state/url/审计都在它里面。
-        return self.mark_clean(asset.id, request_id=request_id)
+        thumb_key = f"{clean_key}.thumb.webp"
+        written: list[str] = []
+        try:
+            self._put_clean_object(store, clean_key, outcome.data)
+            written.append(clean_key)
+            self._put_clean_object(store, thumb_key, outcome.thumbnail)
+            written.append(thumb_key)
+            asset.object_key = clean_key
+            asset.mime = outcome.mime
+            asset.size = len(outcome.data)
+            asset.checksum = hashlib.sha256(outcome.data).hexdigest()
+            asset.width = outcome.width
+            asset.height = outcome.height
+            # 复用 #110 的扫描通过钩子：zone/scan_state/url/审计都在它里面。
+            out = self.mark_clean(asset.id, request_id=request_id)
+        except BaseException:
+            # 还没进 after_commit 队列，直接删本轮写出的产物；原件保持不动。
+            for key in written:
+                _delete_stored_object(store, key, reason="扫描暂存回滚")
+            asset.object_key = original_key
+            raise
+        self._queue_cleanup(_AFTER_COMMIT_DELETIONS, store, original_key)
+        for key in written:
+            self._queue_cleanup(_AFTER_ROLLBACK_DELETIONS, store, key)
+        return out
 
     def scan_pending(
         self, *, store: ObjectStore, limit: int = 10, request_id: str | None = None
     ) -> dict[str, int]:
-        """扫一批待扫描资产；单个失败只计数、不打断整批（worker 要能持续推进）。"""
+        """扫一批待扫描资产；暂时失败只计数并挪到队尾，不打断整批也不判死刑。"""
         counts = {"scanned": 0, "clean": 0, "rejected": 0, "skipped": 0}
-        for asset in self.repo.list_scanning(limit):
+        for asset in self.repo.list_scanning(limit, claim=True):
             counts["scanned"] += 1
-            object_key = asset.object_key
+            media_id = asset.id
             try:
                 with self.db.begin_nested():
-                    out = self.scan_asset(asset.id, store=store, request_id=request_id)
+                    out = self.scan_asset(media_id, store=store, request_id=request_id)
             except AppError:
                 counts["skipped"] += 1
+                self._mark_scan_attempt(media_id)
                 continue
             except Exception:
-                logger.exception("扫描资产 %s 发生未预期异常，标记拒绝防队头阻塞", asset.id)
-                try:
-                    self.mark_rejected(
-                        asset.id,
-                        code="MEDIA_SCAN_FAILED",
-                        detail="图片扫描发生内部异常，已自动拒绝",
-                        request_id=request_id,
-                    )
-                    counts["rejected"] += 1
-                    self._discard_rejected_object(store, object_key)
-                except AppError:
-                    counts["skipped"] += 1
+                logger.exception(
+                    "扫描资产 %s 发生未预期异常，保留 SCANNING 等待下一轮重试", media_id
+                )
+                counts["skipped"] += 1
+                self._mark_scan_attempt(media_id)
                 continue
             if out.scan_state == ScanState.CLEAN.value:
                 counts["clean"] += 1

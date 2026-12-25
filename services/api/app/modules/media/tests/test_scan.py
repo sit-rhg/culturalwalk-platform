@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,98 @@ def test_scan_pending_mixes_clean_and_rejected(
         assert good_asset is not None and bad_asset is not None
         assert good_asset.scan_state is ScanState.CLEAN
         assert bad_asset.scan_state is ScanState.REJECTED
+
+
+def test_scan_asset_keeps_original_until_commit_and_cleans_on_rollback(
+    session_factory: sessionmaker[Session], store: LocalObjectStore
+) -> None:
+    """数据库回滚时原件不能丢，本轮写出的 clean/thumb 也要清掉，才能安全重试。"""
+    with session_factory() as session:
+        asset = _stage(session, store, _jpeg_with_gps())
+        asset_id = asset.id
+        original_key = asset.object_key
+
+        out = MediaService(session).scan_asset(asset_id, store=store)
+        assert out.scan_state == "clean"
+        assert store.exists(original_key)
+        assert list(_keys(store, "clean"))
+
+        session.rollback()
+
+        refreshed = session.get(MediaAsset, asset_id)
+        assert refreshed is not None
+        assert refreshed.scan_state is ScanState.SCANNING
+        assert refreshed.object_key == original_key
+        assert store.exists(original_key)
+        assert list(_keys(store, "clean")) == []
+
+
+def test_scan_asset_replaces_orphan_clean_object(
+    session_factory: sessionmaker[Session], store: LocalObjectStore
+) -> None:
+    """上次崩溃留下的同名 clean 对象不能挡重试，内容不同要替换。"""
+    with session_factory() as session:
+        asset = _stage(session, store, _jpeg_with_gps())
+        clean_key = f"clean/{OWNER}/{asset.id}/photo.jpg"
+        store.put(clean_key, b"stale orphan")
+        store.put(f"{clean_key}.thumb.webp", b"stale thumb")
+
+        out = MediaService(session).scan_asset(asset.id, store=store)
+        session.commit()
+
+        assert out.scan_state == "clean"
+        with Image.open(io.BytesIO(store.get(clean_key))) as cleaned:
+            assert cleaned.size == (640, 480)
+        with Image.open(io.BytesIO(store.get(f"{clean_key}.thumb.webp"))) as cleaned_thumb:
+            assert cleaned_thumb.format == "WEBP"
+
+
+def test_scan_pending_rotates_failed_asset_behind_peers(
+    session_factory: sessionmaker[Session], store: LocalObjectStore
+) -> None:
+    """暂时失败的资产挪到队尾，不能让后面的同批资产一直饿着。"""
+    with session_factory() as session:
+        first = _stage(session, store, _jpeg_with_gps())
+        second = _stage(session, store, _jpeg_with_gps())
+        first_key = first.object_key
+        first.updated_at = utcnow() - timedelta(minutes=5)
+        second.updated_at = utcnow()
+        session.commit()
+
+        class _FailKeyStore:
+            def __init__(self, inner: LocalObjectStore, fail_key: str) -> None:
+                self.inner = inner
+                self.fail_key = fail_key
+
+            def get(self, key: str) -> bytes:
+                if key == self.fail_key:
+                    raise RuntimeError("disk io")
+                return self.inner.get(key)
+
+            def put(self, key: str, data: bytes) -> None:
+                self.inner.put(key, data)
+
+            def delete(self, key: str) -> None:
+                self.inner.delete(key)
+
+            def exists(self, key: str) -> bool:
+                return self.inner.exists(key)
+
+        service = MediaService(session)
+        counts = service.scan_pending(store=_FailKeyStore(store, first_key), limit=1)  # type: ignore[arg-type]
+        assert counts == {"scanned": 1, "clean": 0, "rejected": 0, "skipped": 1}
+
+        counts = service.scan_pending(store=store, limit=1)
+        session.commit()
+        assert counts == {"scanned": 1, "clean": 1, "rejected": 0, "skipped": 0}
+        second_asset = session.get(MediaAsset, second.id)
+        assert second_asset is not None and second_asset.scan_state is ScanState.CLEAN
+
+        counts = service.scan_pending(store=store, limit=1)
+        session.commit()
+        assert counts == {"scanned": 1, "clean": 1, "rejected": 0, "skipped": 0}
+        first_asset = session.get(MediaAsset, first.id)
+        assert first_asset is not None and first_asset.scan_state is ScanState.CLEAN
 
 
 def test_scan_image_rejects_empty_and_unsupported() -> None:

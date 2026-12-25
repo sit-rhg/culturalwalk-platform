@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
-from app.modules.media.adapters.objects import LocalObjectStore
+from app.modules.media.adapters.objects import LocalObjectStore, ObjectStoreRejected
 from app.modules.media.models import MediaAsset, MediaZone, ScanState, utcnow
 from app.modules.media.service import MediaService
 
@@ -72,7 +72,7 @@ def test_public_file_serves_clean_original_and_thumbnail(
     assert response.status_code == 200
     assert response.content == b"original-bytes"
     assert response.headers["content-type"] == "image/jpeg"
-    assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert response.headers["cache-control"] == "public, max-age=300"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-disposition"] == "inline"
 
@@ -80,7 +80,7 @@ def test_public_file_serves_clean_original_and_thumbnail(
     assert thumb.status_code == 200
     assert thumb.content == b"thumb-bytes"
     assert thumb.headers["content-type"] == "image/webp"
-    assert thumb.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert thumb.headers["cache-control"] == "public, max-age=300"
 
 
 def test_public_file_hides_non_clean_deleted_and_missing_objects(
@@ -118,6 +118,31 @@ def test_public_file_hides_non_clean_deleted_and_missing_objects(
     assert original.status_code == 200
     invalid_variant = client.get(f"{BASE}/{clean_without_thumb}/file", params={"variant": "raw"})
     assert invalid_variant.status_code == 422
+
+
+def test_public_file_returns_503_when_storage_is_unavailable(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    store: LocalObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """存储故障不能伪装成「图片不存在」的 404，匿名客户端要能感知可重试。"""
+    with session_factory() as session:
+        asset = _stage_asset(session, store)
+        asset_id = asset.id
+
+    class _RejectingStore:
+        def get(self, _key: str) -> bytes:
+            raise ObjectStoreRejected("bucket unavailable")
+
+    monkeypatch.setattr("app.modules.media.service.get_object_store", lambda: _RejectingStore())
+    with caplog.at_level("ERROR", logger="app.modules.media.service"):
+        response = client.get(f"{BASE}/{asset_id}/file")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "MEDIA_STORAGE_UNAVAILABLE"
+    assert "读取公开媒体对象失败" in caplog.text
 
 
 def test_public_url_helpers_only_return_clean_assets(
