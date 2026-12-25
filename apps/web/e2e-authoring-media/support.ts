@@ -1,0 +1,405 @@
+import { expect, type Locator, type Page, type Request, type Route } from '@playwright/test'
+
+import type { Schemas } from '../src/api/types'
+
+export type DraftDetail = Schemas['RouteDraftDetail']
+export type DraftNode = NonNullable<DraftDetail['nodes']>[number]
+export type MediaAsset = Schemas['MediaAsset']
+export type ScanState = NonNullable<MediaAsset['scan_state']>
+
+type DraftNodes = NonNullable<DraftDetail['nodes']>
+
+export interface ApiCall {
+  method: string
+  path: string
+  ifMatch: string | null
+  body: unknown
+}
+
+export interface FakeAuthoringApiOptions {
+  detail: DraftDetail
+  initialMedia?: readonly MediaAsset[]
+  conflictOnFirstSave?: boolean
+  scanPlanByFilename?: Record<string, ScanState[]>
+  onDeleteMedia?: () => void
+}
+
+export interface FakeAuthoringApi {
+  readonly draftId: string
+  readonly calls: ApiCall[]
+  attach(page: Page): Promise<void>
+  draftSnapshot(): DraftDetail
+  mediaIndex(): readonly string[]
+}
+
+export const TEST_DRAFT_ID = 'd-u06'
+export const COVER_STAGED_NOTICE =
+  '封面已安全上传并暂存本地，待后端封面字段合入后随草稿云端同步'
+
+const TEST_IMAGE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="#2563eb"/></svg>'
+export const TEST_IMAGE_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(TEST_IMAGE_SVG)}`
+
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0eUAAAAASUVORK5CYII=',
+  'base64',
+)
+
+export function validPng(name = 'photo.png') {
+  return { name, mimeType: 'image/png', buffer: PNG_BYTES }
+}
+
+export function oversizedPng(name = 'too-large.png') {
+  return { name, mimeType: 'image/png', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) }
+}
+
+export function invalidMimeFile(name = 'anim.gif') {
+  return { name, mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }
+}
+
+export function cleanMedia(id: string): MediaAsset {
+  return {
+    id,
+    zone: 'clean',
+    scan_state: 'clean',
+    url: TEST_IMAGE_URL,
+    width: 16,
+    height: 9,
+  }
+}
+
+export function nodeFixture(overrides: Partial<DraftNode> = {}): DraftNode {
+  return {
+    position: 0,
+    place: {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: '骑楼老街',
+      district: '龙华区',
+      lat: 20.044,
+      lon: 110.341,
+      summary: 'U-06 测试地点',
+      culture_tags: [],
+      status: 'verified',
+      crs: 'OGC:CRS84',
+    },
+    place_missing: false,
+    stay_minutes: 90,
+    transport: 'walk',
+    note: '',
+    price_min: 0,
+    price_max: 0,
+    media_asset_ids: [],
+    source_ids: [],
+    ...overrides,
+  }
+}
+
+export function detailFixture(overrides: Partial<DraftDetail> = {}): DraftDetail {
+  return {
+    id: TEST_DRAFT_ID,
+    title: 'U-06 媒体上传测试路线',
+    summary: '',
+    theme_tags: [],
+    duration_minutes: 120,
+    audience: [],
+    state: 'EDITING',
+    lock_version: 1,
+    updated_at: '2026-01-01T00:00:00Z',
+    cover_asset_id: null,
+    cover_url: null,
+    nodes: [nodeFixture()],
+    cost: { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 },
+    ...overrides,
+  }
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function parseRequestBody(request: Request): unknown {
+  const raw = request.postData()
+  if (!raw) return undefined
+  try {
+    return JSON.parse(raw) as unknown
+  } catch {
+    return raw
+  }
+}
+
+function assetForState(id: string, state: ScanState, url: string): MediaAsset {
+  if (state === 'clean') {
+    return { id, zone: 'clean', scan_state: 'clean', url, width: 16, height: 9 }
+  }
+  return { id, zone: 'quarantine', scan_state: state, url: null, width: null, height: null }
+}
+
+function fulfillJson(route: Route, status: number, payload: unknown): Promise<void> {
+  return route.fulfill({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify(payload),
+  })
+}
+
+function errorEnvelope(code: string, message: string) {
+  return { error: { code, message } }
+}
+
+export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAuthoringApi {
+  const draft = clone(options.detail)
+  const draftId = draft.id
+  const calls: ApiCall[] = []
+  const fixedMedia = new Map<string, MediaAsset>()
+  for (const asset of options.initialMedia ?? []) {
+    if (asset.id) fixedMedia.set(asset.id, clone(asset))
+  }
+
+  let nodes: DraftNodes = clone(draft.nodes ?? [])
+  let lockVersion = draft.lock_version
+  let conflictInjected = false
+  let mediaSequence = 0
+
+  interface CreatedMedia {
+    id: string
+    url: string
+    plan: ScanState[]
+    pollIndex: number
+  }
+
+  const createdMedia = new Map<string, CreatedMedia>()
+
+  function draftSnapshot(): DraftDetail {
+    return { ...clone(draft), lock_version: lockVersion, nodes: clone(nodes) }
+  }
+
+  function responseNode(input: unknown, index: number, previous: DraftNodes): DraftNode {
+    if (!isRecord(input)) return previous[index] ?? nodeFixture()
+    const placeId = typeof input.place_id === 'string' ? input.place_id : ''
+    const matched = previous.find((node) => node.place?.id === placeId)
+    const place = matched?.place ?? null
+    return {
+      position: index,
+      place,
+      place_missing: !place,
+      stay_minutes:
+        typeof input.stay_minutes === 'number'
+          ? input.stay_minutes
+          : (matched?.stay_minutes ?? 60),
+      transport:
+        typeof input.transport === 'string'
+          ? (input.transport as DraftNode['transport'])
+          : (matched?.transport ?? 'walk'),
+      note: typeof input.note === 'string' ? input.note : (matched?.note ?? ''),
+      price_min: typeof input.price_min === 'number' ? input.price_min : null,
+      price_max: typeof input.price_max === 'number' ? input.price_max : null,
+      source_ids: Array.isArray(input.source_ids)
+        ? input.source_ids.filter((value): value is string => typeof value === 'string')
+        : [],
+      media_asset_ids: Array.isArray(input.media_asset_ids)
+        ? input.media_asset_ids.filter((value): value is string => typeof value === 'string')
+        : [],
+    }
+  }
+
+  function nextMediaId(): string {
+    mediaSequence += 1
+    return `u06m${String(mediaSequence).padStart(2, '0')}`
+  }
+
+  function mediaAssetFor(id: string): MediaAsset | null {
+    const fixed = fixedMedia.get(id)
+    if (fixed) return clone(fixed)
+    const created = createdMedia.get(id)
+    if (!created) return null
+    const index = Math.min(created.pollIndex, created.plan.length - 1)
+    const state = created.plan[index] ?? 'scanning'
+    created.pollIndex += 1
+    return assetForState(created.id, state, created.url)
+  }
+
+  async function handle(route: Route, request: Request): Promise<void> {
+    const url = new URL(request.url())
+    const rawPath = url.pathname.replace(/^\/api\/v1/, '')
+    const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath || '/'
+    const method = request.method().toUpperCase()
+    const headers = request.headers()
+    const ifMatch = headers['if-match'] ?? null
+    const body = parseRequestBody(request)
+    calls.push({ method, path, ifMatch, body })
+
+    if (method === 'GET' && path === '/route-drafts') {
+      await fulfillJson(route, 200, { items: [draftSnapshot()], next_cursor: null })
+      return
+    }
+
+    if (method === 'GET' && path === `/route-drafts/${draftId}`) {
+      await fulfillJson(route, 200, draftSnapshot())
+      return
+    }
+
+    if (method === 'PUT' && path === `/route-drafts/${draftId}/nodes`) {
+      if (options.conflictOnFirstSave && !conflictInjected) {
+        conflictInjected = true
+        lockVersion += 1
+      }
+      if (!ifMatch) {
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', '缺少 If-Match'))
+        return
+      }
+      if (ifMatch !== String(lockVersion)) {
+        await fulfillJson(
+          route,
+          412,
+          errorEnvelope('STALE_DRAFT_VERSION', '草稿版本已过期，请刷新后重试'),
+        )
+        return
+      }
+      const nextNodes = isRecord(body) && Array.isArray(body.nodes) ? body.nodes : null
+      if (!nextNodes) {
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'nodes 格式错误'))
+        return
+      }
+      nodes = nextNodes.map((input, index) => responseNode(input, index, nodes))
+      lockVersion += 1
+      await fulfillJson(route, 200, draftSnapshot())
+      return
+    }
+
+    if (method === 'POST' && path === '/media/intent') {
+      const filename =
+        isRecord(body) && typeof body.filename === 'string' ? body.filename : 'upload.png'
+      const assetId = nextMediaId()
+      const configuredPlan = options.scanPlanByFilename?.[filename]
+      const plan: ScanState[] =
+        configuredPlan && configuredPlan.length > 0 ? [...configuredPlan] : ['scanning', 'clean']
+      createdMedia.set(assetId, { id: assetId, url: TEST_IMAGE_URL, plan, pollIndex: 0 })
+      await fulfillJson(route, 200, {
+        asset_id: assetId,
+        upload_url: `mock://u06/${assetId}`,
+        fields: {},
+        expires_at: '2026-01-01T00:00:00Z',
+      })
+      return
+    }
+
+    const completeMatch = /^\/media\/([^/]+)\/complete$/.exec(path)
+    if (method === 'POST' && completeMatch) {
+      const assetId = completeMatch[1]
+      const created = createdMedia.get(assetId)
+      if (!created) {
+        await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', '媒体不存在'))
+        return
+      }
+      await fulfillJson(route, 200, assetForState(assetId, 'scanning', created.url))
+      return
+    }
+
+    if (method === 'DELETE' && /^\/media\/[^/]+$/.test(path)) {
+      options.onDeleteMedia?.()
+      await route.fulfill({ status: 204 })
+      return
+    }
+
+    if (method === 'GET' && /^\/media\/[^/]+$/.test(path)) {
+      const assetId = path.slice('/media/'.length)
+      const asset = mediaAssetFor(assetId)
+      if (!asset) {
+        await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', '媒体不存在'))
+        return
+      }
+      await fulfillJson(route, 200, asset)
+      return
+    }
+
+    await fulfillJson(route, 404, errorEnvelope('NOT_FOUND', `未模拟的接口：${method} ${path}`))
+  }
+
+  return {
+    draftId,
+    calls,
+    async attach(page: Page): Promise<void> {
+      await page.route('**/api/v1/**', async (route) => {
+        try {
+          await handle(route, route.request())
+        } catch (error) {
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify(
+              errorEnvelope(
+                'E2E_FAKE_API_ERROR',
+                error instanceof Error ? error.message : String(error),
+              ),
+            ),
+          })
+        }
+      })
+    },
+    draftSnapshot,
+    mediaIndex(): readonly string[] {
+      return [...fixedMedia.keys(), ...createdMedia.keys()]
+    },
+  }
+}
+
+export async function openAuthoringDraft(page: Page, api: FakeAuthoringApi): Promise<void> {
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      'cw_user',
+      JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000006',
+        username: 'u06-author',
+        role: 'user',
+      }),
+    )
+    window.localStorage.setItem('cw_token', 'u06-access-token')
+    window.localStorage.setItem('cw_refresh_token', 'u06-refresh-token')
+  })
+  await api.attach(page)
+  await page.goto('/authoring/' + api.draftId)
+  await expect(page.getByRole('heading', { name: '创作路线' })).toBeVisible()
+}
+
+export async function pickFile(
+  page: Page,
+  trigger: Locator,
+  file: ReturnType<typeof validPng> | ReturnType<typeof oversizedPng> | ReturnType<typeof invalidMimeFile>,
+): Promise<void> {
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), trigger.click()])
+  await chooser.setFiles(file)
+}
+
+export function mediaCalls(api: FakeAuthoringApi): ApiCall[] {
+  return api.calls.filter((call) => call.path.startsWith('/media/'))
+}
+
+export async function readStashedCover(
+  page: Page,
+  draftId: string,
+): Promise<{ asset_id?: string; url?: string } | null> {
+  const raw = await page.evaluate(
+    (key) => window.localStorage.getItem(key),
+    `cw_draft_cover:${draftId}`,
+  )
+  if (!raw) return null
+  return JSON.parse(raw) as { asset_id?: string; url?: string } | null
+}
+
+export async function expectStashedCover(
+  page: Page,
+  draftId: string,
+  expectedAssetId: string | null,
+): Promise<void> {
+  const stash = await readStashedCover(page, draftId)
+  if (expectedAssetId === null) {
+    expect(stash).toBeNull()
+    return
+  }
+  expect(stash?.asset_id).toBe(expectedAssetId)
+  expect(stash?.url).toContain('data:image/')
+}
