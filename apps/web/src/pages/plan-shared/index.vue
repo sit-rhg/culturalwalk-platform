@@ -20,6 +20,13 @@ import {
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
+import {
+  formatLegSummary,
+  resolveDayIntro,
+  resolveDegradedBanner,
+  resolveStationReason,
+} from '../planner/narrative'
+
 type SharedPlanDetail = Schemas['SharedPlanDetail']
 
 const route = useRoute()
@@ -56,11 +63,15 @@ const budgetText = computed(() =>
   plan.value?.budget_total != null ? '¥' + Math.round(plan.value.budget_total / 100) : '—',
 )
 const days = computed(() =>
-  (plan.value?.days_plan ?? []).map((day) => ({
-    day_index: day.day_index,
-    items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-  })),
+  [...(plan.value?.days_plan ?? [])]
+    .sort((a, b) => (a.day_index ?? 0) - (b.day_index ?? 0))
+    .map((day) => ({
+      day_index: day.day_index,
+      intro: day.intro ?? null,
+      items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    })),
 )
+const degradedBanner = computed(() => resolveDegradedBanner(plan.value))
 
 async function load(): Promise<void> {
   const seq = ++loadSeq
@@ -117,6 +128,13 @@ watch(token, load)
     </div>
 
     <div v-else-if="plan" class="stack">
+      <div v-if="degradedBanner.visible" class="degraded-banner" role="status">
+        <strong>本次行程启用了降级兜底</strong>
+        <ul class="degraded-list">
+          <li v-for="message in degradedBanner.messages" :key="message">{{ message }}</li>
+        </ul>
+      </div>
+
       <header class="card shared-hero">
         <div class="row spread">
           <p class="section-title flush">
@@ -140,36 +158,47 @@ watch(token, load)
           <p class="section-title flush">第 {{ day.day_index }} 天</p>
           <span class="badge num">{{ day.items.length }} 站</span>
         </div>
+        <p class="day-intro">
+          <span class="badge day-intro-tag">{{ resolveDayIntro(day, plan).label }}</span>
+          {{ resolveDayIntro(day, plan).text }}
+        </p>
         <ol class="items">
-          <li
-            v-for="(item, index) in day.items"
-            :key="`${day.day_index}-${item.order ?? index}`"
-            class="item item-with-shot"
-          >
-            <div class="item-body">
-              <div class="row item-head">
-                <span class="order num">{{ item.order ?? index + 1 }}</span>
-                <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-                <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
-                <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                  {{ confidenceLabel(item.confidence) }}
-                </span>
+          <template v-for="(item, index) in day.items" :key="`${day.day_index}-${item.order ?? index}`">
+            <li v-if="index > 0 && formatLegSummary(item.leg_from_prev)" class="leg-row">
+              <span class="leg-text">{{ formatLegSummary(item.leg_from_prev)?.text }}</span>
+              <span v-if="formatLegSummary(item.leg_from_prev)?.degraded" class="badge leg-estimated">估算</span>
+            </li>
+            <li class="item item-with-shot">
+              <div class="item-body">
+                <div class="row item-head">
+                  <span class="order num">{{ item.order ?? index + 1 }}</span>
+                  <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                  <span v-if="item.place?.district" class="muted">· {{ item.place.district }}</span>
+                  <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                    {{ confidenceLabel(item.confidence) }}
+                  </span>
+                </div>
+                <p class="muted meta num">
+                  {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                  {{ moneyRange(item.price_min, item.price_max) }}
+                </p>
+                <div class="reason-block">
+                  <span class="badge reason-tag" :class="'reason-' + resolveStationReason(item).source">
+                    {{ resolveStationReason(item).label }}
+                  </span>
+                  <p class="reason">{{ resolveStationReason(item).text }}</p>
+                </div>
               </div>
-              <p class="muted meta num">
-                {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-                {{ moneyRange(item.price_min, item.price_max) }}
-              </p>
-              <p v-if="item.reason" class="reason">{{ item.reason }}</p>
-            </div>
-            <img
-              v-if="placePhoto(item.place?.name)"
-              :src="placePhoto(item.place?.name)!"
-              alt=""
-              class="shared-stop-shot"
-              loading="lazy"
-              @error="markPhotoBroken(placePhoto(item.place?.name))"
-            />
-          </li>
+              <img
+                v-if="placePhoto(item.place?.name)"
+                :src="placePhoto(item.place?.name)!"
+                alt=""
+                class="shared-stop-shot"
+                loading="lazy"
+                @error="markPhotoBroken(placePhoto(item.place?.name))"
+              />
+            </li>
+          </template>
         </ol>
       </section>
     </div>
@@ -200,6 +229,84 @@ watch(token, load)
 
 .day-head {
   margin-bottom: 10px;
+}
+
+.degraded-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--amber-soft);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #92400e;
+}
+
+.degraded-banner strong {
+  font-size: 13.5px;
+}
+
+.degraded-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.day-intro {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.day-intro-tag {
+  flex: none;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.leg-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.leg-estimated {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.reason-block {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.reason-block .reason {
+  margin-top: 0;
+}
+
+.reason-tag {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.reason-tag.reason-ai {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.reason-tag.reason-rule,
+.reason-tag.reason-tags {
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .actions {

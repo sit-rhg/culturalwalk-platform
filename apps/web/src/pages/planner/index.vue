@@ -37,6 +37,12 @@ import {
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
 import {
+  formatLegSummary,
+  resolveDayIntro,
+  resolveDegradedBanner,
+  resolveStationReason,
+} from './narrative'
+import {
   createPlanSubmitter,
   draftIdFromResponse,
   planFailureMessage,
@@ -122,22 +128,26 @@ const displaySteps = computed(() => {
         label: spec.label,
         state: (hit.status ?? 'done') as 'done' | 'running' | 'failed' | 'pending',
         durationMs: hit.duration_ms ?? null,
+        degraded: hit.degraded === true,
       }
     }
     if (!firstPendingMarked) {
       firstPendingMarked = true
-      return { agent: spec.agent, label: spec.label, state: 'running' as const, durationMs: null }
+      return { agent: spec.agent, label: spec.label, state: 'running' as const, durationMs: null, degraded: false }
     }
-    return { agent: spec.agent, label: spec.label, state: 'pending' as const, durationMs: null }
+    return { agent: spec.agent, label: spec.label, state: 'pending' as const, durationMs: null, degraded: false }
   })
 })
 
 const days = computed<PlanDay[]>(() => {
   const planDays = plan.value?.days_plan ?? []
-  return planDays.map((day) => ({
-    day_index: day.day_index,
-    items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-  }))
+  return [...planDays]
+    .sort((a, b) => (a.day_index ?? 0) - (b.day_index ?? 0))
+    .map((day) => ({
+      day_index: day.day_index,
+      intro: day.intro ?? null,
+      items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    }))
 })
 
 const activeDayIndex = ref(0)
@@ -178,6 +188,8 @@ watch(
     activePlanPin.value = null
   },
 )
+
+const degradedBanner = computed(() => resolveDegradedBanner(plan.value))
 
 const costText = computed(() => costTextOf(plan.value?.cost))
 const unknownCount = computed(() => plan.value?.cost?.unknown_count ?? 0)
@@ -706,6 +718,7 @@ function choosePreset(preset: PlanPreset): void {
             <span class="dot" :class="step.state" aria-hidden="true"></span>
             <span class="step-agent mono">{{ step.agent }}</span>
             <span class="step-label">{{ step.label }}</span>
+            <span v-if="step.degraded" class="badge step-degraded">已降级兜底</span>
             <span class="muted step-state num">
               {{ stepStateLabel(step.state) }}
               <template v-if="seconds(step.durationMs)"> · {{ seconds(step.durationMs) }}</template>
@@ -715,6 +728,16 @@ function choosePreset(preset: PlanPreset): void {
       </div>
 
       <div v-else-if="phase === 'result' && plan" class="stack result-stage">
+        <div v-if="degradedBanner.visible" class="degraded-banner" role="status">
+          <div class="row spread degraded-head">
+            <strong>本次行程启用了降级兜底</strong>
+            <button class="btn small" type="button" @click="backToForm">修改条件再规划</button>
+          </div>
+          <ul class="degraded-list">
+            <li v-for="message in degradedBanner.messages" :key="message">{{ message }}</li>
+          </ul>
+        </div>
+
         <div class="card result-head-card">
           <div class="row spread">
             <p class="section-title flush">行程结果</p>
@@ -732,6 +755,7 @@ function choosePreset(preset: PlanPreset): void {
               <Icon name="check" :size="12" />
               {{ agentLabel(step.agent) }} · {{ step.status === 'done' ? '完成' : step.status }}
               <template v-if="seconds(step.duration_ms)"> · {{ seconds(step.duration_ms) }}</template>
+              <span v-if="step.degraded" class="degraded-inline"> · 已降级兜底</span>
             </span>
           </div>
 
@@ -814,35 +838,46 @@ function choosePreset(preset: PlanPreset): void {
             <p class="section-title flush">第 {{ day.day_index }} 天</p>
             <span class="badge num">{{ day.items?.length ?? 0 }} 站</span>
           </div>
+          <p class="day-intro">
+            <span class="badge day-intro-tag">{{ resolveDayIntro(day, plan).label }}</span>
+            {{ resolveDayIntro(day, plan).text }}
+          </p>
           <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
           <ol v-else class="items">
-            <li
-              v-for="(item, index) in day.items"
-              :key="`${day.day_index}-${item.order ?? index}`"
-              class="item item-with-shot"
-            >
-              <div class="item-body">
-                <div class="row item-head">
-                  <span class="order num">{{ item.order ?? index + 1 }}</span>
-                  <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-                  <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                    {{ confidenceLabel(item.confidence) }}
-                  </span>
+            <template v-for="(item, index) in day.items" :key="`${day.day_index}-${item.order ?? index}`">
+              <li v-if="index > 0 && formatLegSummary(item.leg_from_prev)" class="leg-row">
+                <span class="leg-text">{{ formatLegSummary(item.leg_from_prev)?.text }}</span>
+                <span v-if="formatLegSummary(item.leg_from_prev)?.degraded" class="badge leg-estimated">估算</span>
+              </li>
+              <li class="item item-with-shot">
+                <div class="item-body">
+                  <div class="row item-head">
+                    <span class="order num">{{ item.order ?? index + 1 }}</span>
+                    <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                    <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                      {{ confidenceLabel(item.confidence) }}
+                    </span>
+                  </div>
+                  <p class="muted meta num">
+                    {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                    {{ moneyRange(item.price_min, item.price_max) }}
+                  </p>
+                  <div class="reason-block">
+                    <span class="badge reason-tag" :class="'reason-' + resolveStationReason(item).source">
+                      {{ resolveStationReason(item).label }}
+                    </span>
+                    <p class="reason">{{ resolveStationReason(item).text }}</p>
+                  </div>
                 </div>
-                <p class="muted meta num">
-                  {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-                  {{ moneyRange(item.price_min, item.price_max) }}
-                </p>
-                <p v-if="item.reason" class="reason">{{ item.reason }}</p>
-              </div>
-              <img
-                v-if="resolvePlacePrimaryPhoto(item.place?.name)"
-                :src="resolvePlacePrimaryPhoto(item.place?.name)!"
-                alt=""
-                class="plan-stop-shot"
-                loading="lazy"
-              />
-            </li>
+                <img
+                  v-if="resolvePlacePrimaryPhoto(item.place?.name)"
+                  :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+                  alt=""
+                  class="plan-stop-shot"
+                  loading="lazy"
+                />
+              </li>
+            </template>
           </ol>
         </section>
       </div>
@@ -1352,6 +1387,38 @@ function choosePreset(preset: PlanPreset): void {
   color: var(--ok);
 }
 
+.step-degraded {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.degraded-inline {
+  color: var(--amber);
+}
+
+.degraded-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--amber-soft);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #92400e;
+}
+
+.degraded-head {
+  align-items: center;
+}
+
+.degraded-head strong {
+  font-size: 13.5px;
+}
+
+.degraded-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .row.actions {
   margin: 14px 0 4px;
   flex-wrap: wrap;
@@ -1415,6 +1482,65 @@ function choosePreset(preset: PlanPreset): void {
 
 .map-empty {
   margin: 0;
+}
+
+.day-intro {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.day-intro-tag {
+  flex: none;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.leg-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.leg-estimated {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.reason-block {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.reason-block .reason {
+  margin-top: 0;
+}
+
+.reason-tag {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.reason-tag.reason-ai {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.reason-tag.reason-rule,
+.reason-tag.reason-tags {
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .items {
