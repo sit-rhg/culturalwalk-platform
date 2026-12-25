@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditLog
+from app.modules.media.models import MediaZone, ScanState
 from app.modules.moderation.tests.test_workflow_api import (
     API,
     USER_ID,
@@ -34,9 +35,10 @@ from app.modules.routes.models import (
     RouteVersion,
 )
 from app.modules.routes.service import RoutesService
-from app.modules.routes.tests.test_node_media import _add_asset
+from app.modules.routes.tests.test_node_media import ADMIN_ID, _add_asset
 
 FORK_API = "/api/v1/routes"
+PUBLIC_ROUTES_API = "/api/v1/routes"
 
 
 @dataclass
@@ -422,3 +424,84 @@ def test_author_fork_keeps_cover_and_non_author_clears_it(
     other_copy = db_session.get(RouteDraft, uuid.UUID(other_body["id"]))
     assert other_copy is not None
     assert other_copy.cover_asset_id is None
+
+
+# ===== #302 P2-2：封面解析与校验不变量 =====
+def test_author_fork_uses_same_cover_resolution_as_public_route(
+    client: TestClient,
+    db_session: Session,
+    user_headers: dict[str, str],
+) -> None:
+    """线上封面列优先、旧快照缺键回退；作者 fork 与发现页解析结果一致。"""
+    cover_id = _add_asset(db_session)
+
+    # 场景一：线上主表有封面，但历史快照缺少 cover_asset_id 键。
+    legacy = _seed_published_route(db_session, title="旧快照缺封面键", cover_asset_id=cover_id)
+    legacy.version.snapshot = {
+        key: value for key, value in legacy.version.snapshot.items() if key != "cover_asset_id"
+    }
+    db_session.flush()
+
+    public = client.get(f"{PUBLIC_ROUTES_API}/{legacy.route_id}")
+    assert public.status_code == 200, public.text
+    assert public.json()["cover_url"] == f"/api/v1/media/{cover_id}/file"
+    author = _fork(client, user_headers, legacy.route_id)
+    assert author.status_code == 201, author.text
+    author_body = author.json()
+    assert author_body["cover_asset_id"] == str(cover_id)
+    assert author_body["cover_url"] == public.json()["cover_url"]
+
+    # 场景二：历史主表列为空，但快照里仍有合法封面，继续沿快照回退。
+    fallback = _seed_published_route(db_session, title="旧主表缺封面", cover_asset_id=cover_id)
+    route = db_session.get(Route, fallback.route_id)
+    assert route is not None
+    route.cover_asset_id = None
+    db_session.flush()
+
+    public = client.get(f"{PUBLIC_ROUTES_API}/{fallback.route_id}")
+    assert public.status_code == 200, public.text
+    assert public.json()["cover_url"] == f"/api/v1/media/{cover_id}/file"
+    author = _fork(client, user_headers, fallback.route_id)
+    assert author.status_code == 201, author.text
+    author_body = author.json()
+    assert author_body["cover_asset_id"] == str(cover_id)
+    assert author_body["cover_url"] == public.json()["cover_url"]
+
+
+def test_author_fork_rejects_unusable_or_foreign_cover(
+    client: TestClient,
+    db_session: Session,
+    user_headers: dict[str, str],
+    admin_headers: dict[str, str],
+) -> None:
+    """失效/隔离/他人封面不能带进作者新草稿；非作者本来就不复制封面，不受影响。"""
+    bad_cover_ids = [
+        uuid.uuid4(),
+        _add_asset(db_session, zone=MediaZone.QUARANTINE, scan_state=ScanState.SCANNING),
+        _add_asset(db_session, owner_id=ADMIN_ID),
+    ]
+    for index, bad_cover_id in enumerate(bad_cover_ids):
+        seeded = _seed_published_route(
+            db_session, title=f"失效封面路线 {index}", cover_asset_id=bad_cover_id
+        )
+
+        response = _fork(client, user_headers, seeded.route_id)
+        assert response.status_code == 422, response.text
+        error = response.json()["error"]
+        assert error["code"] == "VALIDATION_FAILED"
+        assert error["details"] == [
+            {"field": "cover_asset_id", "reason": "媒体不存在、尚未通过扫描，或无权引用"}
+        ]
+        db_session.expire_all()
+        copies = db_session.scalars(
+            select(RouteDraft).where(
+                RouteDraft.base_version_id == seeded.version.id,
+                RouteDraft.owner_id == uuid.UUID(USER_ID),
+            )
+        ).all()
+        assert copies == []
+
+        other = _fork(client, admin_headers, seeded.route_id)
+        assert other.status_code == 201, other.text
+        assert other.json()["cover_asset_id"] is None
+        assert other.json()["cover_url"] is None

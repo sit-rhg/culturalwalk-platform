@@ -60,6 +60,11 @@ Idempotency-Key: 6f1c2c9e-6f43-4d1e-a2b2-5a9d0f0c1a11
 - 节点、来源、笔记等全部从版本快照复制；**作者 Fork 会保留节点图片**（`media_asset_ids`），
   **非作者 Fork 不复制媒体**，避免把他人的素材带进新路线。
 - 作者 Fork 保留原封面（`cover_asset_id` / `cover_url`）；非作者 Fork 的封面为 `null`。
+  作者封面的解析顺序与发现页/公开详情一致：**主表 `Route.cover_asset_id` 优先，历史快照缺键时回退快照值**。
+  解析到的封面必须仍属于作者、未删除且已扫描通过，否则作者 Fork 返回 `422 VALIDATION_FAILED`
+  （`details[].field == "cover_asset_id"`），避免把失效封面带进新草稿；非作者 Fork 不复制封面，不受原封面状态影响。
+- 提交审核冻结版本（`freeze_version`）同样校验草稿封面；失效/隔离/他人封面会返回
+  `422 VALIDATION_FAILED`，需要先在草稿里移除或更换封面。
 - 作者 Fork 保留原频道；非作者 Fork 一律为普通用户路线（发布后 `channel=user`）。
 - 如果路线还未发布、已下线或不存在：404 `ROUTE_NOT_FOUND`；未登录：401 `UNAUTHORIZED`。
 - Fork 会写审计日志 `route.fork`，`after_hash` 为被复制版本的 `content_hash`。
@@ -172,7 +177,7 @@ Fork → 修改 → 提交 → 审核 → 冲突 → 下线旧发布 → 发布�
 | 409 | `ROUTE_ALREADY_PUBLISHED` | 路线已有在架发布记录时直接发新版本 | 引导先下线旧发布记录再发布 |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | 同一 `Idempotency-Key` 复用在不同路线/内容 | 生成新 key 重试 |
 | 412 | `STALE_DRAFT_VERSION` | `If-Match` 与草稿 `lock_version` 不一致 | 重新拉取草稿再提交 |
-| 422 | `VALIDATION_FAILED` | 缺 `Idempotency-Key`、字段校验失败、未知 place/不合规媒体引用 | 读取 `details` 定位字段 |
+| 422 | `VALIDATION_FAILED` | 缺 `Idempotency-Key`、字段校验失败、未知 place/不合规媒体引用；作者 Fork 或提交审核时封面失效/隔离/属于他人 | 读取 `details` 定位字段（封面为 `cover_asset_id`） |
 
 ## 7. 给 A 组 #227 的接入清单
 

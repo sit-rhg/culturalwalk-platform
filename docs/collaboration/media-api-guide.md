@@ -209,12 +209,14 @@ Content-Type: application/json
 - 草稿列表/详情返回的 `cover_url`（仅 clean 时有值，否则为 `null`）。
 
 如果封面图后来被删除或资产不可用，公开接口的 `cover_url` 为 `null`，前端按无封面占位处理，不要缓存旧 URL。
+提交审核冻结版本时后端会再次校验草稿封面；此时若封面已失效/隔离/不属于作者，会返回 `422 VALIDATION_FAILED`，先在草稿里移除或更换封面再提交。
 
 ### 3.4 删除图片与 Fork 规则
 
 - `DELETE /api/v1/media/{id}`：若当前用户自己的草稿（封面或节点）仍引用该图，返回 `409 MEDIA_IN_USE`，`details[].field` 为 `media_asset_ids`，`reason` 指明草稿 id；先在草稿里移除引用再删图。
 - 他人草稿引用你的图片不会阻止你删除（也不会在 409 文案里泄露他人草稿信息）；删除后他人界面按不可用处理。
 - 非作者 Fork 已发布路线时，后端会自动清空新草稿的 `cover_asset_id` 和所有节点 `media_asset_ids`；前端不要把父路线的图片 ID 复制到 Fork 草稿。
+- 作者 Fork 自己已发布的路线时，封面先按线上主表列、再按历史快照回退解析，并校验仍属于作者且 clean；不可用时返回 `422 VALIDATION_FAILED`，不会带入新草稿。
 
 ## 4. 错误码表
 
