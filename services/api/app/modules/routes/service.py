@@ -814,6 +814,16 @@ class RoutesService:
         draft = self.repo.get(draft_id)
         return self._draft_summary(draft) if draft is not None else None
 
+    def batch_draft_summaries(
+        self, draft_ids: Iterable[uuid.UUID]
+    ) -> dict[uuid.UUID, DraftSummary]:
+        """按草稿 id 批量取只读摘要，避免发布列表逐条查询。"""
+        ids = list(dict.fromkeys(draft_ids))
+        if not ids:
+            return {}
+        drafts = self.db.scalars(select(RouteDraft).where(RouteDraft.id.in_(ids)))
+        return {draft.id: self._draft_summary(draft) for draft in drafts}
+
     def transition_draft_state(
         self,
         *,

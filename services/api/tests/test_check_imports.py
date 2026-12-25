@@ -57,6 +57,8 @@ def test_find_violations_flags_models_and_repository_imports(tmp_path: Path) -> 
                 "from app.modules.alpha.repository import AlphaRepo",
                 "from app.modules.alpha import models as alpha_models",
                 "from app.modules.alpha.service import AlphaService",
+                "from httpx import models as httpx_models",
+                "import foo.models",
             ]
         ),
     )
@@ -85,7 +87,7 @@ def test_find_violations_handles_relative_escape_to_other_module(tmp_path: Path)
     violations = module.find_violations(root)
     assert len(violations) == 1
     assert violations[0].module == "beta"
-    assert violations[0].target == "alpha.models"
+    assert violations[0].target == "app.modules.alpha.models"
 
 
 def test_main_exit_success_and_failure(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

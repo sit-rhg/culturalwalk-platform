@@ -62,6 +62,7 @@ def _iter_imports(
             if node.level > 0:
                 base = pkg_parts[: max(0, len(pkg_parts) - (node.level - 1))]
                 target = ".".join([*base, node.module] if node.module else base)
+                target = f"app.modules.{target}" if target else "app.modules"
             else:
                 target = node.module or ""
             names = tuple(alias.name for alias in node.names)
@@ -70,12 +71,12 @@ def _iter_imports(
 
 
 def _is_violation(current_module: str, target: str, names: tuple[str, ...]) -> bool:
-    candidate = target
-    if candidate.startswith("app.modules."):
-        candidate = candidate[len("app.modules.") :]
-    elif candidate == "app.modules":
+    if target == "app.modules":
         # `from app.modules import routes` 只是拿到模块本身；具体子模块看 names。
-        candidate = ""
+        return any(name in FORBIDDEN_SUBMODULES for name in names)
+    if not target.startswith("app.modules."):
+        return False
+    candidate = target[len("app.modules.") :]
     parts = [part for part in candidate.split(".") if part]
     if not parts:
         return any(name in FORBIDDEN_SUBMODULES for name in names)

@@ -703,12 +703,8 @@ class ModerationService:
 
         version_ids = [pub.version_id for pub in page]
         versions = self.routes.batch_version_meta(version_ids)
-        draft_ids = list({ver.draft_id for ver in versions.values()})
-        drafts: dict[uuid.UUID, DraftSummary] = {}
-        for draft_id in draft_ids:
-            summary = self.routes.get_draft_summary(draft_id=draft_id)
-            if summary is not None:
-                drafts[draft_id] = summary
+        draft_ids = {ver.draft_id for ver in versions.values()}
+        drafts = self.routes.batch_draft_summaries(draft_ids)
         identity = IdentityService(self.db)
         author_cache: dict[uuid.UUID, AuthorOut | None] = {}
 
