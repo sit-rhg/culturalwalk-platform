@@ -92,6 +92,15 @@ const draftLoader = createDraftLoader<DraftDetail>((id, signal) =>
 )
 
 const createOpen = ref(false)
+// 有草稿待选时由编辑区空态次操作承接新建入口，避免两个同名按钮。
+const showHeaderCreate = computed(
+  () =>
+    drafts.value.length === 0 ||
+    detail.value !== null ||
+    createOpen.value ||
+    loadingDetail.value ||
+    detailError.value !== '',
+)
 const creating = ref(false)
 const createError = ref('')
 const createForm = reactive({
@@ -650,7 +659,12 @@ onBeforeUnmount(() => draftLoader.cancel())
           <h1>创作路线</h1>
           <p class="muted">编辑草稿元数据、节点顺序与文化来源，保存后即可提交审核。</p>
         </div>
-        <button class="btn small" type="button" @click="toggleCreate">
+        <button
+          v-if="showHeaderCreate"
+          class="btn small"
+          type="button"
+          @click="toggleCreate"
+        >
           {{ createOpen ? '收起' : '新建草稿' }}
         </button>
       </div>
@@ -766,7 +780,14 @@ onBeforeUnmount(() => draftLoader.cancel())
             </button>
           </EmptyState>
           <EmptyState v-else-if="!detail" title="选一个草稿继续编辑" hint="或者先新建一个。">
-            <button class="btn ghost small" type="button" @click="createOpen = true">新建草稿</button>
+            <button
+              v-if="drafts.length > 0"
+              class="btn ghost small"
+              type="button"
+              @click="createOpen = true"
+            >
+              新建草稿
+            </button>
           </EmptyState>
 
           <template v-else>
