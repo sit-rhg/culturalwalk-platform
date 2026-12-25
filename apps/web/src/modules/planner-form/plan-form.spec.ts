@@ -21,9 +21,10 @@ describe('validatePlanForm', () => {
     expect(validatePlanForm(defaultForm())).toBe('')
   })
 
-  it('预算必须大于 0', () => {
-    expect(validatePlanForm(form({ budgetYuan: 0 }))).toBe('总预算需要大于 0')
-    expect(validatePlanForm(form({ budgetYuan: -1 }))).toBe('总预算需要大于 0')
+  it('预算允许为 0，但不能为负数或非有限值', () => {
+    expect(validatePlanForm(form({ budgetYuan: 0 }))).toBe('')
+    expect(validatePlanForm(form({ budgetYuan: -1 }))).toBe('总预算不能小于 0')
+    expect(validatePlanForm(form({ budgetYuan: Number.NaN }))).toBe('总预算不能小于 0')
   })
 
   it('天数限制 1-7 且必须是整数', () => {
@@ -42,17 +43,36 @@ describe('validatePlanForm', () => {
   it('没选城市要拦住', () => {
     expect(validatePlanForm(form({ city: '' }))).toBe('请选择城市')
   })
+
+  it('偏好说明 trim 后最多 200 字', () => {
+    expect(validatePlanForm(form({ preferenceText: '文'.repeat(200) }))).toBe('')
+    expect(validatePlanForm(form({ preferenceText: '  ' + '文'.repeat(200) + '  ' }))).toBe('')
+    expect(validatePlanForm(form({ preferenceText: '文'.repeat(201) }))).toBe(
+      '偏好说明请控制在 200 字以内',
+    )
+  })
+
+  it('默认表单的偏好说明为空串', () => {
+    expect(defaultForm().preferenceText).toBe('')
+  })
 })
 
 describe('toPlanInput', () => {
-  it('预算从元换成整数分', () => {
+  it('预算从元换成整数分，允许 0 元', () => {
     expect(toPlanInput(form({ budgetYuan: 800 })).budget_total).toBe(80000)
     expect(toPlanInput(form({ budgetYuan: 88.8 })).budget_total).toBe(8880)
+    expect(toPlanInput(form({ budgetYuan: 0 })).budget_total).toBe(0)
   })
 
   it('起点为空时不带 start_point，填了就写进 label', () => {
     expect(toPlanInput(form({ startPoint: '   ' })).start_point).toBeUndefined()
     expect(toPlanInput(form({ startPoint: '五一广场' })).start_point).toEqual({ label: '五一广场' })
+  })
+
+  it('偏好说明 trim 后非空才写入 preference_text', () => {
+    expect(toPlanInput(form()).preference_text).toBeUndefined()
+    expect(toPlanInput(form({ preferenceText: '   ' })).preference_text).toBeUndefined()
+    expect(toPlanInput(form({ preferenceText: '  避开商业街  ' })).preference_text).toBe('避开商业街')
   })
 
   it('多选项原样带上，且不改原表单数组', () => {

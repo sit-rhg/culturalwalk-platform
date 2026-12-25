@@ -21,6 +21,7 @@ import {
   buildPlan,
   buildProfile,
   makeId,
+  type MockPlanDetail,
 } from './workspace'
 
 type Comment = Schemas['Comment']
@@ -88,7 +89,7 @@ const state = {
   reviewTasks: REVIEW_TASKS.map((task) => ({ ...task })),
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
-  plans: new Map<string, Schemas['PlanDetail']>(),
+  plans: new Map<string, MockPlanDetail>(),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -647,7 +648,12 @@ const table: Array<[string, string, Handler]> = [
     const input = body as unknown as PlanInput
     if (!input.city) throw new MockError(422, 'VALIDATION_FAILED', '请选择城市')
     if (!input.days || input.days < 1) throw new MockError(422, 'VALIDATION_FAILED', '天数至少 1 天')
-    if (!input.people || input.people < 1) throw new MockError(422, 'VALIDATION_FAILED', '人数至少 1 人')
+    if (!input.people || input.people < 1 || input.people > 12) {
+      throw new MockError(422, 'VALIDATION_FAILED', '人数需要在 1-12 之间')
+    }
+    if (typeof input.preference_text === 'string' && input.preference_text.length > 200) {
+      throw new MockError(422, 'VALIDATION_FAILED', '偏好说明请控制在 200 字以内')
+    }
     await sleep(900)
     const plan = buildPlan(input)
     state.plans.set(plan.id, plan)
