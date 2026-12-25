@@ -267,11 +267,13 @@ export type MockPlanDetail = PlanDetail & { preference_text: string | null }
 export function buildPlan(input: PlanInput): MockPlanDetail {
   const days = Math.max(1, Math.min(input.days, 7))
   const perDay = input.pace === 'packed' ? 4 : input.pace === 'relaxed' ? 2 : 3
+  const transport = (input.transport?.[0] ?? 'walk') as Schemas['RouteLeg']['mode']
   const preferenceText = input.preference_text ?? null
   const preference = preferenceText?.trim() ?? ''
   const daysPlan = Array.from({ length: days }, (_, dayIndex) => {
     const items = Array.from({ length: perDay }, (_, i) => {
       const place = PLACES[(dayIndex * perDay + i) % PLACES.length]
+      const prevPlace = i > 0 ? PLACES[(dayIndex * perDay + i - 1) % PLACES.length] : null
       return {
         order: i + 1,
         place_missing: false,
@@ -286,10 +288,34 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
           (input.themes?.join('、') ?? '历史文化') +
           '」主题匹配，离上一个点步行 12 分钟。' +
           (preference ? '并参考你的偏好：' + preference : ''),
+        leg_from_prev: prevPlace
+          ? {
+              from_name: prevPlace.name,
+              to_name: place.name,
+              mode: transport,
+              distance_m: 850 + i * 120,
+              duration_minutes: 12 + i * 2,
+              instruction: `从${prevPlace.name}前往${place.name}`,
+              // 与后端/RouteMap 的 WGS84 (lat, lon) 约定一致。
+              polyline: [
+                [prevPlace.lat, prevPlace.lon],
+                [place.lat, place.lon],
+              ],
+              degraded: true,
+            }
+          : null,
       }
     })
-    return { day_index: dayIndex + 1, items }
-  })
+    const themesText = input.themes?.join('、') || '历史文化'
+    return {
+      day_index: dayIndex + 1,
+      intro: `第 ${dayIndex + 1} 天围绕${themesText}主题，串联${items
+        .map((item) => item.place.name)
+        .slice(0, 3)
+        .join('、')}等 ${items.length} 站，慢慢感受城市文脉。`,
+      items,
+    }
+  }).sort((a, b) => a.day_index - b.day_index)
   const nights = Math.max(0, days - 1)
   return {
     id: makeId('plan'),
@@ -302,9 +328,12 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
     share_token: null,
     error_code: null,
     created_at: new Date().toISOString(),
+    // mock 样例带降级标记，便于本地直接验收降级提示条、步骤徽标与路段「估算」标签。
+    degraded: true,
+    degraded_reason: 'map_estimated',
     steps: [
       { agent: 'researcher', status: 'done', duration_ms: 1200 },
-      { agent: 'planner', status: 'done', duration_ms: 2400 },
+      { agent: 'planner', status: 'done', duration_ms: 2400, degraded: true },
       { agent: 'critic', status: 'done', duration_ms: 900 },
       { agent: 'verifier', status: 'done', duration_ms: 700 },
     ],
