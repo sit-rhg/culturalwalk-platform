@@ -206,7 +206,8 @@ async function activateAmap(): Promise<void> {
     fallbackNotice.value = FALLBACK_NOTICE
     return
   }
-  if (props.forceFallback || !validPins.value.length || !mapEl.value) return
+  // mapEl 由 v-if="mode === 'amap'" 渲染，必须先把 mode 切过去才能在 nextTick 后拿到容器
+  if (props.forceFallback || !validPins.value.length) return
 
   mode.value = 'amap'
   await nextTick()
