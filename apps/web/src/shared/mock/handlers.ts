@@ -31,13 +31,22 @@ import {
   buildPlan,
   buildProfile,
   makeId,
+  summarizePlanCost,
   type MockPlanDetail,
 } from './workspace'
 
 type Comment = Schemas['Comment']
 type Notification = Schemas['Notification']
 type Place = Schemas['Place']
+
+/** 只接受 PLACE_MAP 自有键，避免 constructor/toString 等原型链键被当成景点。 */
+function getPlace(placeId: string): Schemas['PlaceDetail'] | undefined {
+  return Object.hasOwn(PLACE_MAP, placeId) ? PLACE_MAP[placeId] : undefined
+}
+type PlanDetail = Schemas['PlanDetail']
 type PlanInput = Schemas['PlanInput']
+type PlanDayItem = NonNullable<NonNullable<PlanDetail['days_plan']>[number]['items']>[number]
+type RouteLeg = Schemas['RouteLeg']
 type ReviewTask = Schemas['ReviewTask']
 type RouteDraft = Schemas['RouteDraft']
 type RouteDraftDetail = Schemas['RouteDraftDetail']
@@ -45,6 +54,17 @@ type RouteSummary = Schemas['RouteSummary']
 type Submission = Schemas['Submission']
 type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
+
+interface RoutePoint {
+  name: string
+  lat: number
+  lon: number
+}
+
+interface PlanPreferences {
+  startPoint: RoutePoint | null
+  transports: string[]
+}
 
 export class MockError extends Error {
   constructor(
@@ -100,6 +120,7 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, MockPlanDetail>(),
+  planPreferences: new Map<string, PlanPreferences>(),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -153,6 +174,76 @@ function mediaFail(error: unknown): never {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+const LEG_MODES = ['walk', 'metro', 'bus', 'taxi', 'bike'] as const
+type LegMode = (typeof LEG_MODES)[number]
+
+function isLegMode(value: unknown): value is LegMode {
+  return typeof value === 'string' && (LEG_MODES as readonly string[]).includes(value)
+}
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number): number => (deg * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+  const a =
+    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)))
+}
+
+function normalizeTransports(raw: unknown): LegMode[] {
+  if (!Array.isArray(raw)) return []
+  const modes: LegMode[] = []
+  for (const value of raw) {
+    if (isLegMode(value) && !modes.includes(value)) modes.push(value)
+  }
+  return modes
+}
+
+function parseStartPoint(raw: PlanInput['start_point']): RoutePoint | null {
+  if (!raw || typeof raw !== 'object') return null
+  if (typeof raw.lat !== 'number' || !Number.isFinite(raw.lat)) return null
+  if (typeof raw.lon !== 'number' || !Number.isFinite(raw.lon)) return null
+  const label = typeof raw.label === 'string' ? raw.label.trim() : ''
+  return { name: label || '出发地', lat: raw.lat, lon: raw.lon }
+}
+
+const LEG_MODE_PRIORITY: LegMode[] = ['metro', 'bus', 'taxi', 'bike', 'walk']
+
+/** 与后端 spatial.choose_leg_mode 一致：按直线距离阈值与可选交通方式选路。 */
+function chooseLegMode(distanceMeters: number, modes: LegMode[]): LegMode {
+  const allowed: LegMode[] = []
+  for (const mode of modes) {
+    if (isLegMode(mode) && !allowed.includes(mode)) allowed.push(mode)
+  }
+  if (allowed.length === 0) return 'walk'
+  if (allowed.length === 1) return allowed[0]
+  if (distanceMeters < 1500 && allowed.includes('walk')) return 'walk'
+  if (distanceMeters < 3000 && allowed.includes('bike')) return 'bike'
+  return LEG_MODE_PRIORITY.find((mode) => allowed.includes(mode)) ?? allowed[0]
+}
+
+/** mock 没有地图服务：按直线距离估算相邻站点路段，用 degraded 标明估算结果。 */
+function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): RouteLeg {
+  const straight = haversineMeters(from.lat, from.lon, to.lat, to.lon)
+  const mode = chooseLegMode(straight, modes)
+  const distance = Math.max(1, Math.round(straight * 1.25))
+  const metersPerMinute: Record<LegMode, number> = { walk: 80, bike: 250, metro: 500, bus: 300, taxi: 400 }
+  const overheadMinutes: Record<LegMode, number> = { walk: 0, bike: 0, metro: 6, bus: 8, taxi: 4 }
+  return {
+    from_name: from.name,
+    to_name: to.name,
+    mode,
+    distance_m: distance,
+    duration_minutes: Math.max(1, Math.ceil(distance / metersPerMinute[mode]) + overheadMinutes[mode]),
+    instruction: '从' + from.name + '前往' + to.name,
+    polyline: [
+      [from.lat, from.lon],
+      [to.lat, to.lon],
+    ],
+    degraded: true,
+  }
 }
 
 function bump(draft: RouteDraft): void {
@@ -267,14 +358,14 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['GET', '/places/:place_id', (_ctx, params) => {
-    const place = PLACE_MAP[params.place_id]
+    const place = getPlace(params.place_id)
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
     return place
   }],
 
   ['POST', '/places/:place_id/contributions', ({ body, user }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const place = PLACE_MAP[params.place_id]
+    const place = getPlace(params.place_id)
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
     const claim = String(body.claim ?? '').trim()
     const sourceObj = (body.source ?? {}) as Record<string, unknown>
@@ -476,10 +567,11 @@ const table: Array<[string, string, Handler]> = [
     state.draftNodes[draft.id] = incoming.map((raw, index) => {
       const node = raw as Record<string, unknown>
       const placeId = String(node.place_id ?? '')
+      const place = getPlace(placeId)
       return {
         position: index + 1,
-        place_missing: !PLACE_MAP[placeId],
-        place: PLACE_MAP[placeId],
+        place_missing: !place,
+        place,
         stay_minutes: Number(node.stay_minutes ?? 60),
         transport: node.transport as Schemas['RouteNodeInput']['transport'],
         note: typeof node.note === 'string' ? node.note : null,
@@ -739,6 +831,10 @@ const table: Array<[string, string, Handler]> = [
     await sleep(900)
     const plan = buildPlan(input)
     state.plans.set(plan.id, plan)
+    state.planPreferences.set(plan.id, {
+      startPoint: parseStartPoint(input.start_point),
+      transports: normalizeTransports(input.transport),
+    })
     return plan
   }],
 
@@ -748,9 +844,96 @@ const table: Array<[string, string, Handler]> = [
     return plan
   }],
 
+  ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    const plan = state.plans.get(params.plan_id)
+    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    if (plan.state !== 'READY') {
+      throw new MockError(409, 'PLAN_NOT_READY', '这份行程还没生成完，暂时不能微调')
+    }
+
+    const dayIndex = Number(params.day_index)
+    const daysPlan = plan.days_plan ?? []
+    const totalDays = plan.days ?? daysPlan.length
+    if (!Number.isInteger(dayIndex) || dayIndex < 1 || dayIndex > totalDays) {
+      throw new MockError(404, 'DAY_NOT_FOUND', '指定日期不存在')
+    }
+    const targetDay = daysPlan.find((day) => day.day_index === dayIndex)
+    if (!targetDay) throw new MockError(404, 'DAY_NOT_FOUND', '指定日期不存在')
+
+    const rawIds = body.place_ids
+    if (!Array.isArray(rawIds)) throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是数组')
+    if (rawIds.length < 1) throw new MockError(422, 'VALIDATION_FAILED', '每天至少保留 1 站')
+    if (rawIds.length > 6) throw new MockError(422, 'VALIDATION_FAILED', '每天最多安排 6 站')
+    if (!rawIds.every((id): id is string => typeof id === 'string' && id.length > 0)) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是非空的景点 ID 列表')
+    }
+    const placeIds: string[] = rawIds
+    if (new Set(placeIds).size !== placeIds.length) {
+      throw new MockError(422, 'VALIDATION_FAILED', '同一天不能重复安排相同景点')
+    }
+
+    const existingById = new Map<string, PlanDayItem>()
+    for (const item of targetDay.items ?? []) {
+      if (item.place?.id) existingById.set(item.place.id, item)
+    }
+    const resolved: Array<{ item: PlanDayItem; place: Place }> = []
+    for (const placeId of placeIds) {
+      const old = existingById.get(placeId)
+      const place = getPlace(placeId)
+      if (!place || place.status === 'draft') {
+        throw new MockError(422, 'VALIDATION_FAILED', '包含不存在或尚未核验的景点')
+      }
+      const item: PlanDayItem = old ?? {
+        order: 0,
+        place_missing: false,
+        place,
+        stay_minutes: 90,
+        transport: 'walk',
+        price_min: 0,
+        price_max: 4000,
+        confidence: 'likely',
+        reason: '按新的安排加入的站点。',
+      }
+      resolved.push({ item, place })
+    }
+
+    const prefs = state.planPreferences.get(plan.id)
+    const storedTransports = normalizeTransports(prefs?.transports ?? [])
+    const transports: LegMode[] = storedTransports.length > 0 ? storedTransports : ['walk']
+    let previous: RoutePoint | null =
+      dayIndex === 1 && prefs?.startPoint ? { ...prefs.startPoint } : null
+    const items: PlanDayItem[] = resolved.map(({ item, place }, index) => {
+      const current: RoutePoint = { name: place.name, lat: place.lat, lon: place.lon }
+      const legFromPrev = previous ? approximateLeg(previous, current, transports) : null
+      previous = current
+      return {
+        ...item,
+        order: index + 1,
+        place,
+        place_missing: false,
+        transport: legFromPrev?.mode ?? transports[0],
+        leg_from_prev: legFromPrev,
+      }
+    })
+    const nextDaysPlan = daysPlan.map((day) => (day === targetDay ? { ...day, items } : day))
+
+    const updated: MockPlanDetail = {
+      ...plan,
+      days_plan: nextDaysPlan,
+      cost: summarizePlanCost(
+        nextDaysPlan.flatMap((day) => day.items ?? []),
+        plan.people ?? 1,
+      ),
+    }
+    state.plans.set(plan.id, updated)
+    return updated
+  }],
+
   ['DELETE', '/plans/:plan_id', ({ user }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
     if (!state.plans.delete(params.plan_id)) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    state.planPreferences.delete(params.plan_id)
     return undefined
   }],
 

@@ -2,7 +2,7 @@
  * 页面唯一的请求入口：路径、方法、请求体与响应形状都在这里对齐，
  * 页面只拿视图模型，不再自己拼 URL 或读 snake_case。
  */
-import { api } from '@/shared/api'
+import { api, request } from '@/shared/api'
 import type { paths, Schemas } from '@/api/types'
 
 import {
@@ -281,6 +281,23 @@ export async function fetchPlanDetail(planId: string): Promise<PlanDetail> {
 
 export async function deletePlan(planId: string): Promise<void> {
   await api.del<void>(`/plans/${seg(planId)}`)
+}
+
+/**
+ * 单日调序/删点：直接 PATCH 当天最新的 place_ids，返回重算后的完整 PlanDetail。
+ * 不能用 api.patch——它的第三个参数是草稿锁版本 If-Match，这里按写请求自动带幂等键。
+ */
+export async function reorderPlanDay(
+  planId: string,
+  dayIndex: number,
+  placeIds: string[],
+  idempotencyKey?: string,
+): Promise<PlanDetail> {
+  return request<PlanDetail>(`/plans/${seg(planId)}/days/${encodeURIComponent(String(dayIndex))}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ place_ids: placeIds }),
+    idempotencyKey,
+  })
 }
 
 export async function sharePlan(planId: string): Promise<PlanShare> {

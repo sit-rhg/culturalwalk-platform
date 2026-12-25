@@ -8,6 +8,7 @@ import {
   deletePlan as apiDeletePlan,
   fetchMyPlans,
   fetchPlanDetail,
+  reorderPlanDay,
   sharePlan,
 } from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
@@ -36,6 +37,16 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
+import {
+  createPlanDayEditor,
+  hasUnresolvedStops,
+  stopActionAriaLabel,
+  stopEditBlockReason,
+  undoActionAriaLabel,
+  undoBlockReason,
+  type PlanDayItem,
+  type StopEditAction,
+} from './plan-edits'
 import {
   createPlanSubmitter,
   draftIdFromResponse,
@@ -86,6 +97,36 @@ const errorMessage = ref('')
 const errorStatus = ref(0)
 const lastPayload = ref<PlanInput | null>(null)
 const plan = ref<PlanDetail | null>(null)
+/** 转草稿状态先于编辑器创建，供 canEdit 闭包实时读取。 */
+const converting = ref(false)
+const draftError = ref('')
+const draftId = ref('')
+const planEdits = createPlanDayEditor({
+  getPlan: () => plan.value,
+  setPlan: (next) => {
+    plan.value = next
+  },
+  reorderPlanDay,
+  canEdit: () => !converting.value && draftId.value === '',
+})
+const {
+  reorderingDay,
+  editError,
+  undoLabel,
+  canUndo,
+  moveStop,
+  removeStop,
+  undo: undoLastEdit,
+  reset: resetPlanEdits,
+} = planEdits
+const undoEditState = computed(() => ({
+  converting: converting.value,
+  draftId: draftId.value,
+  reorderingDay: reorderingDay.value,
+  canUndo: canUndo.value,
+}))
+const undoBlockedReason = computed(() => undoBlockReason(undoEditState.value))
+const undoAriaText = computed(() => undoActionAriaLabel(undoEditState.value, undoLabel.value))
 const liveSteps = ref<PlanStep[]>([])
 
 /** 我的已存行程列表（REQ-03） */
@@ -95,11 +136,7 @@ const savedError = ref('')
 const deletingPlanId = ref<string | null>(null)
 const loadingPlanDetail = ref(false)
 
-/** 转草稿与公开分享（REQ-09） */
-const converting = ref(false)
-const draftError = ref('')
-const draftId = ref('')
-
+/** 公开分享（REQ-09） */
 const sharing = ref(false)
 const sharePath = ref('')
 const shareNotice = ref('')
@@ -288,6 +325,7 @@ async function waitUntilReady(initial: PlanDetail, seq: number): Promise<PlanDet
 }
 
 function resetResultActions(): void {
+  resetPlanEdits()
   draftError.value = ''
   draftId.value = ''
   sharePath.value = ''
@@ -424,7 +462,7 @@ function retry(): void {
 }
 
 async function convertToDraft(): Promise<void> {
-  if (!plan.value || converting.value) return
+  if (!plan.value || converting.value || draftId.value !== '' || reorderingDay.value !== null) return
   converting.value = true
   draftError.value = ''
   try {
@@ -506,7 +544,32 @@ watch(
 onBeforeUnmount(() => {
   pageClosed = true
   clearPollTimer()
+  resetPlanEdits()
 })
+
+function stopName(item: PlanDayItem): string {
+  return item.place?.name ?? '待定地点'
+}
+
+const STOP_ACTION_TEXT: Record<StopEditAction, string> = { up: '上移', down: '下移', remove: '删除' }
+
+function stopBlockReason(day: PlanDay, index: number, action: StopEditAction): string {
+  return stopEditBlockReason(
+    {
+      converting: converting.value,
+      draftId: draftId.value,
+      reorderingDay: reorderingDay.value,
+      dayLength: day.items?.length ?? 0,
+      index,
+      hasMissingPlace: hasUnresolvedStops(day.items),
+    },
+    action,
+  )
+}
+
+function stopAriaLabel(day: PlanDay, item: PlanDayItem, index: number, action: StopEditAction): string {
+  return stopActionAriaLabel(STOP_ACTION_TEXT[action], stopName(item), stopBlockReason(day, index, action))
+}
 
 function choosePreset(preset: PlanPreset): void {
   form.value = applyPreset(form.value, preset)
@@ -739,10 +802,21 @@ function choosePreset(preset: PlanPreset): void {
             <button
               class="btn small"
               type="button"
-              :disabled="converting || draftId !== ''"
+              :disabled="converting || draftId !== '' || reorderingDay !== null"
               @click="convertToDraft"
             >
               {{ converting ? '正在转换…' : '转成我的草稿' }}
+            </button>
+            <button
+              v-if="plan.state === 'READY'"
+              class="btn ghost small"
+              type="button"
+              :disabled="undoBlockedReason !== ''"
+              :title="undoBlockedReason || (undoLabel ? `撤销：${undoLabel}` : undefined)"
+              :aria-label="undoAriaText"
+              @click="undoLastEdit"
+            >
+              撤销上一步
             </button>
             <button
               class="btn ghost small"
@@ -764,6 +838,7 @@ function choosePreset(preset: PlanPreset): void {
           </div>
 
           <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
+          <p v-if="editError" class="error-text" role="alert">{{ editError }}</p>
           <p v-if="draftId" class="ok-text">
             已转成草稿，
             <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
@@ -834,6 +909,38 @@ function choosePreset(preset: PlanPreset): void {
                   {{ moneyRange(item.price_min, item.price_max) }}
                 </p>
                 <p v-if="item.reason" class="reason">{{ item.reason }}</p>
+                <div v-if="plan.state === 'READY'" class="stop-actions">
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="stopBlockReason(day, index, 'up') !== ''"
+                    :title="stopBlockReason(day, index, 'up') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'up')"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, -1)"
+                  >
+                    上移
+                  </button>
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="stopBlockReason(day, index, 'down') !== ''"
+                    :title="stopBlockReason(day, index, 'down') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'down')"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, 1)"
+                  >
+                    下移
+                  </button>
+                  <button
+                    class="stop-action-btn danger"
+                    type="button"
+                    :disabled="stopBlockReason(day, index, 'remove') !== ''"
+                    :title="stopBlockReason(day, index, 'remove') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'remove')"
+                    @click="removeStop(day.day_index ?? 0, day.items, index)"
+                  >
+                    删除
+                  </button>
+                </div>
               </div>
               <img
                 v-if="resolvePlacePrimaryPhoto(item.place?.name)"
@@ -1190,6 +1297,48 @@ function choosePreset(preset: PlanPreset): void {
   border: 1px solid var(--line-soft);
 }
 
+.stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.stop-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.stop-action-btn:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.stop-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stop-action-btn.danger {
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.stop-action-btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
 .cap-card {
   margin-bottom: 0;
   display: flex;
@@ -1508,6 +1657,12 @@ function choosePreset(preset: PlanPreset): void {
   .plan-stop-shot {
     width: 84px;
     height: 62px;
+  }
+}
+
+@media (max-width: 639px) {
+  .stop-actions .stop-action-btn {
+    flex: 1;
   }
 }
 </style>

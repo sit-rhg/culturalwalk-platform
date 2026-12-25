@@ -569,4 +569,48 @@ describe('行程规划域：列表 / 详情 / 删除 / 分享 / 公开只读', (
     expect(urlOf(1)).toBe('/api/v1/plans/shared/tok-xyz')
     expect(shared.city).toBe('changsha')
   })
+
+  it('reorderPlanDay PATCH 单日 place_ids，带幂等键且不发送 If-Match', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        id: 'plan-1',
+        state: 'READY',
+        cost: { min_total: 1000, max_total: 2000, currency: 'CNY', unknown_count: 0 },
+        days_plan: [
+          {
+            day_index: 2,
+            items: [
+              { order: 1, place: { id: 'p-2', name: '爱晚亭', lat: 28.18, lon: 112.95 }, place_missing: false },
+              { order: 2, place: { id: 'p-1', name: '岳麓书院', lat: 28.18, lon: 112.95 }, place_missing: false },
+            ],
+          },
+        ],
+      }),
+    )
+
+    const detail = await endpoints.reorderPlanDay('plan-1', 2, ['p-2', 'p-1'], 'idem-reorder-1')
+
+    expect(urlOf(0)).toBe('/api/v1/plans/plan-1/days/2')
+    expect(initOf(0).method).toBe('PATCH')
+    expect(bodyOf(0)).toEqual({ place_ids: ['p-2', 'p-1'] })
+    const headers = initOf(0).headers as Headers
+    expect(headers.get('Idempotency-Key')).toBe('idem-reorder-1')
+    expect(headers.get('If-Match')).toBeNull()
+    expect(detail.days_plan?.[0]?.items?.[0]?.place?.id).toBe('p-2')
+  })
+
+  it('reorderPlanDay 未显式传幂等键时也会自动生成 Idempotency-Key', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { id: 'plan-1', state: 'READY', days_plan: [] }),
+    )
+
+    await endpoints.reorderPlanDay('plan-1', 1, ['p-1'])
+
+    expect(initOf(0).method).toBe('PATCH')
+    expect(bodyOf(0)).toEqual({ place_ids: ['p-1'] })
+    const key = (initOf(0).headers as Headers).get('Idempotency-Key')
+    expect(typeof key).toBe('string')
+    expect((key ?? '').length).toBeGreaterThan(0)
+    expect((initOf(0).headers as Headers).get('If-Match')).toBeNull()
+  })
 })
