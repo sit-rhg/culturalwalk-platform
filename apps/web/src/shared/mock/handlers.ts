@@ -38,6 +38,11 @@ import {
 type Comment = Schemas['Comment']
 type Notification = Schemas['Notification']
 type Place = Schemas['Place']
+
+/** 只接受 PLACE_MAP 自有键，避免 constructor/toString 等原型链键被当成景点。 */
+function getPlace(placeId: string): Schemas['PlaceDetail'] | undefined {
+  return Object.hasOwn(PLACE_MAP, placeId) ? PLACE_MAP[placeId] : undefined
+}
 type PlanDetail = Schemas['PlanDetail']
 type PlanInput = Schemas['PlanInput']
 type PlanDayItem = NonNullable<NonNullable<PlanDetail['days_plan']>[number]['items']>[number]
@@ -234,8 +239,8 @@ function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): Rou
     duration_minutes: Math.max(1, Math.ceil(distance / metersPerMinute[mode]) + overheadMinutes[mode]),
     instruction: '从' + from.name + '前往' + to.name,
     polyline: [
-      [from.lon, from.lat],
-      [to.lon, to.lat],
+      [from.lat, from.lon],
+      [to.lat, to.lon],
     ],
     degraded: true,
   }
@@ -353,14 +358,14 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['GET', '/places/:place_id', (_ctx, params) => {
-    const place = PLACE_MAP[params.place_id]
+    const place = getPlace(params.place_id)
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
     return place
   }],
 
   ['POST', '/places/:place_id/contributions', ({ body, user }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const place = PLACE_MAP[params.place_id]
+    const place = getPlace(params.place_id)
     if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
     const claim = String(body.claim ?? '').trim()
     const sourceObj = (body.source ?? {}) as Record<string, unknown>
@@ -562,10 +567,11 @@ const table: Array<[string, string, Handler]> = [
     state.draftNodes[draft.id] = incoming.map((raw, index) => {
       const node = raw as Record<string, unknown>
       const placeId = String(node.place_id ?? '')
+      const place = getPlace(placeId)
       return {
         position: index + 1,
-        place_missing: !PLACE_MAP[placeId],
-        place: PLACE_MAP[placeId],
+        place_missing: !place,
+        place,
         stay_minutes: Number(node.stay_minutes ?? 60),
         transport: node.transport as Schemas['RouteNodeInput']['transport'],
         note: typeof node.note === 'string' ? node.note : null,
@@ -874,7 +880,7 @@ const table: Array<[string, string, Handler]> = [
     const resolved: Array<{ item: PlanDayItem; place: Place }> = []
     for (const placeId of placeIds) {
       const old = existingById.get(placeId)
-      const place = old?.place ?? PLACE_MAP[placeId]
+      const place = getPlace(placeId)
       if (!place || place.status === 'draft') {
         throw new MockError(422, 'VALIDATION_FAILED', '包含不存在或尚未核验的景点')
       }
@@ -912,7 +918,7 @@ const table: Array<[string, string, Handler]> = [
     })
     const nextDaysPlan = daysPlan.map((day) => (day === targetDay ? { ...day, items } : day))
 
-    const updated: PlanDetail = {
+    const updated: MockPlanDetail = {
       ...plan,
       days_plan: nextDaysPlan,
       cost: summarizePlanCost(

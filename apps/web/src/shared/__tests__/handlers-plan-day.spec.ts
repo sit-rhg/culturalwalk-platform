@@ -76,7 +76,10 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
       expect(leg?.distance_m).toBeGreaterThan(0)
       expect(leg?.duration_minutes).toBeGreaterThanOrEqual(1)
       expect(leg?.instruction).toContain(reorderedItems[i - 1].place?.name ?? '')
-      expect(leg?.polyline).toHaveLength(2)
+      expect(leg?.polyline).toEqual([
+        [reorderedItems[i - 1].place?.lat, reorderedItems[i - 1].place?.lon],
+        [reorderedItems[i].place?.lat, reorderedItems[i].place?.lon],
+      ])
       expect(leg?.degraded).toBe(true)
       expect(reorderedItems[i].transport).toBe(leg?.mode)
     }
@@ -205,6 +208,10 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(firstLeg?.from_name).toBe('火车站')
     expect(firstLeg?.to_name).toBe(items1[0].place?.name)
     expect(firstLeg?.mode).toBe('metro')
+    expect(firstLeg?.polyline).toEqual([
+      [28.3, 113.1],
+      [items1[0].place?.lat, items1[0].place?.lon],
+    ])
     expect(firstLeg?.degraded).toBe(true)
     expect(items1[0].transport).toBe('metro')
     expect(items1[1].leg_from_prev?.from_name).toBe(items1[0].place?.name)
@@ -220,6 +227,10 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(items2[0].leg_from_prev).toBeNull()
     expect(items2[0].transport).toBe('walk')
     expect(items2[1].leg_from_prev?.from_name).toBe(items2[0].place?.name)
+    expect(items2[1].leg_from_prev?.polyline).toEqual([
+      [items2[0].place?.lat, items2[0].place?.lon],
+      [items2[1].place?.lat, items2[1].place?.lon],
+    ])
     expect(items2[1].leg_from_prev?.degraded).toBe(true)
     expect(items2[1].transport).toBe(items2[1].leg_from_prev?.mode)
   }, 15000)
@@ -246,6 +257,27 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
 
     const stored = await call<PlanDetail>('GET', `/plans/${plan.id}`)
     expect(idsOf(itemsOf(stored))).toEqual(originalIds)
+  }, 15000)
+
+  it('原型键 place_ids 返回 422，不得绕过校验写入函数对象', async () => {
+    const plan = await newPlan()
+    const originalIds = idsOf(itemsOf(plan))
+
+    for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      await expect(
+        call('PATCH', `/plans/${plan.id}/days/1`, { place_ids: [key] }),
+      ).rejects.toMatchObject({ status: 422, code: 'VALIDATION_FAILED' })
+    }
+
+    const stored = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    expect(idsOf(itemsOf(stored))).toEqual(originalIds)
+    for (const item of itemsOf(stored)) {
+      expect(item.place_missing).toBe(false)
+      expect(typeof item.place).toBe('object')
+      expect(item.place).not.toBeNull()
+      expect(item.place?.id).toBeTruthy()
+      expect(typeof item.place?.status).toBe('string')
+    }
   }, 15000)
 
   it('非 READY 返回 409，日期或行程不存在返回 404，未登录返回 401', async () => {
