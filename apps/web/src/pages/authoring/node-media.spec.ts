@@ -44,7 +44,6 @@ function pendingItem(
     localKey,
     fileName: 'photo.jpg',
     assetId: '',
-    previewUrl: '',
     state,
     progress: 40,
     error: '',
@@ -193,6 +192,15 @@ describe('节点实拍图保存链路', () => {
 
     expect(buildNodePayload([node])[0].media_asset_ids).toEqual(['orig-1', 'clean-1'])
   })
+
+  it('新 ID 没有扫描状态时不进载荷，只有 clean 的新图可提交', () => {
+    const node = loadedNode('p-1', ['orig-1'])
+    node.media_asset_ids = ['orig-1', 'no-state-1', 'clean-1']
+    node._media_states = { 'clean-1': 'clean' }
+
+    expect(buildNodePayload([node])[0].media_asset_ids).toEqual(['orig-1', 'clean-1'])
+    expect(findUnsavedNewMediaIds([node], [loadedNode('p-1', ['orig-1'])])).toEqual(['clean-1'])
+  })
 })
 
 describe('节点实拍图数量与处理中状态', () => {
@@ -258,27 +266,35 @@ describe('412 乐观锁冲突重拉时保留本地新图', () => {
   })
 
   it('mergeDraftBaseline 只吸收最新锁版本/基线，不以内网刷新覆盖当前编辑中的节点', () => {
-    const currentNodes = [loadedNode('p-1', ['new-clean'])]
+    const localNode = loadedNode('p-1', ['orig-1'])
+    localNode.media_asset_ids = ['orig-1', 'new-clean']
+    localNode._media_states = { 'new-clean': 'clean' }
+    const currentNodes = [localNode]
+    const currentNode = loadedNode('p-1', ['orig-1'])
     const current = {
       id: 'd-1',
       title: '本地标题',
       state: 'EDITING',
       lock_version: 2,
-      nodes: [],
+      nodes: [currentNode],
     } as unknown as RouteDraftDetail
     const latest = {
       id: 'd-1',
       title: '服务端标题',
       state: 'EDITING',
       lock_version: 4,
-      nodes: [],
+      nodes: [loadedNode('p-1', ['server-2'])],
     } as unknown as RouteDraftDetail
 
     const merged = mergeDraftBaseline(current, latest)
 
     expect(merged.lock_version).toBe(4)
     expect(merged.nodes).toBe(current.nodes)
-    expect(buildNodePayload(currentNodes)[0].media_asset_ids).toEqual(['new-clean'])
+    expect(merged.nodes).toHaveLength(1)
+    expect(merged.nodes?.[0]?.media_asset_ids).toEqual(['orig-1'])
+    expect(currentNodes[0].media_asset_ids).toEqual(['orig-1', 'new-clean'])
+    expect(buildNodePayload(currentNodes)[0].media_asset_ids).toEqual(['orig-1', 'new-clean'])
+    expect(findUnsavedNewMediaIds(currentNodes, latest.nodes)).toEqual(['new-clean'])
   })
 })
 

@@ -118,7 +118,6 @@ export interface NodeMediaUploadItem {
   localKey: string
   fileName: string
   assetId: string
-  previewUrl: string
   state: MediaUploadState
   progress: number
   error: string
@@ -128,7 +127,7 @@ export interface NodeMediaNodeState {
   media_asset_ids?: string[]
   /** 从草稿载入时的媒体编号快照：用于区分「服务端已有」和「本次刚上传未保存」。 */
   _orig_media_asset_ids?: string[]
-  /** 新图状态；缺省的编号视为已通过扫描（历史草稿或已保存数据）。 */
+  /** 新图状态；只有 clean 的新图可提交，缺省状态只对原草稿已有编号放行。 */
   _media_states?: Record<string, MediaUploadState>
   /** 上传中的本地卡片：扫描通过前不进入 media_asset_ids，避免误保存未过审图片。 */
   _media_pending?: NodeMediaUploadItem[]
@@ -190,7 +189,7 @@ export function nodeMediaPayloadIds(node: NodeMediaNodeState): string[] {
       continue
     }
     const state = states[id]
-    if (state === undefined || state === 'clean') result.push(id)
+    if (state === 'clean') result.push(id)
   }
   return result
 }
@@ -207,11 +206,8 @@ export function findUnsavedNewMediaIds(
   const result: string[] = []
   for (const node of nodes) {
     const original = new Set(node._orig_media_asset_ids ?? [])
-    const states = node._media_states ?? {}
     for (const id of nodeMediaPayloadIds(node)) {
       if (original.has(id) || serverIds.has(id) || result.includes(id)) continue
-      const state = states[id]
-      if (state !== undefined && state !== 'clean') continue
       result.push(id)
     }
   }

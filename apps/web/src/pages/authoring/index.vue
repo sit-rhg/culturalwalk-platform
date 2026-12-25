@@ -216,7 +216,6 @@ async function startNodeMediaUpload(node: EditableNode, file: File): Promise<voi
     localKey,
     fileName: file.name,
     assetId: '',
-    previewUrl: '',
     state: 'uploading',
     progress: 0,
     error: '',
@@ -249,7 +248,6 @@ async function startNodeMediaUpload(node: EditableNode, file: File): Promise<voi
     pending.progress = upload.progress.value
     pending.assetId = upload.assetId.value
     pending.error = upload.error.value
-    pending.previewUrl = upload.previewUrl.value
     const remaining = (node._media_pending ?? []).filter((item) => item.localKey !== localKey)
     node._media_pending = remaining
     if (upload.state.value === 'clean') {
@@ -273,7 +271,7 @@ async function startNodeMediaUpload(node: EditableNode, file: File): Promise<voi
 }
 
 function cancelNodeMediaUpload(node: EditableNode, localKey: string): void {
-  if (!editable.value) return
+  if (!editable.value || saving.value) return
   const upload = nodeUploads.get(localKey)
   node._media_pending = (node._media_pending ?? []).filter((item) => item.localKey !== localKey)
   nodeUploads.delete(localKey)
@@ -282,7 +280,7 @@ function cancelNodeMediaUpload(node: EditableNode, localKey: string): void {
 
 /** 只从节点数组移出绑定，不调 DELETE /media/{id}：同一资产可能被别的草稿或封面复用。 */
 function removeNodeMedia(node: EditableNode, mediaId: string): void {
-  if (!editable.value) return
+  if (!editable.value || saving.value) return
   node.media_asset_ids = (node.media_asset_ids ?? []).filter((id) => id !== mediaId)
   if (node._media_states && mediaId in node._media_states) {
     const next = { ...node._media_states }
@@ -293,10 +291,6 @@ function removeNodeMedia(node: EditableNode, mediaId: string): void {
 
 function onNodeMediaImageError(mediaId: string): void {
   nodeMediaViews[mediaId] = nodeMediaResolver.markBroken(mediaId)
-}
-
-function onNodeMediaPreviewError(pending: NodeMediaUploadItem): void {
-  pending.previewUrl = ''
 }
 
 /** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
@@ -1296,6 +1290,7 @@ onBeforeUnmount(() => {
                           v-if="editable"
                           type="button"
                           class="node-media-remove"
+                          :disabled="saving"
                           @click="removeNodeMedia(node, mediaId)"
                         >
                           移除
@@ -1307,23 +1302,14 @@ onBeforeUnmount(() => {
                       :key="pending.localKey"
                       class="node-media-item node-media-item-pending"
                     >
-                      <img
-                        v-if="pending.previewUrl"
-                        :src="pending.previewUrl"
-                        :alt="pending.fileName + ' 上传预览'"
-                        class="node-media-thumb"
-                        @error="onNodeMediaPreviewError(pending)"
-                      />
-                      <div v-else class="node-media-placeholder">
+                      <div class="node-media-placeholder">
                         {{ nodeMediaUploadStatus(pending) }}
                       </div>
-                      <span v-if="pending.previewUrl" class="node-media-status">
-                        {{ nodeMediaUploadStatus(pending) }}
-                      </span>
                       <div v-if="editable" class="node-media-item-bar">
                         <button
                           type="button"
                           class="node-media-remove"
+                          :disabled="saving"
                           @click="cancelNodeMediaUpload(node, pending.localKey)"
                         >
                           移除
@@ -1794,20 +1780,6 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   text-decoration: none;
   cursor: pointer;
-}
-
-.node-media-status {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  left: 5px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.64);
-  color: #fff;
-  font-size: 11px;
-  line-height: 1.4;
-  text-align: center;
 }
 
 .node-media-actions {
