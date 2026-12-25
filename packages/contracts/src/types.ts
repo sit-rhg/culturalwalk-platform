@@ -2163,6 +2163,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/media/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 本地直传文件接收
+         * @description 仅 `storage_backend=local` 时提供，不需要登录，也不要求 Idempotency-Key：
+         *     上传资格由 `/media/intent` 返回的签名票据约束。校验票据、资产状态、
+         *     流式大小与文件头魔数后，把文件原子写入隔离区；重复上传返回 409。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "multipart/form-data": {
+                        key: string;
+                        "Content-Type": string;
+                        size: string;
+                        expires: string;
+                        signature: string;
+                        /** Format: binary */
+                        file: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description 已写入隔离区 */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                413: components["responses"]["PayloadTooLarge"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/intent": {
         parameters: {
             query?: never;
@@ -2247,6 +2303,61 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media/{media_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取已扫描通过的公开媒体文件
+         * @description 公开端点（`security: []`），只放行已扫描通过、仍在 clean/ 下的媒体；
+         *     隔离区、已删除、不存在或对象缺失统一返回 404，避免探测资产存在性。
+         *     `variant=thumb` 读取扫描生成的 WebP 缩略图，默认返回原图。
+         */
+        get: {
+            parameters: {
+                query?: {
+                    variant?: "original" | "thumb";
+                };
+                header?: never;
+                path: {
+                    media_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 图片二进制内容 */
+                200: {
+                    headers: {
+                        /** @description public, max-age=31536000, immutable */
+                        "Cache-Control"?: string;
+                        /** @description nosniff */
+                        "X-Content-Type-Options"?: string;
+                        /** @description inline */
+                        "Content-Disposition"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/jpeg": string;
+                        "image/png": string;
+                        "image/webp": string;
+                    };
+                };
+                404: components["responses"]["NotFound"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3075,6 +3186,15 @@ export interface components {
         };
         /** @description 校验失败 */
         Validation: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description 请求体超过声明大小或系统上限 */
+        PayloadTooLarge: {
             headers: {
                 [name: string]: unknown;
             };

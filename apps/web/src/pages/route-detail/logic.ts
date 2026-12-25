@@ -8,6 +8,10 @@ import { toAmapCoord } from '@/shared/geo'
 
 type RouteDetail = Schemas['RouteDetail']
 export type RouteItem = NonNullable<NonNullable<RouteDetail['days']>[number]['items']>[number]
+type PlanDetail = Schemas['PlanDetail']
+export type PlanDayItem = NonNullable<NonNullable<PlanDetail['days_plan']>[number]['items']>[number]
+
+export type MapPolyline = [number, number][]
 
 export interface MapPin {
   /** 与时间线一致的序号，从 1 开始 */
@@ -15,6 +19,13 @@ export interface MapPin {
   name: string
   x: number
   y: number
+  /** 稳定标识（目前用 place.id），供调用方关联站点，不参与投影计算 */
+  key?: string
+  /** 原始坐标；有有限数值时 RouteMap 才启用高德模式 */
+  lat?: number
+  lon?: number
+  crs?: string | null
+  district?: string | null
 }
 
 const DEFAULT_VIEW = 100
@@ -183,7 +194,71 @@ export function buildMapPins(items: RouteItem[]): MapPin[] {
     name: entry.place.name,
     x: coords[i].x,
     y: coords[i].y,
+    key: entry.place.id,
+    lat: entry.place.lat,
+    lon: entry.place.lon,
+    crs: entry.place.crs ?? null,
+    district: entry.place.district ?? null,
   }))
+}
+
+/**
+ * 按点位在原始 props.pins 中的下标精确查找。
+ * markerEntries 会过滤掉无效坐标，数组位置与原始下标不再一致，不能拿它兜底。
+ */
+export function findEntryByPinIndex<T extends { idx: number }>(
+  entries: readonly T[],
+  activeIndex: number | null | undefined,
+): T | undefined {
+  if (activeIndex == null) return undefined
+  return entries.find((entry) => entry.idx === activeIndex)
+}
+
+/** 规划结果页按天复用点位投影；序号取 order，缺失时按当天顺序兜底。 */
+export function buildPlanDayPins(items: PlanDayItem[]): MapPin[] {
+  const usable: { index: number; place: Schemas['Place'] }[] = []
+  items.forEach((item, offset) => {
+    const place = item.place
+    if (place && Number.isFinite(place.lat) && Number.isFinite(place.lon)) {
+      usable.push({ index: item.order ?? offset + 1, place })
+    }
+  })
+  const coords = separateOverlappingPoints(
+    projectPoints(usable.map((entry) => ({ lat: entry.place.lat, lon: entry.place.lon }))),
+  )
+  return usable.map((entry, i) => ({
+    index: entry.index,
+    name: entry.place.name,
+    x: coords[i].x,
+    y: coords[i].y,
+    key: entry.place.id,
+    lat: entry.place.lat,
+    lon: entry.place.lon,
+    crs: entry.place.crs ?? null,
+    district: entry.place.district ?? null,
+  }))
+}
+
+/**
+ * 提取当天各段 leg_from_prev.polyline（后端已是 WGS84 的 [lat, lon] 序列）。
+ * 少于 2 个有限点的段丢弃，避免地图画出退化折线。
+ */
+export function extractDayPolylines(items: PlanDayItem[]): MapPolyline[] {
+  const lines: MapPolyline[] = []
+  for (const item of items) {
+    const raw = item.leg_from_prev?.polyline
+    if (!Array.isArray(raw)) continue
+    const points: MapPolyline = []
+    for (const pair of raw) {
+      if (!Array.isArray(pair) || pair.length < 2) continue
+      const lat = pair[0]
+      const lon = pair[1]
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue
+      points.push([lat, lon])
+    }
+    if (points.length >= 2) lines.push(points)
+  }
+  return lines
 }
 
 export function startTimeLabel(value: string | null | undefined): string {

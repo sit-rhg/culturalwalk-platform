@@ -6,6 +6,16 @@
 
 import type { Schemas } from '@/api/types'
 
+import {
+  MockMediaError,
+  applyMockDraftCover,
+  completeMockMedia,
+  createMockMediaIntent,
+  deleteMockMedia,
+  getMockMediaAsset,
+  getMockMediaSnapshot,
+  writeMockDraftCover,
+} from './media'
 import { PLACES, PLACE_MAP } from './places'
 import { COMMENTS, ROUTES, buildRouteDetail } from './routes'
 import {
@@ -21,6 +31,7 @@ import {
   buildPlan,
   buildProfile,
   makeId,
+  type MockPlanDetail,
 } from './workspace'
 
 type Comment = Schemas['Comment']
@@ -88,7 +99,7 @@ const state = {
   reviewTasks: REVIEW_TASKS.map((task) => ({ ...task })),
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
-  plans: new Map<string, Schemas['PlanDetail']>(),
+  plans: new Map<string, MockPlanDetail>(),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -125,7 +136,19 @@ function editable(draft: RouteDraft): void {
 function draftWithNodes(id: string): RouteDraftDetail {
   const draft = requireDraft(id)
   const nodes = state.draftNodes[id] ?? []
-  return { ...draft, nodes: nodes.map((node) => ({ ...node })), cost: costOf(nodes) }
+  return applyMockDraftCover({
+    ...draft,
+    nodes: nodes.map((node) => ({ ...node })),
+    cost: costOf(nodes),
+  })
+}
+
+/** mock 媒体模块不直接依赖 handlers 的 MockError，统一在这里转成 api 层认识的错误。 */
+function mediaFail(error: unknown): never {
+  if (error instanceof MockMediaError) {
+    throw new MockError(error.status, error.code, error.message)
+  }
+  throw error
 }
 
 function nowIso(): string {
@@ -335,10 +358,54 @@ const table: Array<[string, string, Handler]> = [
   ['GET', '/route-drafts', ({ query, user }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
     const wanted = query.get('state')
-    const items: RouteDraft[] = wanted
+    const matched = wanted
       ? state.drafts.filter((draft) => draft.state === wanted)
       : state.drafts
+    const items = matched.map((draft) => applyMockDraftCover(draft))
     return { items, next_cursor: null }
+  }],
+
+  ['POST', '/media/intent', ({ body, user }) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    try {
+      return createMockMediaIntent(
+        {
+          filename: String(body.filename ?? ''),
+          mime: String(body.mime ?? ''),
+          size: Number(body.size ?? 0),
+        },
+        user.id,
+      )
+    } catch (error) {
+      mediaFail(error)
+    }
+  }],
+
+  ['POST', '/media/:media_id/complete', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    try {
+      return completeMockMedia(params.media_id)
+    } catch (error) {
+      mediaFail(error)
+    }
+  }],
+
+  ['GET', '/media/:media_id', (_ctx, params) => {
+    try {
+      return getMockMediaAsset(params.media_id)
+    } catch (error) {
+      mediaFail(error)
+    }
+  }],
+
+  ['DELETE', '/media/:media_id', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    try {
+      deleteMockMedia(params.media_id)
+      return undefined
+    } catch (error) {
+      mediaFail(error)
+    }
   }],
 
   ['POST', '/route-drafts', ({ body, user }) => {
@@ -367,6 +434,22 @@ const table: Array<[string, string, Handler]> = [
   ['PATCH', '/route-drafts/:draft_id', ({ body }, params) => {
     const draft = requireDraft(params.draft_id)
     editable(draft)
+    // B-05 字段在契约生成前只存在于 mock：body 没带它时不能动已有封面绑定。
+    if ('cover_asset_id' in body) {
+      const raw = body.cover_asset_id
+      if (raw === null) {
+        writeMockDraftCover(draft.id, null)
+      } else if (typeof raw === 'string' && raw.trim()) {
+        const asset = getMockMediaSnapshot(raw)
+        if (!asset) throw new MockError(422, 'VALIDATION_FAILED', '封面图片不存在或已失效')
+        if (asset.scan_state !== 'clean' || !asset.url) {
+          throw new MockError(422, 'VALIDATION_FAILED', '封面图片尚未通过安全检查')
+        }
+        writeMockDraftCover(draft.id, { cover_asset_id: raw, cover_url: asset.url })
+      } else {
+        throw new MockError(422, 'VALIDATION_FAILED', 'cover_asset_id 格式不正确')
+      }
+    }
     if (typeof body.title === 'string') draft.title = body.title
     if (body.summary === null || typeof body.summary === 'string') draft.summary = body.summary
     if (Array.isArray(body.theme_tags)) draft.theme_tags = body.theme_tags.map(String)
@@ -647,7 +730,12 @@ const table: Array<[string, string, Handler]> = [
     const input = body as unknown as PlanInput
     if (!input.city) throw new MockError(422, 'VALIDATION_FAILED', '请选择城市')
     if (!input.days || input.days < 1) throw new MockError(422, 'VALIDATION_FAILED', '天数至少 1 天')
-    if (!input.people || input.people < 1) throw new MockError(422, 'VALIDATION_FAILED', '人数至少 1 人')
+    if (!input.people || input.people < 1 || input.people > 12) {
+      throw new MockError(422, 'VALIDATION_FAILED', '人数需要在 1-12 之间')
+    }
+    if (typeof input.preference_text === 'string' && input.preference_text.length > 200) {
+      throw new MockError(422, 'VALIDATION_FAILED', '偏好说明请控制在 200 字以内')
+    }
     await sleep(900)
     const plan = buildPlan(input)
     state.plans.set(plan.id, plan)

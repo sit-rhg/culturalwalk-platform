@@ -4,6 +4,7 @@
  */
 
 import type { Schemas } from '@/api/types'
+import { sanitizeCoverUrl } from '@/modules/route-cover/cover'
 import { moneyRange } from '@/shared/format'
 
 export type DraftState = Schemas['RouteDraft']['state']
@@ -16,6 +17,16 @@ const STATE_TONE: Record<DraftState, string> = {
   SUBMITTED_LOCKED: 'state-reviewing',
   APPROVED_LOCKED: 'state-approved',
   ARCHIVED: 'state-archived',
+}
+
+/**
+ * B-05 合入后草稿才会返回 cover_url。契约类型尚未声明该字段，这里只做可选运行时读取：
+ * 字段到位后卡片自动显示缩略封面，无合法地址返回 null，不占位也不拉高卡片。
+ */
+export function draftCoverUrl(draft: Draft): string | null {
+  if (!('cover_url' in draft)) return null
+  const raw = draft.cover_url
+  return typeof raw === 'string' ? sanitizeCoverUrl(raw) : null
 }
 
 export function stateTone(state: DraftState): string {

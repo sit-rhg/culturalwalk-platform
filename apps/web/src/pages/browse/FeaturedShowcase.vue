@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchRoutePage } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
 import RouteCover from '@/modules/route-cover/index.vue'
 import { resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import { costText, durationLabel } from '@/shared/format'
 import Icon from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
-import { MARQUEE_SPOTS, pickFeatured } from './featured'
+import { MARQUEE_SPOTS, buildQuickThemes, loadShowcaseData, pickFeatured } from './featured'
+import type { HomeTheme } from './featured'
+import type { HomeTopic } from './topics'
 
 const props = defineProps<{
   fallback: Schemas['RouteSummary'][]
@@ -22,6 +23,8 @@ const emit = defineEmits<{
 }>()
 
 const officialPool = ref<Schemas['RouteSummary'][]>([])
+const themeCounts = ref<HomeTheme[]>([])
+const curatedTopics = ref<HomeTopic[]>([])
 const loadingOfficial = ref(true)
 const trackRef = ref<HTMLElement | null>(null)
 const currentIndex = ref(0)
@@ -49,12 +52,11 @@ const slides = computed(() => {
   return pickFeatured(source, 5)
 })
 
-const quickThemes = computed(() => {
-  const base = props.themes.length
-    ? props.themes
-    : ['历史', '建筑', '市井', '美食', '江景', '夜景']
-  return base.slice(0, 6)
-})
+const FALLBACK_QUICK_THEMES = ['历史', '建筑', '市井', '美食', '江景', '夜景']
+
+const quickThemes = computed(() =>
+  buildQuickThemes(props.themes, themeCounts.value, FALLBACK_QUICK_THEMES),
+)
 
 const AGENT_CHIPS = [
   { label: '查资料', icon: 'search' as const },
@@ -132,8 +134,10 @@ onMounted(async () => {
     reduceMotion.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   }
   try {
-    const page = await fetchRoutePage('channel=official&limit=5')
-    officialPool.value = page.items ?? []
+    const data = await loadShowcaseData()
+    officialPool.value = data.featured_official
+    themeCounts.value = data.themes
+    curatedTopics.value = data.topics
   } catch {
     officialPool.value = []
   } finally {
@@ -300,18 +304,44 @@ onBeforeUnmount(() => {
           </div>
           <div class="theme-matrix">
             <button
-              v-for="tag in quickThemes"
-              :key="'quick-' + tag"
+              v-for="item in quickThemes"
+              :key="'quick-' + item.tag"
               type="button"
               class="matrix-btn"
-              :class="{ active: activeTheme === tag }"
-              @click="emit('theme', tag)"
+              :class="{ active: activeTheme === item.tag }"
+              :aria-pressed="activeTheme === item.tag"
+              @click="emit('theme', item.tag)"
             >
-              {{ tag }}
+              <span class="matrix-label">{{ item.tag }}</span>
+              <span v-if="item.route_count !== null" class="matrix-count num">
+                {{ item.route_count }} 条
+              </span>
             </button>
           </div>
         </div>
       </div>
+    </div>
+
+    <div
+      v-if="curatedTopics.length"
+      class="topics-strip no-scrollbar"
+      aria-label="长沙文化策展专题"
+    >
+      <button
+        v-for="topic in curatedTopics"
+        :key="topic.id"
+        type="button"
+        class="topic-card"
+        :class="{ active: activeTheme === topic.theme }"
+        :aria-pressed="activeTheme === topic.theme"
+        @click="emit('theme', topic.theme)"
+      >
+        <span class="topic-head">
+          <strong class="topic-title">{{ topic.title }}</strong>
+          <span class="topic-count num">{{ topic.route_count }} 条路线</span>
+        </span>
+        <span class="topic-subtitle">{{ topic.subtitle }}</span>
+      </button>
     </div>
 
     <!-- 紧贴橱窗下方的 36px 街区亮点无缝跑马灯 -->
@@ -786,8 +816,12 @@ onBeforeUnmount(() => {
 }
 
 .matrix-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   height: 30px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: #f8fafc;
@@ -797,11 +831,22 @@ onBeforeUnmount(() => {
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
     color 140ms ease;
+}
+
+.matrix-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.matrix-count {
+  flex-shrink: 0;
+  font-size: 10px;
+  opacity: 0.72;
 }
 
 .matrix-btn:hover {
@@ -814,6 +859,82 @@ onBeforeUnmount(() => {
   background: var(--brand);
   border-color: var(--brand);
   color: #fff;
+}
+
+.matrix-btn:focus-visible,
+.topic-card:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* 本地策展专题：始终横向滚动，不撑宽页面 */
+.topics-strip {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 2px 4px;
+  scroll-snap-type: x proximity;
+}
+
+.topic-card {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 190px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: start;
+  box-shadow: var(--shadow-sm);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.topic-card:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  background: var(--brand-soft);
+}
+
+.topic-card.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.topic-card.active .topic-title {
+  color: var(--brand);
+}
+
+.topic-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.topic-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.topic-count {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.topic-subtitle {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 /* 36px 街区跑马灯 */

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CulturalWalk API
-  version: 2.1.5
+  version: 2.1.7
   description: |
     文化行走平台接口契约。**本文件是唯一事实源**，前端类型由它生成。
     约定见 docs/03-接口契约规范.md。
@@ -1227,6 +1227,43 @@ paths:
         "422":
           $ref: "#/components/responses/Validation"
 
+  /media/upload:
+    post:
+      tags: [media]
+      summary: 本地直传文件接收
+      description: |
+        仅 `storage_backend=local` 时提供，不需要登录，也不要求 Idempotency-Key：
+        上传资格由 `/media/intent` 返回的签名票据约束。校验票据、资产状态、
+        流式大小与文件头魔数后，把文件原子写入隔离区；重复上传返回 409。
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [key, Content-Type, size, expires, signature, file]
+              properties:
+                key: { type: string }
+                Content-Type: { type: string }
+                size: { type: string }
+                expires: { type: string }
+                signature: { type: string }
+                file: { type: string, format: binary }
+      responses:
+        "204":
+          description: 已写入隔离区
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/Validation"
+
   /media/intent:
     post:
       tags: [media]
@@ -1269,6 +1306,49 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MediaAsset" }
+
+  /media/{media_id}/file:
+    get:
+      tags: [media]
+      summary: 读取已扫描通过的公开媒体文件
+      description: |
+        公开端点（`security: []`），只放行已扫描通过、仍在 clean/ 下的媒体；
+        隔离区、已删除、不存在或对象缺失统一返回 404，避免探测资产存在性。
+        `variant=thumb` 读取扫描生成的 WebP 缩略图，默认返回原图。
+      security: []
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: variant
+          in: query
+          required: false
+          schema: { type: string, enum: [original, thumb], default: original }
+      responses:
+        "200":
+          description: 图片二进制内容
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: "public, max-age=31536000, immutable"
+            X-Content-Type-Options:
+              schema: { type: string }
+              description: nosniff
+            Content-Disposition:
+              schema: { type: string }
+              description: inline
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Validation"
 
   /media/{media_id}:
     get:
@@ -1466,6 +1546,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Validation:
       description: 校验失败
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PayloadTooLarge:
+      description: 请求体超过声明大小或系统上限
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

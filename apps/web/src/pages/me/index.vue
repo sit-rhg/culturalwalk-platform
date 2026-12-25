@@ -14,8 +14,8 @@ import {
   updateMyBio,
 } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
+import RouteCover from '@/modules/route-cover/index.vue'
 import { ApiError, api } from '@/shared/api'
-import { resolveRouteCover } from '@/shared/demo-photos'
 import { relativeTime, shortDate } from '@/shared/format'
 import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
@@ -58,13 +58,6 @@ const bioDraft = ref('')
 const savingBio = ref(false)
 const bioError = ref('')
 const bioNotice = ref('')
-const brokenCovers = ref<Record<string, boolean>>({})
-
-function markCoverBroken(routeId: string): void {
-  if (!brokenCovers.value[routeId]) {
-    brokenCovers.value = { ...brokenCovers.value, [routeId]: true }
-  }
-}
 
 const routeCards = computed(() =>
   (profile.value?.published_routes ?? []).map((route) => ({ route, meta: routeMeta(route) })),
@@ -387,13 +380,12 @@ watch(isLoggedIn, (logged) => {
           <ul v-else class="list">
             <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
               <RouterLink class="route-link route-media-row" :to="`/routes/${card.route.id}`">
-                <img
-                  v-if="!brokenCovers[card.route.id]"
-                  :src="resolveRouteCover({ id: card.route.id, title: card.route.title, coverUrl: card.route.cover_url, tags: card.route.theme_tags ?? [] })"
-                  alt=""
+                <RouteCover
+                  :id="card.route.id"
+                  :title="card.route.title"
+                  :tags="card.route.theme_tags ?? []"
+                  :cover-url="card.route.cover_url"
                   class="mini-route-cover"
-                  loading="lazy"
-                  @error="markCoverBroken(card.route.id)"
                 />
                 <div class="route-copy">
                   <strong>{{ card.route.title }}</strong>
@@ -639,7 +631,6 @@ watch(isLoggedIn, (logged) => {
   width: 92px;
   height: 64px;
   border-radius: 9px;
-  object-fit: cover;
   flex-shrink: 0;
 }
 
