@@ -138,7 +138,11 @@ function draftWithNodes(id: string): RouteDraftDetail {
   const nodes = state.draftNodes[id] ?? []
   return applyMockDraftCover({
     ...draft,
-    nodes: nodes.map((node) => ({ ...node })),
+    nodes: nodes.map((node) => ({
+      ...node,
+      // 每次回显都复制数组：调用方改本地草稿不能反向污染 mock 的持久化数据。
+      media_asset_ids: [...(node.media_asset_ids ?? [])],
+    })),
     cost: costOf(nodes),
   })
 }
@@ -486,6 +490,9 @@ const table: Array<[string, string, Handler]> = [
         price_min: node.price_min == null ? null : Number(node.price_min),
         price_max: node.price_max == null ? null : Number(node.price_max),
         source_ids: Array.isArray(node.source_ids) ? node.source_ids.map(String) : [],
+        media_asset_ids: Array.isArray(node.media_asset_ids)
+          ? node.media_asset_ids.map(String)
+          : [],
       }
     })
     bump(draft)
@@ -791,6 +798,7 @@ const table: Array<[string, string, Handler]> = [
         'source_ids' in item && Array.isArray(item.source_ids)
           ? item.source_ids.map(String)
           : [],
+      media_asset_ids: [],
     }))
     return { draft_id: draft.id }
   }],

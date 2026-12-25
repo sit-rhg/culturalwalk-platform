@@ -23,6 +23,8 @@ import { confidenceLabel, draftStateLabel, shortDate, transportLabel } from '@/s
 import { isLoggedIn } from '@/shared/session'
 import { safeUuid } from '@/shared/uuid'
 import MediaUploader from '@/modules/media-upload/MediaUploader.vue'
+import { uploadMedia, validateMediaFile } from '@/modules/media-upload/media-client'
+import { useMediaUpload } from '@/modules/media-upload/use-media-upload'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Modal from '@/shared/ui/Modal.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
@@ -46,6 +48,22 @@ import {
 } from './draft'
 import type { EditableNode, PlaceSourceOption } from './draft'
 import { createDraftLoader } from './load'
+import {
+  NODE_MEDIA_FULL_NOTICE,
+  NODE_MEDIA_MAX,
+  findUnsavedNewMediaIds,
+  isNodeMediaFull,
+  nodeMediaCount,
+  nodeMediaImageSrc,
+  nodeMediaPlaceholder,
+  nodeMediaProcessingCount,
+  nodeMediaProcessingNotice,
+  nodeMediaResolver,
+  nodeMediaUploadStatus,
+  sanitizeNodeMediaHref,
+  staleDraftMergeNotice,
+} from './node-media'
+import type { NodeMediaUploadItem, NodeMediaView } from './node-media'
 import { saveDraftNodes } from './save'
 
 type Audience = Schemas['Audience']
@@ -71,6 +89,13 @@ const detailError = ref('')
 const saving = ref(false)
 const saveNotice = ref('')
 const savedSnapshot = ref('')
+
+/** 节点实拍图回显与上传：media_asset_ids 是唯一事实来源，这里的映射只负责展示。 */
+const nodeMediaViews = reactive<Record<string, NodeMediaView>>({})
+const nodeMediaError = reactive<Record<string, string>>({})
+const nodeMediaInput = ref<HTMLInputElement | null>(null)
+const nodeMediaTargetUid = ref('')
+const nodeUploads = new Map<string, ReturnType<typeof useMediaUpload>>()
 
 /** 头部元数据表单（与 detail 同步，保存走 PATCH /route-drafts/{id} + If-Match） */
 const metaForm = reactive({
@@ -127,6 +152,7 @@ const deletable = computed(() => canDeleteDraft(detail.value))
 const dirty = computed(
   () => editable.value && savedSnapshot.value !== JSON.stringify(buildNodePayload(nodes.value)),
 )
+const processingMediaCount = computed(() => nodeMediaProcessingCount(nodes.value))
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -134,6 +160,147 @@ function errorText(error: unknown): string {
     return error.message
   }
   return '网络异常，请稍后再试'
+}
+
+function clearNodeMediaErrors(): void {
+  for (const uid of Object.keys(nodeMediaError)) delete nodeMediaError[uid]
+}
+
+function resetNodeUploads(): void {
+  for (const upload of nodeUploads.values()) upload.dispose()
+  nodeUploads.clear()
+  nodeMediaTargetUid.value = ''
+  clearNodeMediaErrors()
+}
+
+/** 只解析展示用的 URL；任何失败都落到占位卡，绝不改动节点上的 media_asset_ids。 */
+async function ensureNodeMediaViews(list: readonly EditableNode[]): Promise<void> {
+  const views = await nodeMediaResolver.resolveAll(list)
+  for (const [id, view] of Object.entries(views)) nodeMediaViews[id] = view
+}
+
+function hasNodePending(node: EditableNode): boolean {
+  return (node._media_pending?.length ?? 0) > 0
+}
+
+function pickNodeMedia(node: EditableNode): void {
+  if (!editable.value || saving.value || isNodeMediaFull(node) || hasNodePending(node)) return
+  nodeMediaTargetUid.value = node.uid
+  nodeMediaError[node.uid] = ''
+  if (nodeMediaInput.value) {
+    nodeMediaInput.value.value = ''
+    nodeMediaInput.value.click()
+  }
+}
+
+async function onNodeMediaFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0] ?? null
+  if (input) input.value = ''
+  const uid = nodeMediaTargetUid.value
+  nodeMediaTargetUid.value = ''
+  if (!file || !uid) return
+  const node = nodes.value.find((item) => item.uid === uid)
+  if (!node) return
+  nodeMediaError[node.uid] = ''
+  const invalid = validateMediaFile(file)
+  if (invalid) {
+    nodeMediaError[node.uid] = invalid
+    return
+  }
+  if (!editable.value || isNodeMediaFull(node) || hasNodePending(node)) return
+  await startNodeMediaUpload(node, file)
+}
+
+async function startNodeMediaUpload(node: EditableNode, file: File): Promise<void> {
+  const localKey = safeUuid()
+  const pending = reactive<NodeMediaUploadItem>({
+    localKey,
+    fileName: file.name,
+    assetId: '',
+    state: 'uploading',
+    progress: 0,
+    error: '',
+  })
+  node._media_pending = [pending]
+  const upload = useMediaUpload({
+    uploader: (options) =>
+      uploadMedia({
+        ...options,
+        onProgress: (percent) => {
+          pending.progress = Math.min(100, Math.max(0, Math.round(percent)))
+          options.onProgress?.(percent)
+        },
+        onPhase: (phase) => {
+          pending.state = phase
+          options.onPhase?.(phase)
+        },
+        onAssetId: (id) => {
+          pending.assetId = id
+          options.onAssetId?.(id)
+        },
+      }),
+  })
+  nodeUploads.set(localKey, upload)
+  try {
+    await upload.selectFile(file)
+    // 上传期间用户可能已移除节点/取消这张图，此时旧回调不得回写。
+    if (!(node._media_pending ?? []).some((item) => item.localKey === localKey)) return
+    pending.state = upload.state.value
+    pending.progress = upload.progress.value
+    pending.assetId = upload.assetId.value
+    pending.error = upload.error.value
+    const remaining = (node._media_pending ?? []).filter((item) => item.localKey !== localKey)
+    node._media_pending = remaining
+    if (upload.state.value === 'clean') {
+      const id = upload.assetId.value
+      const ids = node.media_asset_ids ?? []
+      if (id && !ids.includes(id) && ids.length < NODE_MEDIA_MAX) {
+        node.media_asset_ids = [...ids, id]
+        node._media_states = { ...(node._media_states ?? {}), [id]: 'clean' }
+        nodeMediaViews[id] = nodeMediaResolver.remember(id, upload.assetUrl.value)
+      }
+      return
+    }
+    if (upload.state.value !== 'idle') {
+      nodeMediaError[node.uid] =
+        pending.error || nodeMediaUploadStatus(pending)
+    }
+  } finally {
+    upload.dispose()
+    nodeUploads.delete(localKey)
+  }
+}
+
+function cancelNodeMediaUpload(node: EditableNode, localKey: string): void {
+  if (!editable.value || saving.value) return
+  const upload = nodeUploads.get(localKey)
+  node._media_pending = (node._media_pending ?? []).filter((item) => item.localKey !== localKey)
+  nodeUploads.delete(localKey)
+  upload?.dispose()
+}
+
+/** 只从节点数组移出绑定，不调 DELETE /media/{id}：同一资产可能被别的草稿或封面复用。 */
+function removeNodeMedia(node: EditableNode, mediaId: string): void {
+  if (!editable.value || saving.value) return
+  node.media_asset_ids = (node.media_asset_ids ?? []).filter((id) => id !== mediaId)
+  if (node._media_states && mediaId in node._media_states) {
+    const next = { ...node._media_states }
+    delete next[mediaId]
+    node._media_states = next
+  }
+}
+
+function onNodeMediaImageError(mediaId: string): void {
+  nodeMediaViews[mediaId] = nodeMediaResolver.markBroken(mediaId)
+}
+
+function nodeMediaImageUrl(mediaId: string): string | null {
+  return nodeMediaImageSrc(nodeMediaViews[mediaId]?.url)
+}
+
+function nodeMediaHref(mediaId: string): string | null {
+  return sanitizeNodeMediaHref(nodeMediaViews[mediaId]?.url)
 }
 
 /** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
@@ -195,6 +362,7 @@ function syncMetaForm(draft: Draft): void {
 }
 
 function applyDetail(res: DraftDetail, options: { preserveDirtyMeta?: boolean } = {}): void {
+  resetNodeUploads()
   detail.value = res
   if (!options.preserveDirtyMeta || !metaDirty.value) {
     syncMetaForm(res)
@@ -202,6 +370,7 @@ function applyDetail(res: DraftDetail, options: { preserveDirtyMeta?: boolean } 
   syncCoverFromDetail(res)
   nodes.value = (res.nodes ?? []).map(toEditableNode)
   savedSnapshot.value = JSON.stringify(buildNodePayload(nodes.value))
+  void ensureNodeMediaViews(nodes.value)
   addOpen.value = false
   addError.value = ''
   expandedSources.value = {}
@@ -225,6 +394,7 @@ async function loadDetail(id: string): Promise<void> {
   if (!loggedIn.value) return
   // 切草稿/重载时先作废旧封面请求的序列，避免晚到的响应回写新草稿。
   clearCoverState()
+  resetNodeUploads()
   loadingDetail.value = true
   detailError.value = ''
   saveNotice.value = ''
@@ -239,6 +409,7 @@ async function loadDetail(id: string): Promise<void> {
   }
   detail.value = null
   clearCoverState()
+  resetNodeUploads()
   nodes.value = []
   savedSnapshot.value = ''
   detailError.value = errorText(result.error)
@@ -398,7 +569,8 @@ async function save(): Promise<void> {
     !editable.value ||
     saving.value ||
     coverBusy.value ||
-    coverSaving.value
+    coverSaving.value ||
+    processingMediaCount.value > 0
   )
     return
   detailError.value = ''
@@ -422,13 +594,17 @@ async function save(): Promise<void> {
       if (result.draft) {
         const current = detail.value
         if (current && current.id === targetId) {
-          // 412 只更新锁版本和基线，保留用户尚未保存的节点编辑。
+          // 412 只更新锁版本和基线，保留用户尚未保存的节点编辑与刚上传成功的新图。
+          const unsavedNewCount = findUnsavedNewMediaIds(
+            nodes.value,
+            result.draft.nodes ?? [],
+          ).length
           detail.value = mergeDraftBaseline(current, result.draft)
+          detailError.value = staleDraftMergeNotice(unsavedNewCount)
         }
+      } else {
+        detailError.value = result.message
       }
-      detailError.value = result.draft
-        ? '草稿已在别处更新，已刷新草稿版本，请核对当前编辑后再保存'
-        : result.message
     } else {
       detailError.value = errorText(result.error)
     }
@@ -485,6 +661,14 @@ function move(index: number, delta: number): void {
 }
 
 function remove(index: number): void {
+  const target = nodes.value[index]
+  if (target) {
+    for (const pending of target._media_pending ?? []) {
+      nodeUploads.get(pending.localKey)?.dispose()
+      nodeUploads.delete(pending.localKey)
+    }
+    delete nodeMediaError[target.uid]
+  }
   nodes.value = removeNode(nodes.value, index)
 }
 
@@ -607,6 +791,7 @@ watch(
       drafts.value = []
       detail.value = null
       clearCoverState()
+      resetNodeUploads()
       nodes.value = []
       loadingDetail.value = false
     }
@@ -623,6 +808,7 @@ watch(
       loadingDetail.value = false
       detail.value = null
       clearCoverState()
+      resetNodeUploads()
       nodes.value = []
       savedSnapshot.value = ''
       saveNotice.value = ''
@@ -631,7 +817,10 @@ watch(
   },
 )
 
-onBeforeUnmount(() => draftLoader.cancel())
+onBeforeUnmount(() => {
+  draftLoader.cancel()
+  resetNodeUploads()
+})
 </script>
 
 <template>
@@ -1064,6 +1253,112 @@ onBeforeUnmount(() => draftLoader.cancel())
                   </div>
                 </div>
 
+                <!-- 节点实拍图：展示映射与上传状态只服务于渲染，任何失败/移除都不应影响未移除的 media_asset_ids -->
+                <div class="node-media">
+                  <div class="node-media-head">
+                    <span class="label">实拍图 ({{ nodeMediaCount(node) }}/{{ NODE_MEDIA_MAX }})</span>
+                  </div>
+                  <div
+                    v-if="(node.media_asset_ids?.length ?? 0) > 0 || (node._media_pending?.length ?? 0) > 0"
+                    class="node-media-grid"
+                  >
+                    <div
+                      v-for="mediaId in node.media_asset_ids ?? []"
+                      :key="'bound-' + mediaId"
+                      class="node-media-item"
+                    >
+                      <template v-if="nodeMediaImageUrl(mediaId)">
+                        <a
+                          v-if="nodeMediaHref(mediaId)"
+                          :href="nodeMediaHref(mediaId) ?? undefined"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="node-media-link"
+                          title="查看大图"
+                        >
+                          <img
+                            :src="nodeMediaImageUrl(mediaId) ?? ''"
+                            :alt="'节点实拍图 #' + mediaId.slice(0, 6)"
+                            class="node-media-thumb"
+                            loading="lazy"
+                            @error="onNodeMediaImageError(mediaId)"
+                          />
+                        </a>
+                        <img
+                          v-else
+                          :src="nodeMediaImageUrl(mediaId) ?? ''"
+                          :alt="'节点实拍图 #' + mediaId.slice(0, 6)"
+                          class="node-media-thumb"
+                          loading="lazy"
+                          @error="onNodeMediaImageError(mediaId)"
+                        />
+                      </template>
+                      <div v-else class="node-media-placeholder" :title="mediaId">
+                        {{ nodeMediaPlaceholder(mediaId) }}
+                      </div>
+                      <div v-if="nodeMediaHref(mediaId) || editable" class="node-media-item-bar">
+                        <a
+                          v-if="nodeMediaHref(mediaId)"
+                          :href="nodeMediaHref(mediaId) ?? undefined"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="node-media-preview"
+                        >
+                          预览
+                        </a>
+                        <button
+                          v-if="editable"
+                          type="button"
+                          class="node-media-remove"
+                          :disabled="saving"
+                          @click="removeNodeMedia(node, mediaId)"
+                        >
+                          移除
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      v-for="pending in node._media_pending ?? []"
+                      :key="pending.localKey"
+                      class="node-media-item node-media-item-pending"
+                    >
+                      <div class="node-media-placeholder">
+                        {{ nodeMediaUploadStatus(pending) }}
+                      </div>
+                      <div v-if="editable" class="node-media-item-bar">
+                        <button
+                          type="button"
+                          class="node-media-remove"
+                          :disabled="saving"
+                          @click="cancelNodeMediaUpload(node, pending.localKey)"
+                        >
+                          移除
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <p v-else-if="!editable" class="muted small-text node-media-empty">暂无实拍图</p>
+                  <div v-if="editable" class="node-media-actions">
+                    <button
+                      type="button"
+                      class="btn ghost small"
+                      :disabled="isNodeMediaFull(node) || hasNodePending(node) || saving"
+                      @click="pickNodeMedia(node)"
+                    >
+                      添加实拍图
+                    </button>
+                    <span v-if="hasNodePending(node)" class="muted small-text">
+                      图片处理中，完成后可继续添加
+                    </span>
+                  </div>
+                  <p v-if="isNodeMediaFull(node)" class="muted small-text node-media-hint">
+                    {{ NODE_MEDIA_FULL_NOTICE }}
+                  </p>
+                  <p v-if="nodeMediaError[node.uid]" class="error-text" role="alert">
+                    {{ nodeMediaError[node.uid] }}
+                  </p>
+                </div>
+
                 <div v-if="editable" class="row node-actions">
                   <button
                     class="btn ghost small"
@@ -1123,13 +1418,26 @@ onBeforeUnmount(() => draftLoader.cancel())
             <p v-if="detailError" class="error-text">{{ detailError }}</p>
             <p v-if="saveNotice" class="saved">{{ saveNotice }}</p>
             <div v-if="editable" class="row save-row">
+              <input
+                ref="nodeMediaInput"
+                class="node-media-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                @change="onNodeMediaFileChange"
+              />
               <button
                 class="btn"
                 type="button"
-                :disabled="saving || coverBusy || coverSaving"
+                :disabled="saving || coverBusy || coverSaving || processingMediaCount > 0"
                 @click="save"
               >
-                {{ saving ? '保存中…' : '保存' }}
+                {{
+                  saving
+                    ? '保存中…'
+                    : processingMediaCount > 0
+                      ? nodeMediaProcessingNotice(processingMediaCount)
+                      : '保存'
+                }}
               </button>
             </div>
           </template>
@@ -1412,6 +1720,112 @@ onBeforeUnmount(() => draftLoader.cancel())
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.node-media {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.node-media-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.node-media-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.node-media-item {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.node-media-link {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.node-media-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.node-media-placeholder {
+  padding: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  word-break: break-all;
+}
+
+.node-media-item-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 5px;
+  background: linear-gradient(transparent, rgba(15, 23, 42, 0.55));
+}
+
+.node-media-preview,
+.node-media-remove {
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.node-media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.node-media-actions .small-text {
+  margin: 0;
+}
+
+.node-media-hint {
+  margin: 6px 0 0;
+}
+
+.node-media-input {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .node-media-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .node-actions {
