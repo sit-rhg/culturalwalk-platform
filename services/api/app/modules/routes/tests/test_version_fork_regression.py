@@ -35,7 +35,12 @@ from app.modules.catalog.models import (
 )
 from app.modules.identity.models import User
 from app.modules.media.models import MediaAsset, MediaZone, ScanState
-from app.modules.moderation.models import Publication, PublicationState
+from app.modules.moderation.models import (
+    Publication,
+    PublicationState,
+    Submission,
+    SubmissionState,
+)
 from app.modules.routes.models import (
     DraftState,
     Route,
@@ -284,14 +289,12 @@ def _seed_published_route(
         theme_tags=["历史"],
         duration_minutes=180,
         channel=channel,
-        state=DraftState.EDITING,
+        state=DraftState.APPROVED_LOCKED,
         lock_version=1,
     )
     db.add(draft)
     db.flush()
-    route_id = uuid.uuid4()
     version = RouteVersion(
-        route_id=route_id,
         draft_id=draft.id,
         version_no=1,
         snapshot=snapshot
@@ -311,10 +314,24 @@ def _seed_published_route(
     )
     db.add(version)
     db.flush()
-    RoutesService(db).sync_published_route(route_id=route_id, version=version, draft=draft)
+    routes = RoutesService(db)
+    route_id = routes.bind_route_id(draft_id=draft.id, version_id=version.id)
+    db.refresh(version)
+    routes.sync_published_route(route_id=route_id, version=version, draft=draft)
+    submission = Submission(
+        draft_id=draft.id,
+        route_id=route_id,
+        version_id=version.id,
+        content_hash=version.content_hash,
+        submitted_by=owner_id,
+        state=SubmissionState.APPROVED,
+        note="历史数据回放",
+    )
+    db.add(submission)
+    db.flush()
     db.add(
         Publication(
-            submission_id=uuid.uuid4(),
+            submission_id=submission.id,
             route_id=route_id,
             version_id=version.id,
             content_hash=version.content_hash,
@@ -642,7 +659,57 @@ def test_legacy_snapshot_missing_fields_reads_and_forks_without_500(
     assert node["transport"] is None
     assert node["note"] is None
     assert node["source_ids"] == []
+    # 旧快照本来就没有 media_asset_ids 键，这里验证回退为空列表；
+    # 有媒体时的作者/非作者隔离由下一条用例覆盖。
     assert node["media_asset_ids"] == []
+
+
+def test_fork_node_media_assets_are_author_only_and_snapshot_immutable(
+    client: TestClient,
+    db_session: Session,
+    user_headers: dict[str, str],
+    admin_headers: dict[str, str],
+) -> None:
+    place_id, _source_id = _add_place(db_session)
+    asset = _clean_image(db_session)
+    snapshot = {
+        "title": "带节点媒体的旧快照",
+        "summary": "节点媒体只复制给作者",
+        "channel": "official",
+        "theme_tags": ["历史"],
+        "audience": [],
+        "duration_minutes": 180,
+        "nodes": [
+            {
+                "position": 1,
+                "place_id": str(place_id),
+                "stay_minutes": 45,
+                "media_asset_ids": [str(asset.id)],
+            }
+        ],
+    }
+    route_id, version_id = _seed_published_route(db_session, snapshot=snapshot)
+
+    author_fork = _fork(client, user_headers, route_id)
+    assert author_fork.status_code == 201, author_fork.text
+    author_body = author_fork.json()
+    author_detail = client.get(f"{DRAFTS_API}/{author_body['id']}", headers=user_headers)
+    assert author_detail.status_code == 200, author_detail.text
+    assert author_detail.json()["nodes"][0]["media_asset_ids"] == [str(asset.id)]
+
+    other_fork = _fork(client, admin_headers, route_id)
+    assert other_fork.status_code == 201, other_fork.text
+    other_body = other_fork.json()
+    assert other_body["route_id"] is None
+    other_detail = client.get(f"{DRAFTS_API}/{other_body['id']}", headers=admin_headers)
+    assert other_detail.status_code == 200, other_detail.text
+    assert other_detail.json()["nodes"][0]["media_asset_ids"] == []
+
+    # 原版本的快照在两次 Fork 后保持不可变。
+    db_session.expire_all()
+    original = db_session.get(RouteVersion, version_id)
+    assert original is not None
+    assert original.snapshot["nodes"][0]["media_asset_ids"] == [str(asset.id)]
 
 
 # ===== 封面 Fork 隔离 =====

@@ -127,7 +127,8 @@ Idempotency-Key: 6f1c2c9e-6f43-4d1e-a2b2-5a9d0f0c1a11
 
 - `PublicationOut.route_id` 与 v1 相同，`version_id` 指向 v2；
 - `GET /api/v1/routes/{route_id}` 的 `version_id` 是 v2，标题/节点是新内容；
-- `GET /api/v1/routes/{route_id}/versions`（需登录）按发布时间倒序返回 `[v2, v1]`；
+- `GET /api/v1/routes/{route_id}/versions`（需登录）按 `created_at desc, version_no desc`
+  倒序返回 `[v2, v1]`；这是版本记录创建时间顺序，不等同于发布时间顺序；
 - v1 的 `RouteVersion.snapshot` / `content_hash` 不变；
 - 同一 `route_id` 下的收藏数、评论数保留（`is_favorited` 随登录用户变化）。
 

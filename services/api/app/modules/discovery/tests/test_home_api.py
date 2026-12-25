@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.community.models import Favorite
@@ -229,6 +230,33 @@ def test_home_topic_theme_falls_back_to_first_matched_tag(client, db_session: Se
         routes = client.get("/api/v1/routes", params={"theme": topic["theme"]})
         assert routes.status_code == 200
         assert routes.json()["items"], topic["id"]
+
+
+def test_home_excludes_route_after_unpublish(client, db_session: Session) -> None:
+    live_id = _publish(db_session, title="仍在架路线", tags=["历史"])
+    dropped_id = _publish(db_session, title="随后下线路线", tags=["历史"])
+    before = client.get(HOME_API).json()
+    assert {str(live_id), str(dropped_id)} <= {
+        item["id"] for item in before["featured_official"] + before["trending_community"]
+    }
+
+    publication = db_session.scalar(
+        select(Publication).where(
+            Publication.route_id == dropped_id,
+            Publication.state == PublicationState.PUBLISHED,
+        )
+    )
+    assert publication is not None
+    publication.state = PublicationState.UNPUBLISHED
+    RoutesService(db_session).mark_route_unpublished(route_id=dropped_id)
+    db_session.commit()
+
+    after = client.get(HOME_API).json()
+    ids = {item["id"] for item in after["featured_official"] + after["trending_community"]}
+    assert str(live_id) in ids
+    assert str(dropped_id) not in ids
+    assert "随后下线路线" not in {item["title"] for item in after["featured_official"]}
+    assert all(topic["route_count"] >= 1 for topic in after["topics"])
 
 
 def test_home_etag_and_304(client, db_session: Session) -> None:
