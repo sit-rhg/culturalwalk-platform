@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import random
 import signal
 import threading
 from types import FrameType
@@ -28,6 +29,19 @@ logger = logging.getLogger(__name__)
 # 没有资产可扫时的轮询间隔；2 秒兼顾响应速度与数据库压力。
 POLL_INTERVAL_SECONDS = 2.0
 DEFAULT_LIMIT = 20
+# 临时失败的重试退避上限；指数退避避免故障期间把数据库/存储打满。
+MAX_BACKOFF_SECONDS = 60.0
+_BACKOFF_JITTER_RATIO = 0.2
+
+
+def _retry_delay(interval: float, failures: int) -> float:
+    """第 failures 次连续无进展后的等待秒数：有上限的指数退避 + jitter。"""
+    if interval <= 0 or failures <= 0:
+        return max(0.0, interval)
+    exponent = min(failures - 1, 6)
+    base = min(interval * (2**exponent), MAX_BACKOFF_SECONDS)
+    jittered = base * random.uniform(1 - _BACKOFF_JITTER_RATIO, 1 + _BACKOFF_JITTER_RATIO)
+    return min(jittered, MAX_BACKOFF_SECONDS)
 
 
 def run_once(
@@ -60,20 +74,27 @@ def run_forever(
     store: ObjectStore | None = None,
     stop_event: threading.Event | None = None,
 ) -> None:
-    """常驻轮询：单轮异常只记日志并等待下一轮，收到 stop_event 后退出。"""
+    """常驻轮询：单轮异常/暂时失败只记日志并退避，收到 stop_event 后退出。"""
     stop = stop_event if stop_event is not None else threading.Event()
+    failures = 0
     while not stop.is_set():
         try:
             counts = run_once(limit=limit, store=store)
         except Exception:  # noqa: BLE001 - 单轮数据库/IO 抖动不能带走整个 worker
+            failures += 1
             logger.exception("本轮媒体扫描失败，稍后继续轮询")
-            stop.wait(interval)
+            stop.wait(_retry_delay(interval, failures))
             continue
         if counts.get("clean", 0) + counts.get("rejected", 0) > 0:
+            failures = 0
             logger.info("本轮媒体扫描完成：%s", counts)
+        elif counts.get("skipped", 0) > 0:
+            # 有资产暂时失败：退避重试，避免存储/数据库抖动时忙等打满。
+            failures += 1
+            stop.wait(_retry_delay(interval, failures))
         else:
-            # 空队列或整批都是 skipped 时都要退避，避免 0ms 忙等打满数据库；
-            # 用 wait 而不是 sleep，信号到来能立刻醒来退出。
+            # 空队列固定间隔；用 wait 而不是 sleep，信号到来能立刻醒来退出。
+            failures = 0
             stop.wait(interval)
 
 

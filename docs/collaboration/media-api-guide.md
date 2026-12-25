@@ -1,7 +1,7 @@
 # 媒体上传、封面与公开读图对接说明（V11-B06）
 
 面向：A 组前端（创作页封面、节点实景图、发现页/详情页/主页展示）与审核端联调。
-对应任务卡：V11-B06（#209）。涉及契约：`docs/api/openapi.yaml`（当前 2.1.8）。
+对应任务卡：V11-B06（#209）；可靠性修订见 #302（P1）。涉及契约：`docs/api/openapi.yaml`（当前 2.1.10）。
 
 > **先纠正旧卡 #218 / #219 的 3 处认知偏差**
 >
@@ -25,14 +25,15 @@
     |<-- 202 {scan_state: scanning} ---|                                     |
     |                                  |                                     |
     |                                  |-- worker 扫描（自动/常驻/单次）       | 解码、去 EXIF、生成缩略图
-    |                                  |   通过：zone=clean, scan_state=clean | 失败：rejected，删除隔离区文件
+    |                                  |   通过：zone=clean, scan_state=clean | 坏图/缺对象：rejected，成功后删除隔离区文件；
+    |                                  |                                     | 存储/未知异常：保留 scanning，下一轮重试
     |                                  |                                     |
     |-- GET /media/{id}（轮询）------->| 返回 scan_state / url               | 需要登录
     |<-- 200 {scan_state: clean,       |                                     |
     |        url: /api/v1/media/... } -|                                     |
     |                                  |                                     |
     |-- GET /api/v1/media/{id}/file -->| 匿名读取原图 / 缩略图               | 仅 clean 且未删除可读
-    |<-- 200 image/* ------------------| Cache-Control: immutable            |
+    |<-- 200 image/* ------------------| Cache-Control: public, max-age=300  |
     |                                  |                                     |
     |-- PATCH /route-drafts/{id} ----->| 提交 cover_asset_id（可为 null 清空）| 需登录 + If-Match + Idempotency-Key
     |-- PUT /route-drafts/{id}/nodes ->| 提交 nodes[].media_asset_ids        | 同一锁版本、同一幂等约定
@@ -141,8 +142,8 @@ GET /api/v1/media/{asset_id}/file?variant=thumb
 ```
 
 - 不需要登录；`variant` 默认 `original`，`thumb` 返回 WebP 缩略图（4:3 裁切场景直接使用）。
-- 响应头固定：`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`、`Content-Disposition: inline`。
-- 资产不存在、已软删、未扫描、扫描拒绝、隔离区文件、对象缺失，一律 `404 MEDIA_NOT_FOUND`，不泄露隔离区是否存在。**不要在图片 URL 上拼 `?token=...`，也不要把受保护的 `GET /media/{id}` 返回的临时地址当作图片 src。**
+- 响应头固定：`Cache-Control: public, max-age=300`、`X-Content-Type-Options: nosniff`、`Content-Disposition: inline`。图片可能被删除或替换，不能声明为长期 immutable；缓存最多 5 分钟后重新校验。
+- 资产不存在、已软删、未扫描、扫描拒绝、隔离区文件、对象缺失，一律 `404 MEDIA_NOT_FOUND`，不泄露隔离区是否存在。对象存储暂时不可用返回 `503 MEDIA_STORAGE_UNAVAILABLE`，前端可展示占位并在稍后重试，不要误判成图片已删除。**不要在图片 URL 上拼 `?token=...`，也不要把受保护的 `GET /media/{id}` 返回的临时地址当作图片 src。**
 
 ## 3. 草稿封面与节点图
 
@@ -227,6 +228,7 @@ Content-Type: application/json
 | 403 | `MEDIA_INVALID_SIGNATURE` | 上传票据字段被改、签名不匹配 | 重新调用 `intent`，不要重试旧票 |
 | 403 | `MEDIA_UPLOAD_EXPIRED` | 本地 `/media/upload` 验签时票据已过期 | 重新 `intent` |
 | 404 | `MEDIA_NOT_FOUND` | 媒体不存在、已软删、未通过扫描、对象缺失，或公开读图对象非 clean | 提示图片不可用；草稿里按无图处理 |
+| 503 | `MEDIA_STORAGE_UNAVAILABLE` | 公开读图时对象存储暂时不可用 | 显示占位并稍后重试，不要当作图片已删除 |
 | 404 | `NOT_FOUND` | 当前为 `s3` 后端却调用本地 `/media/upload` | 检查 `upload_url`，不要硬编码上传地址 |
 | 409 | `MEDIA_ALREADY_UPLOADED` | 同一票据已上传；资产已不是 `PENDING`/`quarantine` | 查询 `/media/{id}`；不要重复上传 |
 | 409 | `MEDIA_REJECTED` | 已拒绝的媒体再次调用 `complete` | 重新选图并 `intent`，不要复用旧资产 |
@@ -243,7 +245,7 @@ Content-Type: application/json
 
 ## 5. Worker 启停与运维
 
-扫描 worker 负责把 `complete` 后的图片从隔离区解码、去 EXIF、生成 WebP 缩略图，通过后写入 `clean/` 并把资产置为 `clean`；失败/异常时置为 `rejected` 并清理隔离区与临时文件。
+扫描 worker 负责把 `complete` 后的图片从隔离区解码、去 EXIF、生成 WebP 缩略图，通过后写入 `clean/` 并把资产置为 `clean`；坏图或缺失对象置为 `rejected`，数据库提交成功后再清理隔离区原件。对象存储故障等暂时性异常保留 `scanning` 并把该资产挪到队尾，下一轮重试，不再把抖动误判成永久拒绝。
 
 ```bash
 # 常驻模式（生产/本地开发与 API 同时启动）
@@ -257,8 +259,10 @@ cd services/api
 
 Windows 用 `.venv\Scripts\python.exe scripts\media_scan_worker.py ...`。
 
-- 默认 `--interval 2.0` 秒、`--limit 20`；队列有 clean/rejected 结果时立即继续处理下一批，空队列或整批 skipped 时按 `--interval` 休眠。
+- 默认 `--interval 2.0` 秒、`--limit 20`；队列有 clean/rejected 结果时立即继续处理下一批，空队列按 `--interval` 休眠；整轮异常或整批 skipped 时指数退避（以 `--interval` 为基数逐轮翻倍，±20% 抖动后再截断，最终不超过 60 秒）。
+- 扫描成功/拒绝后的原件删除挂在数据库事务提交后执行；提交回滚时保留隔离区原件并清理本轮写出的 clean/缩略图，避免孤儿对象挡住重试。`scan_pending` 的每条资产使用 savepoint，savepoint 退出不触发顶层清理，只有外层事务真正提交/回滚才清理对象队列。
 - `SIGINT` / `SIGTERM` 优雅退出；单轮异常只记录日志并回滚，不中断常驻进程。
+- 多 worker 部署建议使用 PostgreSQL（`FOR UPDATE SKIP LOCKED` 抢占队列）；SQLite 仅适合本地单 worker。
 - 所需环境变量：`DATABASE_URL`（数据库）、`STORAGE_BACKEND=local|s3`、`MEDIA_STORAGE_ROOT`（本地对象根目录，默认 `var/media`）、`MEDIA_MAX_BYTES`（默认 10485760）；S3 模式还需要 S3 地址/桶/密钥配置。
 - 健康检查：`GET /api/v1/media/{id}` 一直停留在 `pending`/`scanning` 时，先确认 worker 进程在运行；`--once` 退出码非 0 表示本轮整体异常（如数据库不可达），查看日志。
 

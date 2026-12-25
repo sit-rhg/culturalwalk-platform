@@ -137,14 +137,14 @@ def test_run_once_rejects_bad_image_and_removes_quarantine_object(
     assert list(_keys(store, "clean")) == []
 
 
-def test_run_once_cleans_quarantine_object_when_scan_raises_unexpectedly(
+def test_run_once_keeps_scanning_when_scan_raises_unexpectedly(
     session_factory: sessionmaker[Session],
     store: LocalObjectStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """存储/扫描抛非 AppError 时也要标 rejected 并尽力清掉隔离区对象。"""
+    """存储/扫描抛非 AppError 时保留 SCANNING 与隔离区原件，下一轮重试。"""
     with session_factory() as session:
-        asset = _stage(session, store, b"", store_bytes=False)
+        asset = _stage(session, store, _jpeg())
         asset_id = asset.id
         original_key = asset.object_key
 
@@ -167,12 +167,18 @@ def test_run_once_cleans_quarantine_object_when_scan_raises_unexpectedly(
 
     counts = media_worker.run_once(limit=10, store=_BoomStore())  # type: ignore[arg-type]
 
-    assert counts == {"scanned": 1, "clean": 0, "rejected": 1, "skipped": 0}
+    assert counts == {"scanned": 1, "clean": 0, "rejected": 0, "skipped": 1}
     with session_factory() as session:
         refreshed = session.get(MediaAsset, asset_id)
         assert refreshed is not None
-        assert refreshed.scan_state is ScanState.REJECTED
-    assert deleted == [original_key]
+        assert refreshed.scan_state is ScanState.SCANNING
+    assert deleted == []
+    assert store.exists(original_key)
+
+    # 故障恢复后同一资产能被正常清扫，原件此时才删除。
+    counts = media_worker.run_once(limit=10, store=store)
+    assert counts == {"scanned": 1, "clean": 1, "rejected": 0, "skipped": 0}
+    assert not store.exists(original_key)
 
 
 def test_run_forever_logs_transient_error_and_keeps_polling(
@@ -245,6 +251,42 @@ def test_run_forever_backs_off_when_batch_is_all_skipped(
 
     assert calls == 1
     assert stop.wait_calls == 1
+
+
+def test_retry_delay_backs_off_and_caps_with_jitter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(media_worker.random, "uniform", lambda _low, high: high)
+
+    assert media_worker._retry_delay(0, 3) == 0.0
+    assert media_worker._retry_delay(1.0, 1) == pytest.approx(1.2)
+    assert media_worker._retry_delay(1.0, 2) == pytest.approx(2.4)
+    assert media_worker._retry_delay(2.0, 10) == pytest.approx(60.0)
+
+
+def test_run_forever_grows_backoff_across_skipped_batches(
+    store: LocalObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float | None] = []
+
+    class _StopAfterThreeWaits(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout)
+            if len(waits) >= 3:
+                self.set()
+            return self.is_set()
+
+    monkeypatch.setattr(media_worker.random, "uniform", lambda _low, high: 1.0)
+    monkeypatch.setattr(
+        media_worker,
+        "run_once",
+        lambda **_kwargs: {"scanned": 1, "clean": 0, "rejected": 0, "skipped": 1},
+    )
+
+    media_worker.run_forever(interval=1.0, limit=1, store=store, stop_event=_StopAfterThreeWaits())
+
+    assert waits == [1.0, 2.0, 4.0]
 
 
 def test_main_once_returns_nonzero_when_scan_fails(

@@ -302,7 +302,7 @@ def test_upload_scan_publish_exposes_cover_and_public_files(
     original = client.get(f"{BASE}/{asset_id}/file")
     assert original.status_code == 200
     assert original.headers["content-type"] == "image/jpeg"
-    assert original.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert original.headers["cache-control"] == "public, max-age=300"
     thumb = client.get(f"{BASE}/{asset_id}/file", params={"variant": "thumb"})
     assert thumb.status_code == 200
     assert thumb.headers["content-type"] == "image/webp"

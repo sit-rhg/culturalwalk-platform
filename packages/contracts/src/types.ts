@@ -2371,6 +2371,7 @@ export interface paths {
          * 读取已扫描通过的公开媒体文件
          * @description 公开端点（`security: []`），只放行已扫描通过、仍在 clean/ 下的媒体；
          *     隔离区、已删除、不存在或对象缺失统一返回 404，避免探测资产存在性。
+         *     对象存储暂时不可用时返回 503 MEDIA_STORAGE_UNAVAILABLE，方便客户端稍后重试。
          *     `variant=thumb` 读取扫描生成的 WebP 缩略图，默认返回原图。
          */
         get: {
@@ -2389,7 +2390,7 @@ export interface paths {
                 /** @description 图片二进制内容 */
                 200: {
                     headers: {
-                        /** @description public, max-age=31536000, immutable */
+                        /** @description public, max-age=300 */
                         "Cache-Control"?: string;
                         /** @description nosniff */
                         "X-Content-Type-Options"?: string;
@@ -2405,6 +2406,7 @@ export interface paths {
                 };
                 404: components["responses"]["NotFound"];
                 422: components["responses"]["Validation"];
+                503: components["responses"]["ServiceUnavailable"];
             };
         };
         put?: never;
@@ -3263,6 +3265,15 @@ export interface components {
         };
         /** @description 并发冲突（lock_version 不匹配） */
         PreconditionFailed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description 依赖服务暂时不可用，可稍后重试 */
+        ServiceUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
