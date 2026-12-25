@@ -128,24 +128,34 @@ watch(
   },
 )
 
+let loadController: AbortController | null = null
+
 onMounted(async () => {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     reduceMotion.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   }
+  const controller = new AbortController()
+  loadController = controller
   try {
-    const data = await loadShowcaseData()
+    const data = await loadShowcaseData({ signal: controller.signal })
+    if (controller.signal.aborted) return
     officialPool.value = data.featured_official
     themeCounts.value = data.themes
     curatedTopics.value = data.topics
   } catch {
+    if (controller.signal.aborted) return
     officialPool.value = []
   } finally {
-    loadingOfficial.value = false
-    startTimer()
+    if (!controller.signal.aborted) {
+      loadingOfficial.value = false
+      startTimer()
+    }
   }
 })
 
 onBeforeUnmount(() => {
+  loadController?.abort()
+  loadController = null
   stopTimer()
   if (rafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(rafId)

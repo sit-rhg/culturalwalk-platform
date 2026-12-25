@@ -808,10 +808,10 @@ onBeforeUnmount(() => draftLoader.cancel())
                   {{ coverNotice }}
                 </p>
                 <button
-                  v-if="coverManualSync"
+                  v-if="coverManualSync && editable"
                   class="btn ghost small"
                   type="button"
-                  :disabled="!editable || coverSaving || saving || savingMeta"
+                  :disabled="coverSaving || saving || savingMeta"
                   @click="retryPendingCover"
                 >
                   重试同步

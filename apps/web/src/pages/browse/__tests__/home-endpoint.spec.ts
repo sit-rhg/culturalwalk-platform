@@ -70,6 +70,47 @@ describe('fetchHome 真接口', () => {
     expect(result).toEqual({ data: null, etag: '"home-v1"', notModified: true })
   })
 
+  it('401 复用 shared/api 刷新令牌并重试，保留 If-None-Match', async () => {
+    const endpoints = await loadEndpoints('false')
+    const shared = await import('@/shared/api')
+    const storage = await import('@/shared/storage')
+    vi.stubGlobal('fetch', fetchMock)
+    shared.setToken('stale-token')
+    storage.writeItem('cw_refresh_token', 'refresh-token')
+    const home = makeHome()
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: '过期' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'fresh-token' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(home), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"home-v2"' },
+        }),
+      )
+
+    const result = await endpoints.fetchHome({ ifNoneMatch: '"home-v1"' })
+
+    expect(result).toEqual({ data: home, etag: '"home-v2"', notModified: false })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/auth/refresh')
+    const [retryUrl, retryInit] = fetchMock.mock.calls[2] as [string, RequestInit]
+    expect(new URL(retryUrl, 'http://localhost').pathname).toBe('/api/v1/home')
+    expect(new Headers(retryInit.headers).get('Authorization')).toBe('Bearer fresh-token')
+    expect(new Headers(retryInit.headers).get('If-None-Match')).toBe('"home-v1"')
+    shared.clearSessionTokens()
+    storage.removeItem('cw_refresh_token')
+  })
+
   it('错误信封转换为 ApiError，保留状态码与业务 code', async () => {
     const endpoints = await loadEndpoints('false')
     vi.stubGlobal('fetch', fetchMock)

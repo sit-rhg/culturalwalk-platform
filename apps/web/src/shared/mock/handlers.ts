@@ -100,6 +100,13 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, MockPlanDetail>(),
+  // 种子时间固定，首页排序测试才可复现；发布时由 publish 写成真实 nowIso。
+  routePublishedAt: new Map<string, string>(
+    ROUTES.map((route, index) => [
+      route.id,
+      new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    ]),
+  ),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -215,16 +222,22 @@ const MOCK_HOME_TOPIC_DEFINITIONS: readonly MockTopicDefinition[] = [
   { id: 'yeshi', title: '夜晚路线', tags: ['夜景', '市井', '街巷'], theme: '夜景' },
 ]
 
-function buildMockHome(query: URLSearchParams): Schemas['HomeResponse'] {
+export function buildMockHome(
+  query: URLSearchParams,
+  routes: RouteSummary[] = state.routes,
+  publishedAt: ReadonlyMap<string, string> = state.routePublishedAt,
+): Schemas['HomeResponse'] {
   const city = (query.get('city') ?? '').trim()
   if (city && !MOCK_HOME_CITY_ALIASES.has(city.toLowerCase())) {
     return { featured_official: [], trending_community: [], themes: [], topics: [] }
   }
 
-  const routes = state.routes
+  const publishedOf = (route: RouteSummary): string => publishedAt.get(route.id) ?? ''
+  const descending = (a: string, b: string): number => (a < b ? 1 : a > b ? -1 : 0)
   const byRank = (a: RouteSummary, b: RouteSummary) =>
     (b.favorite_count ?? 0) - (a.favorite_count ?? 0) ||
-    (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+    descending(publishedOf(a), publishedOf(b)) ||
+    descending(a.id, b.id)
   const featuredOfficial = routes
     .filter((route) => route.channel === 'official')
     .sort(byRank)
@@ -645,6 +658,8 @@ const table: Array<[string, string, Handler]> = [
     }
     const routeId = submission.route_id ?? makeId('r')
     submission.route_id = routeId
+    const publishedAt = nowIso()
+    state.routePublishedAt.set(routeId, publishedAt)
     const draftId = state.submissionDrafts.get(submission.id)
     const draft = draftId ? findDraft(draftId) : undefined
     if (draft) {
@@ -672,7 +687,7 @@ const table: Array<[string, string, Handler]> = [
       version_id: submission.version_id ?? makeId('v'),
       content_hash: submission.content_hash ?? 'mock-hash',
       state: 'PUBLISHED',
-      published_at: nowIso(),
+      published_at: publishedAt,
       unpublished_reason: null,
     }
   }],
@@ -901,6 +916,10 @@ function match(pattern: string, pathname: string): Record<string, string> | null
     if (segment !== got[i]) return null
   }
   return params
+}
+
+export function mockRoutePublishedAt(routeId: string): string | undefined {
+  return state.routePublishedAt.get(routeId)
 }
 
 export async function handleMock<T>(

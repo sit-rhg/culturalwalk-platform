@@ -19,6 +19,8 @@ export const COVER_STORAGE_PREFIX = 'cw_draft_cover:'
 export const COVER_STAGED_NOTICE = '封面已安全上传并暂存本地，尚未同步到云端'
 export const COVER_PENDING_SYNC_NOTICE = '封面已安全上传并暂存本地，正在随草稿同步到云端'
 export const COVER_MANUAL_SYNC_NOTICE = '本地封面尚未同步到云端，请重试同步或重新选择封面'
+export const COVER_LOCKED_STAGED_NOTICE =
+  '封面已安全上传并暂存本地，草稿可编辑时可同步到云端'
 export const COVER_CONFLICT_NOTICE =
   '草稿已在别处更新，已自动刷新为最新版本，请核对后重试'
 
@@ -290,6 +292,10 @@ export function useAuthoringCover(options: AuthoringCoverOptions) {
 
   const coverNotice = computed(() => {
     if (!coverStaged.value) return ''
+    // 不可编辑时 flushPending 不会运行，不能显示「正在同步」的承诺。
+    if (!options.editable.value) {
+      return cloudEnabled() ? COVER_LOCKED_STAGED_NOTICE : COVER_STAGED_NOTICE
+    }
     if (coverManualSync.value) return COVER_MANUAL_SYNC_NOTICE
     return coverStagedNotice(cloudEnabled())
   })

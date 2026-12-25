@@ -9,6 +9,7 @@ import {
 import indexSource from '../index.vue?raw'
 import showcaseSource from '../FeaturedShowcase.vue?raw'
 import featuredSource from '../featured.ts?raw'
+import { buildMockHome, handleMock, mockRoutePublishedAt } from '@/shared/mock/handlers'
 
 vi.mock('@/api/endpoints', () => ({
   fetchHome: vi.fn(),
@@ -164,6 +165,98 @@ describe('loadShowcaseData 消费 GET /home', () => {
   })
 })
 
+describe('mock GET /home 与 B-12 契约一致', () => {
+  it('输出 6/6/12/5 上限、theme tag 去重并支持 city 别名', () => {
+    const official = Array.from({ length: 8 }, (_, index) =>
+      makeRoute(`o-${index}`, 'official', 100 - index, [` 主题${index} `, `主题${index}`]),
+    )
+    const communityTags = ['历史', '街巷', '博物馆', '亲子', '夜景', '江景', '散步', '书院']
+    const community = Array.from({ length: 8 }, (_, index) =>
+      makeRoute(`u-${index}`, 'user', 50, [
+        index === 0 ? ' 共享 ' : '共享',
+        communityTags[index],
+      ]),
+    )
+    const routes = [...official, ...community]
+
+    const home = buildMockHome(new URLSearchParams({ city: '长沙市' }), routes, new Map())
+
+    expect(home.featured_official).toHaveLength(6)
+    expect(home.trending_community).toHaveLength(6)
+    expect(home.themes).toHaveLength(12)
+    expect(home.topics).toHaveLength(5)
+    expect(home.topics.every((topic) => topic.route_count >= 1)).toBe(true)
+    expect(new Set(home.themes.map((theme) => theme.tag)).size).toBe(home.themes.length)
+    expect(home.themes.find((theme) => theme.tag === '共享')?.route_count).toBe(8)
+    expect(home.themes.some((theme) => theme.tag === ' 共享 ')).toBe(false)
+
+    for (const city of ['长沙', '长沙市', 'changsha', 'CHANGSHA', ' 长沙 ']) {
+      const aliased = buildMockHome(new URLSearchParams({ city }), routes, new Map())
+      expect(aliased.featured_official).toHaveLength(6)
+    }
+    expect(buildMockHome(new URLSearchParams({ city: '武汉' }), routes, new Map())).toEqual({
+      featured_official: [],
+      trending_community: [],
+      themes: [],
+      topics: [],
+    })
+  })
+
+  it('专题主 theme 不存在时回退到真实主题标签', () => {
+    const home = buildMockHome(
+      new URLSearchParams(),
+      [makeRoute('r-history', 'official', 1, ['历史'])],
+      new Map(),
+    )
+
+    expect(home.themes).toEqual([{ tag: '历史', route_count: 1 }])
+    expect(home.topics.find((topic) => topic.id === 'shuyuan')?.theme).toBe('历史')
+    expect(home.topics.find((topic) => topic.id === 'bowuguan')?.theme).toBe('历史')
+  })
+
+  it('同收藏数按 published_at desc 再按 route_id desc 破平局', () => {
+    const routes = [
+      makeRoute('r-a', 'official', 10, ['历史']),
+      makeRoute('r-b', 'official', 10, ['历史']),
+      makeRoute('r-c', 'official', 10, ['历史']),
+      makeRoute('r-d', 'official', 11, ['历史']),
+    ]
+    const timestamps = new Map<string, string>([
+      ['r-a', '2026-01-01T00:00:00.000Z'],
+      ['r-b', '2026-01-02T00:00:00.000Z'],
+      ['r-c', '2026-01-02T00:00:00.000Z'],
+      ['r-d', '2025-12-31T00:00:00.000Z'],
+    ])
+    expect(
+      buildMockHome(new URLSearchParams(), routes, timestamps).featured_official.map((r) => r.id),
+    ).toEqual(['r-d', 'r-c', 'r-b', 'r-a'])
+
+    const missingTimes = [
+      makeRoute('r-a', 'official', 10, ['历史']),
+      makeRoute('r-b', 'official', 10, ['历史']),
+      makeRoute('r-c', 'official', 10, ['历史']),
+    ]
+    expect(
+      buildMockHome(new URLSearchParams(), missingTimes, new Map()).featured_official.map(
+        (r) => r.id,
+      ),
+    ).toEqual(['r-c', 'r-b', 'r-a'])
+  })
+
+  it('发布时把真实 nowIso 写入 route -> published_at 映射', async () => {
+    const before = mockRoutePublishedAt('r-jiangbian')
+    await handleMock('POST', '/submissions/s-003/publish', new URLSearchParams(), {}, null, {
+      demo: true,
+    })
+    const after = mockRoutePublishedAt('r-jiangbian')
+
+    expect(before).toBeTruthy()
+    expect(after).toBeTruthy()
+    expect(after).not.toBe(before)
+    expect(Number.isNaN(Date.parse(after ?? ''))).toBe(false)
+  })
+})
+
 describe('A-11 契约切换静态保障', () => {
   it('featured 使用生成的 Home 类型与 /home，不再保留 /routes 适配器或临时类型', () => {
     expect(featuredSource).toContain("Schemas['HomeResponse']")
@@ -209,5 +302,12 @@ describe('A-11 契约切换静态保障', () => {
     expect(showcaseSource).toContain('buildQuickThemes')
     expect(showcaseSource).toMatch(/v-if="item\.route_count !== null"/)
     expect(showcaseSource).not.toContain('counts.get(tag) ?? 0')
+  })
+
+  it('组件卸载中止首页请求，并忽略取消后的回写', () => {
+    expect(showcaseSource).toContain('new AbortController()')
+    expect(showcaseSource).toContain('loadShowcaseData({ signal: controller.signal })')
+    expect(showcaseSource).toContain('loadController?.abort()')
+    expect(showcaseSource).toContain('if (controller.signal.aborted) return')
   })
 })
