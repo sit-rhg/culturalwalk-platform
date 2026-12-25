@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -437,6 +438,10 @@ class CommunityService:
 
     def favorite_counts_map(self) -> dict[uuid.UUID, int]:
         return self.repo.favorite_counts_map()
+
+    def favorite_counts_query(self) -> Select[Any]:
+        """返回本模块拥有的收藏数聚合查询，供 discovery 的公开列表分页排序接入。"""
+        return self.repo.favorite_counts_query()
 
     def is_favorited(self, user_id: uuid.UUID, route_id: uuid.UUID) -> bool:
         return self.repo.get_favorite(user_id=user_id, route_id=route_id) is not None

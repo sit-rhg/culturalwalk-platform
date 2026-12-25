@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1137,6 +1137,26 @@ class RoutesService:
         rows = self.repo.list_public_route_rows()
         return [
             self._public_route_row(route, version, owner_id) for route, version, owner_id in rows
+        ]
+
+    def list_public_route_batch(
+        self,
+        *,
+        sort: str,
+        after: tuple[int, datetime, uuid.UUID] | None,
+        limit: int,
+        favorite_counts_query: Select[Any] | None = None,
+    ) -> list[tuple[PublicRouteRow, int | None]]:
+        """按排序游标分批返回已发布路线投影；hot 时附带 SQL 聚合的收藏数。"""
+        rows = self.repo.list_public_route_batch(
+            sort=sort,
+            after=after,
+            limit=limit,
+            favorite_counts_query=favorite_counts_query,
+        )
+        return [
+            (self._public_route_row(route, version, owner_id), favorite_count)
+            for route, version, owner_id, favorite_count in rows
         ]
 
     def get_public_route_with_version(self, *, route_id: uuid.UUID) -> PublicRouteRow:

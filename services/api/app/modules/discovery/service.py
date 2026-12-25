@@ -228,34 +228,9 @@ class _RouteFilter:
 Position = tuple[int, datetime, uuid.UUID]
 
 
-def _position(row: PublicRouteRow, favorite_count: int) -> Position:
-    return favorite_count, row.version_created_at, row.route_id
-
-
-def _sort_entries(
-    entries: list[tuple[PublicRouteRow, int]], sort: str
-) -> list[tuple[PublicRouteRow, int]]:
-    if sort in ("latest", "oldest"):
-        entries.sort(
-            key=lambda item: (item[0].version_created_at, item[0].route_id),
-            reverse=sort == "latest",
-        )
-    else:
-        entries.sort(key=lambda item: _position(*item), reverse=True)
-    return entries
-
-
-def _after_cursor(position: Position, after: Position, sort: str) -> bool:
-    """判断候选是否位于游标之后（按当前排序方向）。"""
-    fav, at, route_id = position
-    after_fav, after_at, after_id = after
-    if sort in ("latest", "oldest"):
-        current: tuple[datetime, uuid.UUID] = (at, route_id)
-        cursor: tuple[datetime, uuid.UUID] = (after_at, after_id)
-        return current < cursor if sort == "latest" else current > cursor
-    current_tuple = (fav, at, route_id)
-    cursor_tuple = (after_fav, after_at, after_id)
-    return current_tuple < cursor_tuple
+def _position(row: PublicRouteRow, favorite_count: int | None) -> Position:
+    # latest/oldest 不看收藏数，游标里的 f 只为保持旧游标结构可解析而保留。
+    return favorite_count or 0, row.version_created_at, row.route_id
 
 
 class DiscoveryService:
@@ -295,27 +270,24 @@ class DiscoveryService:
             channel=channel,
         )
         after = _decode_route_cursor(cursor, sort) if cursor else None
-        favorite_counts = self.community.favorite_counts_map()
-        entries = [
-            (row, favorite_counts.get(row.route_id, 0))
-            for row in self.routes.list_public_route_rows()
-        ]
-        _sort_entries(entries, sort)
+        # hot 需要收藏数排序：由社区模块构造聚合投影，routes 在 SQL 中只读 join；
+        # 每批只取 batch_size 条，不再全表物化已发布路线或完整快照。
+        favorite_counts_query = self.community.favorite_counts_query() if sort == "hot" else None
 
-        matched: list[tuple[PublicRouteRow, int]] = []
+        matched: list[tuple[PublicRouteRow, int | None]] = []
         scan_after = after
         exhausted = False
         batches = 0
         batch_size = max(limit + 1, DEFAULT_LIMIT)
         while len(matched) <= limit and not exhausted and batches < _MAX_SCAN_BATCHES:
-            candidates = [
-                entry
-                for entry in entries
-                if scan_after is None or _after_cursor(_position(*entry), scan_after, sort)
-            ]
-            batch = candidates[:batch_size]
+            batch = self.routes.list_public_route_batch(
+                sort=sort,
+                after=scan_after,
+                limit=batch_size,
+                favorite_counts_query=favorite_counts_query,
+            )
             batches += 1
-            if len(candidates) < batch_size:
+            if len(batch) < batch_size:
                 exhausted = True
             if not batch:
                 break

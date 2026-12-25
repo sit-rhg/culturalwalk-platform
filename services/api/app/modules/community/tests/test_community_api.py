@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.pagination import DEFAULT_LIMIT
 from app.modules.audit.models import AuditLog
 from app.modules.catalog.models import FactConfidence, Place, PlaceFact, PlaceSource, PlaceStatus
 from app.modules.community.models import Comment, CommunityIdempotencyResponse, Favorite
@@ -327,6 +328,136 @@ def test_list_default_sorts_by_favorites(client: TestClient, db_session: Session
     mismatched = client.get(ROUTES_API, params={"sort": "latest", "cursor": first["next_cursor"]})
     assert mismatched.status_code == 400
     assert mismatched.json()["error"]["code"] == "INVALID_CURSOR"
+
+
+def test_public_list_skips_full_loads_and_batches_sql(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """列表路径不能再全量拉路线/收藏 map，每批只走 SQL 游标分页。"""
+    _published_route(db_session, title="路线甲", published_at=datetime.now(UTC))
+    _published_route(db_session, title="路线乙", published_at=datetime.now(UTC))
+
+    calls: list[dict[str, object]] = []
+    original = RoutesService.list_public_route_batch
+
+    def spy(self: RoutesService, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    def forbid(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("公开列表不应再全量加载路线或收藏 map")
+
+    monkeypatch.setattr(RoutesService, "list_public_route_batch", spy)
+    monkeypatch.setattr(RoutesService, "list_public_route_rows", forbid)
+    monkeypatch.setattr(CommunityService, "favorite_counts_map", forbid)
+
+    hot = client.get(ROUTES_API)
+    assert hot.status_code == 200, hot.text
+    assert calls and calls[0]["sort"] == "hot"
+    assert calls[0]["favorite_counts_query"] is not None
+    assert calls[0]["limit"] == DEFAULT_LIMIT + 1
+
+    calls.clear()
+    latest = client.get(ROUTES_API, params={"sort": "latest"})
+    assert latest.status_code == 200, latest.text
+    assert calls and calls[0]["favorite_counts_query"] is None
+
+
+def test_public_list_scan_cap_still_returns_continuation_in_batches(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for index in range(5):
+        _published_route(
+            db_session,
+            title=f"历史路线 {index}",
+            theme_tags=["历史"],
+            published_at=datetime.now(UTC) - timedelta(minutes=index),
+        )
+    calls: list[dict[str, object]] = []
+    original = RoutesService.list_public_route_batch
+
+    def spy(self: RoutesService, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(RoutesService, "list_public_route_batch", spy)
+    monkeypatch.setattr("app.modules.discovery.service.DEFAULT_LIMIT", 2)
+    monkeypatch.setattr("app.modules.discovery.service._MAX_SCAN_BATCHES", 2)
+
+    first = client.get(ROUTES_API, params={"theme": "美食", "limit": 1})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["items"] == []
+    assert body["next_cursor"] is not None
+    assert len(calls) == 2
+    assert [call["limit"] for call in calls] == [2, 2]
+    assert calls[0]["after"] is None
+    assert calls[1]["after"] is not None
+
+
+def test_public_list_hot_paginates_equal_favorite_counts(
+    client: TestClient, db_session: Session
+) -> None:
+    base = datetime.now(UTC) - timedelta(hours=1)
+    route_ids = [
+        _published_route(
+            db_session,
+            title=f"同收藏路线{index}",
+            published_at=base + timedelta(minutes=index),
+        )
+        for index in range(3)
+    ]
+    for route_id in route_ids:
+        db_session.add(Favorite(user_id=uuid.uuid4(), route_id=route_id))
+    db_session.commit()
+
+    collected: list[str] = []
+    cursor: str | None = None
+    for _ in range(5):
+        params: dict[str, object] = {"limit": 1}
+        if cursor is not None:
+            params["cursor"] = cursor
+        body = client.get(ROUTES_API, params=params).json()
+        collected.extend(item["id"] for item in body["items"])
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+    assert collected == [str(route_id) for route_id in reversed(route_ids)]
+
+
+def test_public_list_latest_and_oldest_paginate_by_cursor(
+    client: TestClient, db_session: Session
+) -> None:
+    base = datetime.now(UTC) - timedelta(hours=1)
+    route_ids = [
+        _published_route(
+            db_session,
+            title=f"分页路线{index}",
+            published_at=base + timedelta(minutes=index),
+        )
+        for index in range(3)
+    ]
+
+    def collect(sort: str) -> list[str]:
+        result: list[str] = []
+        cursor: str | None = None
+        for _ in range(5):
+            params: dict[str, object] = {"sort": sort, "limit": 1}
+            if cursor is not None:
+                params["cursor"] = cursor
+            body = client.get(ROUTES_API, params=params).json()
+            result.extend(item["id"] for item in body["items"])
+            cursor = body["next_cursor"]
+            if cursor is None:
+                break
+        return result
+
+    assert collect("latest") == [str(route_id) for route_id in reversed(route_ids)]
+    assert collect("oldest") == [str(route_id) for route_id in route_ids]
 
 
 def test_route_detail_days_and_etag(client: TestClient, db_session: Session) -> None:
