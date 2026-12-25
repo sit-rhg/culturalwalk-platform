@@ -39,7 +39,7 @@ test('375×812 移动视口全页面零横向滚动 & 首页首屏 ≤ 2000ms', 
 
   await test.step('路线详情页与公开作者主页无横向滚动', async () => {
     await page.locator('main a[href^="/routes/"]').first().click()
-    await expect(page.locator('.route-detail h2.title')).toBeVisible()
+    await expect(page.locator('.route-detail h1.title')).toBeVisible()
     await assertNoHorizontalOverflow(page, '路线详情 /routes/:id')
 
     const authorLink = page.locator('a.author-link[href^="/users/"]')

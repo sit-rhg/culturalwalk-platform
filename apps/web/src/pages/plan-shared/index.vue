@@ -97,7 +97,7 @@ watch(token, load)
   <div class="shared-plan">
     <div class="studio-head">
       <div class="studio-head-main">
-        <h2>分享行程</h2>
+        <h1>分享行程</h1>
         <p class="muted">通过公开链接只读查看行程安排与费用区间。</p>
       </div>
       <RouterLink class="btn ghost small" to="/planner">我也要规划行程</RouterLink>
@@ -109,6 +109,7 @@ watch(token, load)
 
     <div v-else-if="errorText" class="card">
       <EmptyState
+        role="alert"
         :title="notFound ? '分享链接无效或已失效' : '行程加载失败'"
         :hint="notFound ? '该行程可能已被作者删除，或分享链接填写有误' : errorText"
       >
@@ -177,6 +178,10 @@ watch(token, load)
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .shared-plan {
   max-width: 920px;
   margin: 0 auto;
