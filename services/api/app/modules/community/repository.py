@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import Select, and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.community.models import (
@@ -170,6 +171,17 @@ class CommunityRepository:
         return int(getattr(result, "rowcount", 0) or 0)
 
     def favorite_counts_map(self) -> dict[uuid.UUID, int]:
-        """批量取全部路线的收藏数（discovery 分页排序用）。"""
+        """批量取全部路线的收藏数（首页聚合排序用）。"""
         stmt = select(Favorite.route_id, func.count()).group_by(Favorite.route_id)
         return {route_id: int(total) for route_id, total in self.db.execute(stmt)}
+
+    def favorite_counts_query(self) -> Select[Any]:
+        """收藏数聚合查询（只读），供 discovery 在已发布路线分页 SQL 中直接 join。
+
+        收藏数据仍由本模块构造和拥有；routes 只接收现成的 SQL 聚合投影做排序，
+        不 import 本模块的 models。返回的是可重复使用的 select，不执行查询。
+        """
+        return select(
+            Favorite.route_id.label("route_id"),
+            func.count().label("favorite_count"),
+        ).group_by(Favorite.route_id)
