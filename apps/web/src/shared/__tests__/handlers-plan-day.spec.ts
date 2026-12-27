@@ -571,7 +571,7 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(user2List.items.map((item) => item.id)).not.toContain(planC.id)
   }, 30000)
 
-  it('行程归属校验：非 owner 不能读取、调序、分享、转草稿或删除，未登录 401', async () => {
+  it('行程归属校验：GET/PATCH/share/to-draft 非 owner 403，DELETE 非 owner 与不存在统一 404，未登录 401', async () => {
     const plan = await newPlan()
     const ids = idsOf(itemsOf(plan))
     const path = `/plans/${plan.id}`
@@ -594,13 +594,33 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
       code: 'FORBIDDEN',
     } satisfies Partial<MockError>)
     await expect(call('DELETE', path, undefined, other)).rejects.toMatchObject({
-      status: 403,
-      code: 'FORBIDDEN',
+      status: 404,
+      code: 'PLAN_NOT_FOUND',
     } satisfies Partial<MockError>)
-    await expect(call('GET', path, undefined, null)).rejects.toMatchObject({
-      status: 401,
-      code: 'UNAUTHORIZED',
-    } satisfies Partial<MockError>)
+
+    for (const [method, target] of [
+      ['GET', path],
+      ['POST', `${path}/share`],
+      ['POST', `${path}/to-draft`],
+      ['DELETE', path],
+    ] as const) {
+      await expect(call(method, target, undefined, null)).rejects.toMatchObject({
+        status: 401,
+        code: 'UNAUTHORIZED',
+      } satisfies Partial<MockError>)
+    }
+
+    const missingPath = '/plans/plan-missing-u04'
+    for (const [method, target] of [
+      ['POST', `${missingPath}/share`],
+      ['POST', `${missingPath}/to-draft`],
+      ['DELETE', missingPath],
+    ] as const) {
+      await expect(call(method, target)).rejects.toMatchObject({
+        status: 404,
+        code: 'PLAN_NOT_FOUND',
+      } satisfies Partial<MockError>)
+    }
 
     const still = await call<PlanDetail>('GET', path)
     expect(idsOf(itemsOf(still))).toEqual(ids)
@@ -642,7 +662,7 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(replay).toEqual(first)
   }, 30000)
 
-  it('Idempotency-Key 按 trim 后同键重放，短键与超长键 422，纯空白按无键放行', async () => {
+  it('Idempotency-Key 按 trim 后同键重放，长度按 Unicode 码点校验（含 emoji 边界），短键与超长键 422，纯空白按无键放行', async () => {
     const plan = await newPlan()
     const ids = idsOf(itemsOf(plan))
     const path = `/plans/${plan.id}/days/1`
@@ -679,5 +699,30 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
       idempotencyKey: '   ',
     })
     expect(idsOf(itemsOf(whitespaceKey))).toEqual(bodyA.place_ids)
+
+    const emojiPayloads = [
+      { key: '😀'.repeat(33), body: bodyB },
+      { key: '😀'.repeat(64), body: bodyA },
+    ]
+    for (const { key: emojiKey, body: payload } of emojiPayloads) {
+      expect(emojiKey.length).toBeGreaterThan(64)
+      const response = await call<PlanDetail>('PATCH', path, payload, TOKEN, {
+        idempotencyKey: emojiKey,
+      })
+      expect(idsOf(itemsOf(response))).toEqual(payload.place_ids)
+    }
+    const beforeBadEmoji = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    for (const badEmojiKey of ['😀'.repeat(7), '😀'.repeat(65)]) {
+      const error = await call('PATCH', path, bodyB, TOKEN, { idempotencyKey: badEmojiKey }).catch(
+        (reason: unknown) => reason,
+      )
+      expect(error).toBeInstanceOf(MockError)
+      expect(error).toMatchObject({
+        status: 422,
+        code: 'VALIDATION_FAILED',
+      } satisfies Partial<MockError>)
+    }
+    const afterBadEmoji = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    expect(idsOf(itemsOf(afterBadEmoji))).toEqual(idsOf(itemsOf(beforeBadEmoji)))
   }, 30000)
 })

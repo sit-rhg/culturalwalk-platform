@@ -813,6 +813,15 @@ function requireOwnedPlan(planId: string, user: User | null): MockPlanDetail {
   return plan
 }
 
+function requireDeletablePlan(planId: string, user: User | null): MockPlanDetail {
+  if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+  const plan = state.plans.get(planId)
+  if (!plan || state.planOwners.get(planId) !== user.id) {
+    throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+  }
+  return plan
+}
+
 function planDayIdempotencyScope(
   userId: string,
   planId: string,
@@ -1721,7 +1730,8 @@ const table: Array<[string, string, Handler]> = [
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
 
     const requestKey = idempotencyKey?.trim() || null
-    if (requestKey && (requestKey.length < 8 || requestKey.length > 64)) {
+    const keyLength = requestKey ? Array.from(requestKey).length : 0
+    if (requestKey && (keyLength < 8 || keyLength > 64)) {
       throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 长度必须是 8-64 个字符')
     }
     const placeIds = parsePlanDayPlaceIds(body)
@@ -1822,7 +1832,7 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['DELETE', '/plans/:plan_id', ({ user }, params) => {
-    const plan = requireOwnedPlan(params.plan_id, user)
+    const plan = requireDeletablePlan(params.plan_id, user)
     state.plans.delete(plan.id)
     state.planPreferences.delete(plan.id)
     state.planOwners.delete(plan.id)
