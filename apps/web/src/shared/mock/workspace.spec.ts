@@ -52,4 +52,26 @@ describe('mock buildPlan 折线与日序', () => {
       expect(day.intro?.trim().length ?? 0).toBeGreaterThan(0)
     }
   })
+
+  it('默认生成正常行程，显式 degraded 选项才生成整体降级样例', () => {
+    const normal = buildPlan(INPUT)
+    expect(normal.degraded).toBe(false)
+    expect(normal.degraded_reason ?? null).toBeNull()
+    expect((normal.steps ?? []).every((step) => step.degraded !== true)).toBe(true)
+    const normalLegs = (normal.days_plan ?? []).flatMap((day) =>
+      (day.items ?? []).slice(1).map((item) => item.leg_from_prev),
+    )
+    expect(normalLegs.length).toBeGreaterThan(0)
+    expect(normalLegs.every((leg) => leg?.degraded === false)).toBe(true)
+
+    const degraded = buildPlan(INPUT, { degraded: true })
+    expect(degraded.degraded).toBe(true)
+    expect(degraded.degraded_reason).toBe('map_estimated')
+    expect(degraded.steps?.find((step) => step.agent === 'planner')?.degraded).toBe(true)
+    const degradedLegs = (degraded.days_plan ?? []).flatMap((day) =>
+      (day.items ?? []).slice(1).map((item) => item.leg_from_prev),
+    )
+    expect(degradedLegs.length).toBeGreaterThan(0)
+    expect(degradedLegs.every((leg) => leg?.degraded === true)).toBe(true)
+  })
 })

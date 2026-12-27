@@ -152,6 +152,7 @@ const state = {
   publications: new Map<string, MockPublicationRecord>(),
   currentPublications: new Map<string, string>(),
   rejectedFacts: [] as PendingPlaceFact[],
+  planDayIdempotency: new Map<string, { payload: string; response: string }>(),
 }
 
 const DEFAULT_FACT_UPDATED_AT = '2026-04-01T00:00:00Z'
@@ -608,8 +609,13 @@ function chooseLegMode(distanceMeters: number, modes: LegMode[]): LegMode {
   return LEG_MODE_PRIORITY.find((mode) => allowed.includes(mode)) ?? allowed[0]
 }
 
-/** mock 没有地图服务：按直线距离估算相邻站点路段，用 degraded 标明估算结果。 */
-function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): RouteLeg {
+/** mock 没有地图服务：按直线距离估算相邻站点路段；degraded 跟随行程整体样例标记。 */
+function approximateLeg(
+  from: RoutePoint,
+  to: RoutePoint,
+  modes: LegMode[],
+  degraded: boolean,
+): RouteLeg {
   const straight = haversineMeters(from.lat, from.lon, to.lat, to.lon)
   const mode = chooseLegMode(straight, modes)
   const distance = Math.max(1, Math.round(straight * 1.25))
@@ -626,7 +632,7 @@ function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): Rou
       [from.lat, from.lon],
       [to.lat, to.lon],
     ],
-    degraded: true,
+    degraded,
   }
 }
 
@@ -768,7 +774,20 @@ interface Ctx {
   query: URLSearchParams
   body: Record<string, unknown>
   user: User | null
-  idempotencyKey?: string
+  idempotencyKey: string | null
+}
+
+function canonicalPlanDayPayload(body: Record<string, unknown>): string {
+  return JSON.stringify({ place_ids: body.place_ids ?? null })
+}
+
+function planDayIdempotencyScope(
+  userId: string,
+  planId: string,
+  dayIndex: number,
+  key: string,
+): string {
+  return JSON.stringify([userId, 'PATCH', planId, dayIndex, key])
 }
 
 type Handler = (ctx: Ctx, params: Record<string, string>) => unknown | Promise<unknown>
@@ -1629,13 +1648,15 @@ const table: Array<[string, string, Handler]> = [
           cost: plan.cost ?? { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 },
           days_plan: plan.days_plan ?? [],
           created_at: plan.created_at ?? nowIso(),
+          degraded: Boolean(plan.degraded),
+          degraded_reason: plan.degraded_reason ?? null,
         }
       }
     }
     throw new MockError(404, 'NOT_FOUND', '分享链接无效或已失效')
   }],
 
-  ['POST', '/plans', async ({ body, user }) => {
+  ['POST', '/plans', async ({ body, user, query }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '登录后才能生成行程')
     const input = body as unknown as PlanInput
     if (!input.city) throw new MockError(422, 'VALIDATION_FAILED', '请选择城市')
@@ -1647,7 +1668,7 @@ const table: Array<[string, string, Handler]> = [
       throw new MockError(422, 'VALIDATION_FAILED', '偏好说明请控制在 200 字以内')
     }
     await sleep(900)
-    const plan = buildPlan(input)
+    const plan = buildPlan(input, { degraded: query.get('mock_degraded') === '1' })
     state.plans.set(plan.id, plan)
     state.planPreferences.set(plan.id, {
       startPoint: parseStartPoint(input.start_point),
@@ -1662,15 +1683,36 @@ const table: Array<[string, string, Handler]> = [
     return plan
   }],
 
-  ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user }, params) => {
+  ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user, idempotencyKey }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+
+    const dayIndex = Number(params.day_index)
+    const requestKey = idempotencyKey && idempotencyKey.trim() ? idempotencyKey : null
+    const canonicalPayload = requestKey ? canonicalPlanDayPayload(body) : null
+    const cacheKey =
+      requestKey && Number.isInteger(dayIndex)
+        ? planDayIdempotencyScope(user.id, params.plan_id, dayIndex, requestKey)
+        : null
+    if (cacheKey && canonicalPayload !== null) {
+      const cached = state.planDayIdempotency.get(cacheKey)
+      if (cached) {
+        if (cached.payload !== canonicalPayload) {
+          throw new MockError(
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            '同一个幂等键不能用于不同的调序或删除请求',
+          )
+        }
+        return JSON.parse(cached.response) as PlanDetail
+      }
+    }
+
     const plan = state.plans.get(params.plan_id)
     if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
     if (plan.state !== 'READY') {
       throw new MockError(409, 'PLAN_NOT_READY', '这份行程还没生成完，暂时不能微调')
     }
 
-    const dayIndex = Number(params.day_index)
     const daysPlan = plan.days_plan ?? []
     const totalDays = plan.days ?? daysPlan.length
     if (!Number.isInteger(dayIndex) || dayIndex < 1 || dayIndex > totalDays) {
@@ -1719,11 +1761,12 @@ const table: Array<[string, string, Handler]> = [
     const prefs = state.planPreferences.get(plan.id)
     const storedTransports = normalizeTransports(prefs?.transports ?? [])
     const transports: LegMode[] = storedTransports.length > 0 ? storedTransports : ['walk']
+    const degradedLegs = plan.degraded === true
     let previous: RoutePoint | null =
       dayIndex === 1 && prefs?.startPoint ? { ...prefs.startPoint } : null
     const items: PlanDayItem[] = resolved.map(({ item, place }, index) => {
       const current: RoutePoint = { name: place.name, lat: place.lat, lon: place.lon }
-      const legFromPrev = previous ? approximateLeg(previous, current, transports) : null
+      const legFromPrev = previous ? approximateLeg(previous, current, transports, degradedLegs) : null
       previous = current
       return {
         ...item,
@@ -1745,6 +1788,11 @@ const table: Array<[string, string, Handler]> = [
       ),
     }
     state.plans.set(plan.id, updated)
+    if (cacheKey && canonicalPayload !== null) {
+      const response = JSON.stringify(updated)
+      state.planDayIdempotency.set(cacheKey, { payload: canonicalPayload, response })
+      return JSON.parse(response) as PlanDetail
+    }
     return updated
   }],
 
@@ -1825,8 +1873,8 @@ export async function handleMock<T>(
   query: URLSearchParams,
   body: unknown,
   token: string | null,
-  /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链 */
-  options: { demo?: boolean; idempotencyKey?: string } = {},
+  /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链；idempotencyKey 与真实请求头同源 */
+  options: { demo?: boolean; idempotencyKey?: string | null } = {},
 ): Promise<T> {
   // 大量顺序调用的单测不需要模拟网络延迟，否则会无谓累积到测试超时。
   if (import.meta.env.MODE !== 'test') await sleep(180 + Math.random() * 220)
@@ -1835,7 +1883,7 @@ export async function handleMock<T>(
     query,
     body: (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
     user,
-    idempotencyKey: options.idempotencyKey,
+    idempotencyKey: options.idempotencyKey ?? null,
   }
   for (const [verb, pattern, handler] of table) {
     if (verb !== method.toUpperCase()) continue

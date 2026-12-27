@@ -291,7 +291,12 @@ export function summarizePlanCost(items: PricedPlanItem[], people = 1): CostSumm
   }
 }
 
-export function buildPlan(input: PlanInput): MockPlanDetail {
+export interface BuildPlanOptions {
+  degraded?: boolean
+}
+
+export function buildPlan(input: PlanInput, options: BuildPlanOptions = {}): MockPlanDetail {
+  const degraded = options.degraded === true
   const days = Math.max(1, Math.min(input.days, 7))
   const perDay = input.pace === 'packed' ? 4 : input.pace === 'relaxed' ? 2 : 3
   const transport = (input.transport?.[0] ?? 'walk') as Schemas['RouteLeg']['mode']
@@ -328,7 +333,7 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
                 [prevPlace.lat, prevPlace.lon],
                 [place.lat, place.lon],
               ],
-              degraded: true,
+              degraded,
             }
           : null,
       }
@@ -354,12 +359,17 @@ export function buildPlan(input: PlanInput): MockPlanDetail {
     share_token: null,
     error_code: null,
     created_at: new Date().toISOString(),
-    // mock 样例带降级标记，便于本地直接验收降级提示条、步骤徽标与路段「估算」标签。
-    degraded: true,
-    degraded_reason: 'map_estimated',
+    // 默认生成正常样例；mock_degraded=1 时才整体切到降级样例，便于验收降级提示条与路段「估算」标签。
+    degraded,
+    degraded_reason: degraded ? 'map_estimated' : null,
     steps: [
       { agent: 'researcher', status: 'done', duration_ms: 1200 },
-      { agent: 'planner', status: 'done', duration_ms: 2400, degraded: true },
+      {
+        agent: 'planner',
+        status: 'done',
+        duration_ms: 2400,
+        ...(degraded ? { degraded: true } : {}),
+      },
       { agent: 'critic', status: 'done', duration_ms: 900 },
       { agent: 'verifier', status: 'done', duration_ms: 700 },
     ],
