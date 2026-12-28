@@ -5,7 +5,7 @@ import type { Router } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 import { ApiError } from '@/shared/api'
-import { clearMockRoutePublication, handleMock } from '@/shared/mock/handlers'
+import { clearMockRouteForkState, clearMockRoutePublication, handleMock } from '@/shared/mock/handlers'
 import { ROUTE_NODES } from '@/shared/mock/places'
 import { ROUTES } from '@/shared/mock/routes'
 import {
@@ -421,6 +421,7 @@ describe('ForkConfirmModal 失败动作', () => {
 describe('mock /routes/:route_id/fork', () => {
   it('作者返回严格 RouteDraft；发布保留频道/封面，节点媒体与来源复制，同 key 重放同一草稿', async () => {
     const restore = installForkFixture()
+    let createdId: string | undefined
     try {
       const created = await handleMock<Schemas['RouteDraft']>(
         'POST',
@@ -444,6 +445,7 @@ describe('mock /routes/:route_id/fork', () => {
         'title',
         'updated_at',
       ])
+      createdId = created.id
       expect(created.route_id).toBe('r-yuelu')
       expect(created.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
       expect(created.state).toBe('EDITING')
@@ -537,6 +539,16 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       expect(unpublished.state).toBe('UNPUBLISHED')
+      const unpublishedHistory = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
+        'GET',
+        '/publications',
+        new URLSearchParams({ state: 'UNPUBLISHED' }),
+        undefined,
+        'mock-token:u-900',
+      )
+      const unpublishedRecord = unpublishedHistory.items.find((item) => item.route_id === 'r-yuelu')
+      expect(unpublishedRecord?.state).toBe('UNPUBLISHED')
+      expect(unpublishedRecord?.unpublished_reason).toBe('升级到第二版路线')
       const routesAfterUnpublish = await handleMock<{ items: Schemas['RouteSummary'][] }>(
         'GET',
         '/routes',
@@ -582,6 +594,30 @@ describe('mock /routes/:route_id/fork', () => {
       )
       expect(publishedDetail.version_id).toBe(submission.version_id)
       expect(publishedDetail.content_hash).toBe(submission.content_hash)
+      expect(publishedDetail.title).toBe('岳麓山修订版')
+      expect(publishedDetail.summary).toBe('修订后的路线摘要')
+      expect(publishedDetail.channel).toBe('official')
+      expect(publishedDetail.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
+      const publishedItems = publishedDetail.days?.[0]?.items ?? []
+      expect(publishedItems).toHaveLength(2)
+      expect(publishedItems[0]).toMatchObject({
+        stay_minutes: 120,
+        transport: 'walk',
+        price_min: 5000,
+        price_max: 5000,
+      })
+      expect(publishedItems[0]?.place?.id).toBe('p-yuelushuyuan')
+      expect(publishedItems[1]?.place?.id).toBe('p-aiwanting')
+      const stablePublishedAt = publishedDetail.published_at
+      expect(stablePublishedAt).toBeTruthy()
+      const publishedDetailAgain = await handleMock<Schemas['RouteDetail']>(
+        'GET',
+        '/routes/r-yuelu',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(publishedDetailAgain.published_at).toBe(stablePublishedAt)
       const publicationsAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
         'GET',
         '/publications',
@@ -589,9 +625,36 @@ describe('mock /routes/:route_id/fork', () => {
         undefined,
         'mock-token:u-900',
       )
+      const publishedRecord = publicationsAfterPublish.items.find((item) => item.route_id === 'r-yuelu')
+      expect(publishedRecord?.version_id).toBe(submission.version_id)
+      expect(publishedRecord?.published_at).toBe(stablePublishedAt)
       expect(
-        publicationsAfterPublish.items.find((item) => item.route_id === 'r-yuelu')?.version_id,
-      ).toBe(submission.version_id)
+        publicationsAfterPublish.items.filter((item) => item.route_id === 'r-yuelu'),
+      ).toHaveLength(1)
+      const publishedOnly = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
+        'GET',
+        '/publications',
+        new URLSearchParams({ state: 'PUBLISHED' }),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(publishedOnly.items.filter((item) => item.route_id === 'r-yuelu')).toHaveLength(1)
+      const unpublishedAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
+        'GET',
+        '/publications',
+        new URLSearchParams({ state: 'UNPUBLISHED' }),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(unpublishedAfterPublish.items.some((item) => item.route_id === 'r-yuelu')).toBe(false)
+      const allAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
+        'GET',
+        '/publications',
+        new URLSearchParams({ state: 'ALL' }),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(allAfterPublish.items.filter((item) => item.route_id === 'r-yuelu')).toHaveLength(1)
       const submissionAfterPublish = await handleMock<Schemas['SubmissionDetail']>(
         'GET',
         `/submissions/${submission.id}`,
@@ -602,11 +665,14 @@ describe('mock /routes/:route_id/fork', () => {
       expect(submissionAfterPublish.current_publication_id).toBe(published.id)
     } finally {
       restore()
+      if (createdId) clearMockRouteForkState({ draftIds: [createdId] })
     }
   })
 
   it('非作者返回严格 RouteDraft，发布为 channel=user 且封面清空，节点媒体清空但来源保留', async () => {
     const restore = installForkFixture()
+    const draftIds: string[] = []
+    let publishedRouteId: string | undefined
     try {
       const created = await handleMock<Schemas['RouteDraft']>(
         'POST',
@@ -630,6 +696,7 @@ describe('mock /routes/:route_id/fork', () => {
         'title',
         'updated_at',
       ])
+      draftIds.push(created.id)
       expect(created.route_id).toBeNull()
       expect(created.cover_url).toBeNull()
       expect(created.base_version_id).toBe('v-r-yuelu-3')
@@ -652,6 +719,7 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-001',
       )
       const { submittedRouteId, publication: published } = await publishForkedDraft(created.id, 'mock-token:u-001')
+      publishedRouteId = published.route_id ?? undefined
       const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
         'GET',
         '/routes',
@@ -668,7 +736,43 @@ describe('mock /routes/:route_id/fork', () => {
       expect(routes.items.filter((route) => route.id === published.route_id)).toHaveLength(1)
       expect(publishedRoute?.channel).toBe('user')
       expect(publishedRoute?.cover_url).toBeNull()
+      const publishedDetail = await handleMock<Schemas['RouteDetail']>(
+        'GET',
+        `/routes/${published.route_id}`,
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-001',
+      )
+      const sourcePlaceIds = ROUTE_NODES['r-yuelu']!.map((node) => node.placeId)
+      expect(publishedDetail.title).toBe(publishedRoute?.title)
+      expect(publishedDetail.version_id).toBe(published.version_id)
+      expect(publishedDetail.content_hash).toBe(published.content_hash)
+      expect(publishedDetail.days?.[0]?.items?.map((item) => item.place?.id)).toEqual(sourcePlaceIds)
+      expect(publishedDetail.days?.[0]?.items?.[0]?.source_ids).toEqual(['source-a', 'source-b'])
+      const dynamicFork = await handleMock<Schemas['RouteDraft']>(
+        'POST',
+        `/routes/${published.route_id}/fork`,
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-001',
+        { idempotencyKey: UUID_G },
+      )
+      draftIds.push(dynamicFork.id)
+      expect(dynamicFork.route_id).toBe(published.route_id)
+      const dynamicForkDetail = await handleMock<Schemas['RouteDraftDetail']>(
+        'GET',
+        `/route-drafts/${dynamicFork.id}`,
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-001',
+      )
+      expect(dynamicForkDetail.nodes?.map((node) => node.place?.id)).toEqual(sourcePlaceIds)
+      expect(dynamicForkDetail.nodes?.[0]?.source_ids).toEqual(['source-a', 'source-b'])
     } finally {
+      clearMockRouteForkState({
+        routeIds: publishedRouteId ? [publishedRouteId] : [],
+        draftIds,
+      })
       restore()
     }
   })

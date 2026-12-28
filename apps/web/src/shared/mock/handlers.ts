@@ -47,6 +47,11 @@ type RouteSummary = Schemas['RouteSummary']
 type Submission = Schemas['Submission']
 type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
+type PublicationSummary = Schemas['PublicationSummary']
+type MockPublicationRecord = PublicationSummary & {
+  detail?: Schemas['RouteDetail']
+  nodes?: DraftNode[]
+}
 
 export class MockError extends Error {
   constructor(
@@ -114,26 +119,153 @@ const state = {
   unpublishedRoutes: new Map<string, RouteSummary>(),
   forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
   draftPublishingMeta: new Map<string, { channel: RouteSummary['channel']; cover_url: string | null }>(),
-  routePublishedVersions: new Map<string, { version_id: string; content_hash: string }>(),
+  publications: new Map<string, MockPublicationRecord>(),
 }
 
-/** 清除路线当前在架版本的元数据；下线和测试夹具还原都要回到初始状态。 */
+/** 清除路线当前在架记录；下线与测试夹具还原都要回到初始状态。 */
 export function clearMockRoutePublication(routeId: string): void {
-  state.routePublishedVersions.delete(routeId)
+  state.publications.delete(routeId)
+}
+
+/** 仅测试使用：清掉 fork 产生的草稿、投稿、审核任务和路线，避免污染其他用例。 */
+export function clearMockRouteForkState(options: {
+  routeIds?: readonly string[]
+  draftIds?: readonly string[]
+} = {}): void {
+  const routeIds = new Set(options.routeIds ?? [])
+  const draftIds = new Set(options.draftIds ?? [])
+  if (routeIds.size) {
+    state.routes = state.routes.filter((route) => !routeIds.has(route.id))
+    for (const routeId of routeIds) {
+      state.unpublishedRoutes.delete(routeId)
+      state.publications.delete(routeId)
+    }
+  }
+  const submissionIds = new Set<string>()
+  for (const [submissionId, draftId] of state.submissionDrafts) {
+    if (draftIds.has(draftId)) submissionIds.add(submissionId)
+  }
+  if (submissionIds.size) {
+    state.submissions = state.submissions.filter((submission) => !submissionIds.has(submission.id))
+    state.reviewTasks = state.reviewTasks.filter(
+      (task) => !(task.submission_id && submissionIds.has(task.submission_id)),
+    )
+    for (let index = REVIEW_QUEUE.length - 1; index >= 0; index -= 1) {
+      if (submissionIds.has(REVIEW_QUEUE[index]!.submission.id)) REVIEW_QUEUE.splice(index, 1)
+    }
+    for (const submissionId of submissionIds) state.submissionDrafts.delete(submissionId)
+  }
+  state.drafts = state.drafts.filter((draft) => !draftIds.has(draft.id))
+  for (const draftId of draftIds) {
+    delete state.draftNodes[draftId]
+    state.draftPublishingMeta.delete(draftId)
+  }
+  for (const [key, replay] of state.forkReplays) {
+    if (routeIds.has(replay.routeId) || draftIds.has(replay.response.id)) {
+      state.forkReplays.delete(key)
+    }
+  }
+}
+
+function authorOf(source?: { author?: { id?: string; username?: string } | null } | null) {
+  const author = source?.author
+  return author?.id && author.username ? { id: author.id, username: author.username } : null
+}
+
+function publicationResponse(record: MockPublicationRecord): Schemas['Publication'] {
+  return {
+    id: record.id,
+    route_id: record.route_id,
+    version_id: record.version_id,
+    content_hash: record.content_hash,
+    state: record.state,
+    published_at: record.published_at,
+    unpublished_reason: record.unpublished_reason,
+  }
+}
+
+function publicationSummary(record: MockPublicationRecord): PublicationSummary {
+  return {
+    id: record.id,
+    route_id: record.route_id,
+    version_id: record.version_id,
+    content_hash: record.content_hash,
+    state: record.state,
+    published_at: record.published_at,
+    unpublished_reason: record.unpublished_reason,
+    title: record.title,
+    channel: record.channel,
+    author: record.author,
+  }
+}
+
+function staticPublication(route: RouteSummary): MockPublicationRecord {
+  const detail = buildRouteDetail(route.id)
+  return {
+    id: 'pub-' + route.id,
+    route_id: route.id,
+    version_id: detail?.version_id ?? 'ver-' + route.id,
+    content_hash: detail?.content_hash ?? 'mock-' + route.id,
+    state: 'PUBLISHED',
+    published_at: detail?.published_at ?? nowIso(),
+    unpublished_reason: null,
+    title: route.title,
+    channel: route.channel,
+    author: authorOf(route),
+  }
+}
+
+function publishedDetail(
+  route: RouteSummary,
+  nodes: DraftNode[],
+  versionId: string,
+  contentHash: string,
+  publishedAt: string,
+): Schemas['RouteDetail'] {
+  return {
+    ...route,
+    version_id: versionId,
+    content_hash: contentHash,
+    published_at: publishedAt,
+    is_favorited: false,
+    days: [
+      {
+        day_index: 1,
+        items: nodes.map((node, index) => {
+          const place = node.place ?? null
+          const facts = place ? (PLACE_MAP[place.id]?.facts ?? []) : []
+          const confidence: 'verified' | 'likely' | 'unverified' = facts.some(
+            (fact) => fact.confidence === 'verified',
+          )
+            ? 'verified'
+            : facts.length
+              ? 'likely'
+              : 'unverified'
+          return {
+            position: node.position ?? index + 1,
+            start_time: null,
+            stay_minutes: node.stay_minutes ?? 60,
+            transport: node.transport ?? null,
+            place,
+            place_missing: node.place_missing ?? !place,
+            note: node.note ?? null,
+            source_ids: [...(node.source_ids ?? [])],
+            price_min: node.price_min ?? null,
+            price_max: node.price_max ?? null,
+            confidence,
+          }
+        }),
+      },
+    ],
+  }
 }
 
 function routeDetailFor(routeId: string, summary: RouteSummary): Schemas['RouteDetail'] {
+  const record = state.publications.get(routeId)
+  if (record?.state === 'PUBLISHED' && record.detail) return record.detail
   const detail = buildRouteDetail(routeId)
-  const publishedVersion = state.routePublishedVersions.get(routeId)
-  if (detail) return publishedVersion ? { ...detail, ...publishedVersion } : detail
-  // 非作者 fork 发布出的新路线不在静态 ROUTE_MAP 里，详情按当前在架摘要补一份。
-  return {
-    ...summary,
-    version_id: publishedVersion?.version_id,
-    content_hash: publishedVersion?.content_hash,
-    published_at: nowIso(),
-    days: [],
-  }
+  if (detail) return detail
+  return { ...summary, days: [] }
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -540,22 +672,41 @@ const table: Array<[string, string, Handler]> = [
       cover_url: isAuthor ? (source.cover_url ?? null) : null,
     }
     const nodes: DraftNode[] = []
-    const sourceNodes = ROUTE_NODES[source.id] ?? fallbackNodes()
-    for (const node of sourceNodes) {
-      const extra = node as typeof node & { media_asset_ids?: string[]; source_ids?: string[] }
-      const place = PLACE_MAP[node.placeId]
-      nodes.push({
-        position: nodes.length + 1,
-        place_missing: !place,
-        place: place ?? null,
-        stay_minutes: node.stayMinutes,
-        transport: node.transport,
-        note: node.note ?? null,
-        price_min: node.priceMin ?? null,
-        price_max: node.priceMax ?? null,
-        source_ids: [...(extra.source_ids ?? [])],
-        media_asset_ids: isAuthor ? [...(extra.media_asset_ids ?? [])] : [],
-      })
+    const snapshot = state.publications.get(source.id)
+    const publishedNodes = snapshot?.state === 'PUBLISHED' ? snapshot.nodes : undefined
+    if (publishedNodes) {
+      for (const node of publishedNodes) {
+        nodes.push({
+          position: nodes.length + 1,
+          place_missing: node.place_missing ?? !node.place,
+          place: node.place ?? null,
+          stay_minutes: node.stay_minutes ?? 60,
+          transport: node.transport ?? null,
+          note: node.note ?? null,
+          price_min: node.price_min ?? null,
+          price_max: node.price_max ?? null,
+          source_ids: [...(node.source_ids ?? [])],
+          media_asset_ids: isAuthor ? [...(node.media_asset_ids ?? [])] : [],
+        })
+      }
+    } else {
+      const sourceNodes = ROUTE_NODES[source.id] ?? fallbackNodes()
+      for (const node of sourceNodes) {
+        const extra = node as typeof node & { media_asset_ids?: string[]; source_ids?: string[] }
+        const place = PLACE_MAP[node.placeId]
+        nodes.push({
+          position: nodes.length + 1,
+          place_missing: !place,
+          place: place ?? null,
+          stay_minutes: node.stayMinutes,
+          transport: node.transport,
+          note: node.note ?? null,
+          price_min: node.priceMin ?? null,
+          price_max: node.priceMax ?? null,
+          source_ids: [...(extra.source_ids ?? [])],
+          media_asset_ids: isAuthor ? [...(extra.media_asset_ids ?? [])] : [],
+        })
+      }
     }
     state.drafts.unshift(draft)
     state.draftNodes[draft.id] = nodes
@@ -829,6 +980,8 @@ const table: Array<[string, string, Handler]> = [
       draft.route_id = routeId
     }
     const publishingMeta = draftId ? state.draftPublishingMeta.get(draftId) : undefined
+    const nodes = draftId ? (state.draftNodes[draftId] ?? []) : []
+    const frozenNodes = JSON.parse(JSON.stringify(nodes)) as DraftNode[]
     const content = {
       ...(draft
         ? {
@@ -842,14 +995,16 @@ const table: Array<[string, string, Handler]> = [
       ...(publishingMeta
         ? { channel: publishingMeta.channel, cover_url: publishingMeta.cover_url }
         : {}),
-      ...(draftId ? { cost: costOf(state.draftNodes[draftId] ?? []) } : {}),
+      ...(draftId ? { cost: costOf(nodes) } : {}),
     }
+    let publishedRoute: RouteSummary
     if (archivedRoute) {
       Object.assign(archivedRoute, content)
       state.unpublishedRoutes.delete(routeId)
       state.routes.unshift(archivedRoute)
+      publishedRoute = archivedRoute
     } else {
-      state.routes.unshift({
+      const created: RouteSummary = {
         id: routeId,
         title: draft?.title ?? '新发布路线',
         summary: draft?.summary ?? '',
@@ -859,13 +1014,15 @@ const table: Array<[string, string, Handler]> = [
         theme_tags: [...(draft?.theme_tags ?? [])],
         audience: [...(draft?.audience ?? [])],
         duration_minutes: draft?.duration_minutes ?? 120,
-        cost: costOf(draftId ? (state.draftNodes[draftId] ?? []) : []),
+        cost: costOf(nodes),
         comment_count: 0,
         favorite_count: 0,
-      })
+      }
+      state.routes.unshift(created)
+      publishedRoute = created
     }
-    state.routePublishedVersions.set(routeId, { version_id: versionId, content_hash: contentHash })
-    return {
+    const publishedAt = nowIso()
+    const record: MockPublicationRecord = {
       id: 'pub-' + routeId,
       route_id: routeId,
       version_id: versionId,
@@ -873,7 +1030,14 @@ const table: Array<[string, string, Handler]> = [
       state: 'PUBLISHED',
       published_at: publishedAt,
       unpublished_reason: null,
+      title: publishedRoute.title,
+      channel: publishedRoute.channel,
+      author: authorOf(publishedRoute),
+      detail: publishedDetail(publishedRoute, frozenNodes, versionId, contentHash, publishedAt),
+      nodes: frozenNodes,
     }
+    state.publications.set(routeId, record)
+    return publicationResponse(record)
   }],
 
   ['GET', '/submissions/:submission_id', (_ctx, params) => {
@@ -954,23 +1118,17 @@ const table: Array<[string, string, Handler]> = [
 
   ['GET', '/publications', ({ query }) => {
     const wanted = query.get('state')
-    const items: Schemas['PublicationSummary'][] = state.routes.map((route) => {
-      const publishedVersion = state.routePublishedVersions.get(route.id)
-      return {
-        id: 'pub-' + route.id,
-        route_id: route.id,
-        version_id: publishedVersion?.version_id ?? 'ver-' + route.id,
-        content_hash: publishedVersion?.content_hash ?? 'mock-' + route.id,
-        state: 'PUBLISHED',
-        published_at: nowIso(),
-        unpublished_reason: null,
-        title: route.title,
-        channel: route.channel,
-        author: route.author?.id && route.author?.username ? { id: route.author.id, username: route.author.username } : null,
-      }
-    })
+    const items: PublicationSummary[] = []
+    const included = new Set<string>()
+    for (const route of state.routes) {
+      included.add(route.id)
+      items.push(publicationSummary(state.publications.get(route.id) ?? staticPublication(route)))
+    }
+    for (const [routeId, record] of state.publications) {
+      if (!included.has(routeId)) items.push(publicationSummary(record))
+    }
     return {
-      items: wanted ? items.filter((item) => item.state === wanted) : items,
+      items: wanted && wanted !== 'ALL' ? items.filter((item) => item.state === wanted) : items,
       next_cursor: null,
     }
   }],
@@ -980,18 +1138,30 @@ const table: Array<[string, string, Handler]> = [
     if (reason.length < 5) throw new MockError(422, 'VALIDATION_FAILED', '下线原因至少 5 字')
     const routeId = params.publication_id.replace(/^pub-/, '')
     const route = state.routes.find((item) => item.id === routeId)
+    const existing = state.publications.get(routeId)
+    const record: MockPublicationRecord = existing ?? {
+      ...(route ? { ...staticPublication(route) } : {
+        id: params.publication_id,
+        route_id: routeId,
+        version_id: 'ver-' + routeId,
+        content_hash: 'mock-' + routeId,
+        state: 'PUBLISHED',
+        published_at: nowIso(),
+        unpublished_reason: null,
+        title: '',
+        channel: 'user',
+        author: null,
+      }),
+    }
     if (route) {
-      // 下线只移出在架集合；血缘对象保留原作者、评论/收藏计数，供下一版恢复同一 route_id。
+      // 下线只移出在架集合；发布记录保留为历史，血缘对象留待下一版恢复同一 route_id。
       state.unpublishedRoutes.set(routeId, route)
       state.routes = state.routes.filter((item) => item.id !== routeId)
     }
-    state.routePublishedVersions.delete(routeId)
-    return {
-      id: params.publication_id,
-      route_id: routeId,
-      state: 'UNPUBLISHED',
-      unpublished_reason: reason,
-    }
+    record.state = 'UNPUBLISHED'
+    record.unpublished_reason = reason
+    state.publications.set(routeId, record)
+    return publicationResponse(record)
   }],
 
   ['GET', '/audit-logs', ({ user }) => {

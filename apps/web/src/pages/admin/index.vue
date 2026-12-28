@@ -23,10 +23,10 @@ import {
   canDecide,
   decisionBlockedReason,
   isPendingTask,
-  isSubmissionCurrentlyPublished,
   reviewTaskStateLabel,
   type ReviewDecision,
 } from '@/modules/review-queue/state'
+import { createTaskLabelsLoader } from '@/pages/admin/task-labels'
 import { notificationKindLabel, payloadText } from '@/pages/me/logic'
 import { api } from '@/shared/api'
 import { relativeTime, reviewActionLabel } from '@/shared/format'
@@ -100,6 +100,7 @@ const auditLoaded = ref(false)
 let detailSeq = 0
 let pubSeq = 0
 let auditSeq = 0
+const taskLabelsLoader = createTaskLabelsLoader({ fetchSubmission, fetchRouteDetail })
 
 const AUDIT_OBJECT_TYPES = [
   { value: '', label: '全部对象' },
@@ -187,45 +188,14 @@ async function loadTasks(): Promise<void> {
 }
 
 async function loadTaskLabels(): Promise<void> {
-  const pending = tasks.value.filter((task) => task.submission_id)
-  const published = new Set<string>()
-  const routeRequests = new Map<string, Promise<Schemas['RouteDetail'] | null>>()
-
-  function loadRoute(routeId: string): Promise<Schemas['RouteDetail'] | null> {
-    let request = routeRequests.get(routeId)
-    if (!request) {
-      request = fetchRouteDetail(routeId).catch(() => null)
-      routeRequests.set(routeId, request)
-    }
-    return request
-  }
-
-  const entries = await Promise.all(
-    pending.map(async (task) => {
-      try {
-        const submissionId = task.submission_id as string
-        const detail = await fetchSubmission(submissionId)
-        const title = snapshotText(detail.snapshot, 'title') || '未命名路线'
-        const author = detail.author?.username ?? '未知作者'
-        const route =
-          detail.current_publication_id && detail.route_id
-            ? await loadRoute(detail.route_id)
-            : null
-        if (isSubmissionCurrentlyPublished(detail, route)) {
-          published.add(submissionId)
-        }
-        return [task.id ?? '', `${title} · ${author}`] as const
-      } catch {
-        return [task.id ?? '', ''] as const
-      }
-    }),
+  const result = await taskLabelsLoader.load(
+    tasks.value,
+    publishedSubmissionIds.value,
+    labels.value,
   )
-  publishedSubmissionIds.value = [...published]
-  const next: Record<string, string> = { ...labels.value }
-  for (const [id, label] of entries) {
-    if (id && label) next[id] = label
-  }
-  labels.value = next
+  if (!result) return
+  publishedSubmissionIds.value = result.publishedSubmissionIds
+  labels.value = result.labels
 }
 
 async function loadNotices(): Promise<void> {
@@ -315,8 +285,7 @@ async function confirmUnpublish(): Promise<void> {
     unpubTarget.value = null
     unpubReason.value = ''
     auditLoaded.value = false
-    // 同步刷新任务与已发布标记，保证切回「审核队列」后可重新发布该投稿
-    publishedSubmissionIds.value = []
+    // 重新判定隐藏状态；若刷新失败，loader 会保留已知状态而不是误显示发布按钮。
     void loadTaskLabels()
   } catch (error) {
     unpubError.value = errorMessage(error)
@@ -393,6 +362,8 @@ async function publish(task: ReviewTask): Promise<void> {
       version_id: detail.version_id,
       content_hash: detail.content_hash,
     })
+    // 发布前启动的标签刷新不能回来覆盖刚追加的已发布 ID。
+    taskLabelsLoader.invalidate()
     if (!publishedSubmissionIds.value.includes(submissionId)) {
       publishedSubmissionIds.value = [...publishedSubmissionIds.value, submissionId]
     }
