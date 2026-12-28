@@ -15,6 +15,8 @@ import {
 } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
 import RouteCover from '@/modules/route-cover/index.vue'
+import ForkConfirmModal from '@/modules/route-fork/ForkConfirmModal.vue'
+import { useForkRoute } from '@/modules/route-fork/use-fork-route'
 import { ApiError, api } from '@/shared/api'
 import { relativeTime, shortDate } from '@/shared/format'
 import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
@@ -40,6 +42,17 @@ type Plan = Schemas['Plan']
 
 const router = useRouter()
 
+const {
+  isOpen: forkOpen,
+  submitting: forkSubmitting,
+  errorText: forkError,
+  isKeyReused: forkKeyReused,
+  activeIsAuthor: forkIsAuthor,
+  open: openForkDialog,
+  close: closeForkDialog,
+  confirm: confirmFork,
+} = useForkRoute()
+
 const loading = ref(false)
 const needsLogin = ref(!isLoggedIn.value)
 const errorText = ref('')
@@ -58,6 +71,10 @@ const bioDraft = ref('')
 const savingBio = ref(false)
 const bioError = ref('')
 const bioNotice = ref('')
+
+function openRevision(routeId: string): void {
+  openForkDialog({ routeId, isAuthor: true })
+}
 
 const routeCards = computed(() =>
   (profile.value?.published_routes ?? []).map((route) => ({ route, meta: routeMeta(route) })),
@@ -400,6 +417,16 @@ watch(isLoggedIn, (logged) => {
                   </p>
                 </div>
               </RouterLink>
+              <div class="route-actions">
+                <button
+                  class="btn ghost small"
+                  type="button"
+                  :aria-label="`修订新版：${card.route.title}`"
+                  @click="openRevision(card.route.id)"
+                >
+                  修订新版
+                </button>
+              </div>
             </li>
           </ul>
         </div>
@@ -412,6 +439,16 @@ watch(isLoggedIn, (logged) => {
         </button>
       </div>
     </template>
+
+    <ForkConfirmModal
+      :open="forkOpen"
+      :is-author="forkIsAuthor"
+      :submitting="forkSubmitting"
+      :error="forkError"
+      :key-reused="forkKeyReused"
+      @close="closeForkDialog"
+      @confirm="confirmFork"
+    />
   </div>
 </template>
 
@@ -614,6 +651,12 @@ watch(isLoggedIn, (logged) => {
 
 .read-flag {
   display: inline-block;
+  margin-top: 10px;
+}
+
+.route-actions {
+  display: flex;
+  justify-content: flex-end;
   margin-top: 10px;
 }
 

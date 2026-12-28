@@ -6,11 +6,13 @@
  */
 import { describe, expect, it } from 'vitest'
 
+import type { Schemas } from '@/api/types'
 import {
   canDecide,
   canPublish,
   decisionBlockedReason,
   isPendingTask,
+  isSubmissionCurrentlyPublished,
   reviewTaskStateLabel,
 } from '../state'
 
@@ -97,5 +99,47 @@ describe('发布按钮什么时候出现', () => {
       canPublish({ state: 'COMPLETED', completed_action: 'request_changes' } as never),
     ).toBe(false)
     expect(canPublish({ state: 'CLAIMED', completed_action: null } as never)).toBe(false)
+  })
+})
+
+describe('投稿版本是否就是路线当前在架版本', () => {
+  const approved = {
+    state: 'COMPLETED',
+    completed_action: 'approve',
+    submission_id: 'sub-1',
+  } as never
+
+  const detail = (overrides: Partial<Schemas['SubmissionDetail']> = {}) => ({
+    current_publication_id: 'pub-1',
+    route_id: 'route-1',
+    version_id: 'v2',
+    ...overrides,
+  })
+
+  it('v2 审核通过但 v1 仍在线：不能把 v2 算成已发布，发布按钮要保留', () => {
+    const v2 = detail()
+    const published = isSubmissionCurrentlyPublished(v2, { version_id: 'v1' })
+    expect(published).toBe(false)
+    expect(canPublish(approved, published ? ['sub-1'] : [])).toBe(true)
+  })
+
+  it('同一投稿的版本已在线：刷新后仍算已发布，隐藏发布按钮', () => {
+    const v2 = detail()
+    const published = isSubmissionCurrentlyPublished(v2, { version_id: 'v2' })
+    expect(published).toBe(true)
+    expect(canPublish(approved, published ? ['sub-1'] : [])).toBe(false)
+  })
+
+  it('下线后没有当前发布记录：不再算已发布，可以重新发布', () => {
+    const v2 = detail({ current_publication_id: null })
+    const published = isSubmissionCurrentlyPublished(v2, { version_id: 'v2' })
+    expect(published).toBe(false)
+    expect(canPublish(approved, published ? ['sub-1'] : [])).toBe(true)
+  })
+
+  it('缺少投稿路线、版本或路线详情时不误判为已发布', () => {
+    expect(isSubmissionCurrentlyPublished(detail({ route_id: null }), { version_id: 'v2' })).toBe(false)
+    expect(isSubmissionCurrentlyPublished(detail({ version_id: undefined }), { version_id: 'v2' })).toBe(false)
+    expect(isSubmissionCurrentlyPublished(detail(), null)).toBe(false)
   })
 })
