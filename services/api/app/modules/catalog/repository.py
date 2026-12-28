@@ -148,6 +148,7 @@ class CatalogRepository:
         q: str | None,
         after: tuple[datetime, uuid.UUID] | None,
         limit: int,
+        submitter_fact_ids: Sequence[uuid.UUID] = (),
     ) -> list[tuple[PlaceFact, Place]]:
         """后台线索分页查询：按 (created_at, id) 倒序返回 (fact, place)。"""
         stmt = (
@@ -158,13 +159,14 @@ class CatalogRepository:
         )
         if q:
             pattern = f"%{_escape_like(q)}%"
-            stmt = stmt.where(
-                or_(
-                    Place.name.ilike(pattern, escape="\\"),
-                    PlaceFact.claim.ilike(pattern, escape="\\"),
-                    PlaceSource.title.ilike(pattern, escape="\\"),
-                )
-            )
+            keyword_conditions = [
+                Place.name.ilike(pattern, escape="\\"),
+                PlaceFact.claim.ilike(pattern, escape="\\"),
+                PlaceSource.title.ilike(pattern, escape="\\"),
+            ]
+            if submitter_fact_ids:
+                keyword_conditions.append(PlaceFact.id.in_(submitter_fact_ids))
+            stmt = stmt.where(or_(*keyword_conditions))
         ts_col = cursor_timestamp_expr(self.db, PlaceFact.created_at)
         if after is not None:
             created_at, fact_id = after

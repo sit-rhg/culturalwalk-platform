@@ -9,10 +9,14 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime
 
-from sqlalchemy import Select, select, tuple_
+from sqlalchemy import Select, func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditLog
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class AuditRepository:
@@ -73,5 +77,48 @@ class AuditRepository:
                 AuditLog.action.in_(action_list),
             )
             .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        )
+        return list(self.db.scalars(stmt).all())
+
+    def latest_object_ids_by_actor(
+        self,
+        *,
+        object_type: str,
+        actions: Iterable[str],
+        q: str,
+    ) -> list[str]:
+        """返回最新一条指定动作的 actor 标签命中 q 的对象 id。
+
+        同一对象只取 (created_at, id) 最新的一条；actor 标签优先 actor_username，
+        为空时回退 actor_id，与列表展示的 submitted_by 语义保持一致。
+        """
+        action_list = list(dict.fromkeys(actions))
+        if not action_list or not q:
+            return []
+        pattern = f"%{_escape_like(q)}%"
+        actor_label = func.coalesce(func.nullif(AuditLog.actor_username, ""), AuditLog.actor_id)
+        ranked = (
+            select(
+                AuditLog.object_id.label("object_id"),
+                actor_label.label("actor_label"),
+                func.row_number()
+                .over(
+                    partition_by=AuditLog.object_id,
+                    order_by=(AuditLog.created_at.desc(), AuditLog.id.desc()),
+                )
+                .label("rank"),
+            )
+            .where(
+                AuditLog.object_type == object_type,
+                AuditLog.action.in_(action_list),
+                # 列表回填会跳过没有 actor 标签的行，取更早的非空提交人。
+                actor_label.is_not(None),
+                actor_label != "",
+            )
+            .subquery()
+        )
+        stmt = select(ranked.c.object_id).where(
+            ranked.c.rank == 1,
+            ranked.c.actor_label.ilike(pattern, escape="\\"),
         )
         return list(self.db.scalars(stmt).all())
