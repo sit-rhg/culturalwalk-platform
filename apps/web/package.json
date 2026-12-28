@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:map": "playwright test --config playwright.map.config.ts",
+    "test:e2e:authoring-media": "playwright test --config playwright.authoring-media.config.ts",
     "gen": "node ../../packages/contracts/gen.mjs"
   },
   "dependencies": {
