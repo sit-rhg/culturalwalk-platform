@@ -197,6 +197,20 @@ describe('PUT /route-drafts/{id}/nodes 载荷', () => {
 
     expect(buildNodePayload([loaded])[0].media_asset_ids).toEqual(['orig-1', 'clean-1'])
   })
+
+  it('新 ID 没有扫描状态时不进载荷', async () => {
+    const { toEditableNode } = await import('./draft') as unknown as {
+      toEditableNode: (node: unknown) => EditableNode
+    }
+    const loaded = toEditableNode({
+      place: { id: 'p-1', name: '第一师范', district: '天心区' },
+      media_asset_ids: ['orig-1'],
+    })
+    loaded.media_asset_ids = ['orig-1', 'no-state-1', 'clean-1']
+    loaded._media_states = { 'clean-1': 'clean' }
+
+    expect(buildNodePayload([loaded])[0].media_asset_ids).toEqual(['orig-1', 'clean-1'])
+  })
 })
 
 describe('预算展示', () => {

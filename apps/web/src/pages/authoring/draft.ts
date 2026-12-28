@@ -9,7 +9,7 @@ import type { MediaUploadState } from '@/modules/media-upload/media-client'
 import { moneyRange } from '@/shared/format'
 import { safeUuid } from '@/shared/uuid'
 
-import type { NodeMediaUploadItem } from './node-media'
+import { nodeMediaPayloadIds, type NodeMediaUploadItem } from './node-media'
 
 /** 交通方式，与契约 RouteNodeInput.transport 的枚举一致 */
 export type Transport = NonNullable<Schemas['RouteNodeInput']['transport']>
@@ -183,22 +183,6 @@ export function buildNodePayload(nodes: readonly EditableNode[]): Schemas['Route
     const priceMin = unchangedPrice ? (node._orig_price_min ?? null) : fen
     const priceMax = unchangedPrice ? (node._orig_price_max ?? null) : fen
     const note = node.note.trim()
-    const originalMediaIds = new Set(node._orig_media_asset_ids ?? [])
-    const mediaStates = node._media_states ?? {}
-    const seenMediaIds = new Set<string>()
-    const mediaAssetIds: string[] = []
-    for (const raw of node.media_asset_ids ?? []) {
-      const id = raw.trim()
-      if (!id || seenMediaIds.has(id)) continue
-      seenMediaIds.add(id)
-      // 原草稿已有的编号即使状态缺失也不能丢；新图必须已 clean 才允许写回。
-      if (originalMediaIds.has(id)) {
-        mediaAssetIds.push(id)
-        continue
-      }
-      const state = mediaStates[id]
-      if (state === undefined || state === 'clean') mediaAssetIds.push(id)
-    }
     const payload: Schemas['RouteNodeInput'] = {
       place_id: node.place_id,
       stay_minutes: Math.round(Number(node.stay_minutes)),
@@ -207,7 +191,7 @@ export function buildNodePayload(nodes: readonly EditableNode[]): Schemas['Route
       price_min: priceMin,
       price_max: priceMax,
       source_ids: [...node.source_ids],
-      media_asset_ids: mediaAssetIds,
+      media_asset_ids: nodeMediaPayloadIds(node),
     }
     return payload
   })
