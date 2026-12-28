@@ -406,6 +406,66 @@ describe('转草稿/保存互斥与缺失站点提示', () => {
     expect(current).toBe(original)
   })
 
+  it('调序请求在途时 canEdit 变为 false，返回后也不覆盖计划或记录撤销', async () => {
+    const original = planOf(['p1', 'p2'])
+    const fresh = planOf(['p2', 'p1'])
+    const pending = deferred<PlanDetail>()
+    let allowed = true
+    let current = original
+    const editor = createPlanDayEditor({
+      getPlan: () => current,
+      setPlan: (next) => {
+        current = next
+      },
+      reorderPlanDay: vi.fn(() => pending.promise) as never,
+      canEdit: () => allowed,
+      newKey: () => 'key-race-commit',
+    })
+
+    const running = editor.moveStop(1, itemsOf(original), 0, 1)
+    allowed = false
+    pending.resolve(fresh)
+    await running
+
+    expect(current).toBe(original)
+    expect(editor.canUndo.value).toBe(false)
+    expect(editor.undoLabel.value).toBe('')
+    expect(editor.reorderingDay.value).toBeNull()
+  })
+
+  it('撤销请求在途时 canEdit 变为 false，返回后也不恢复旧列表或弹栈', async () => {
+    const original = planOf(['p1', 'p2'])
+    const moved = planOf(['p2', 'p1'])
+    const restored = planOf(['p1', 'p2'])
+    const undoPending = deferred<PlanDetail>()
+    let allowed = true
+    let current = original
+    const reorder = vi.fn().mockResolvedValueOnce(moved).mockReturnValueOnce(undoPending.promise)
+    const editor = createPlanDayEditor({
+      getPlan: () => current,
+      setPlan: (next) => {
+        current = next
+      },
+      reorderPlanDay: reorder as never,
+      canEdit: () => allowed,
+      newKey: () => 'key-race-undo',
+    })
+
+    await editor.moveStop(1, itemsOf(original), 0, 1)
+    expect(current).toBe(moved)
+    expect(editor.canUndo.value).toBe(true)
+
+    const running = editor.undo()
+    allowed = false
+    undoPending.resolve(restored)
+    await running
+
+    expect(current).toBe(moved)
+    expect(editor.canUndo.value).toBe(true)
+    expect(editor.undoLabel.value).toBe('下移 岳麓书院')
+    expect(editor.reorderingDay.value).toBeNull()
+  })
+
   it('当天存在缺失站点时直接操作写入可读错误且不发请求', async () => {
     const original = planOf(['p1', null, 'p3'])
     const reorder = vi.fn()
