@@ -19,6 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.db import Base, get_db
 from app.core.deps import create_access_token
+from app.core.ratelimit import reset_rate_limiters
 from app.main import app
 
 # 触发所有模型 import，create_all 才看得见它们
@@ -56,6 +57,14 @@ def _seed_users(session: Session) -> None:
         ]
     )
     session.commit()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rate_limiters() -> Iterator[None]:
+    """每个用例独立重置内存令牌桶，避免跨用例触发 429 串扰。"""
+    reset_rate_limiters()
+    yield
+    reset_rate_limiters()
 
 
 @pytest.fixture()

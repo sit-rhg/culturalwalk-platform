@@ -363,3 +363,46 @@ def test_令牌里的用户不是uuid时按未登录处理(
     assert response.status_code == 401
     with session_factory() as db:
         assert db.scalars(select(Itinerary)).all() == []
+
+
+# ===== 限流（D-14） =====
+
+
+def test_高频提交规划触发ai_plan_rpm限流返回429与Retry_After(
+    client: TestClient,
+    auth: tuple[dict[str, str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core import config as core_config
+    from app.core.ratelimit import reset_rate_limiters
+
+    reset_rate_limiters()
+    monkeypatch.setattr(core_config.settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(core_config.settings, "ai_plan_rpm", 2)
+
+    headers, _ = auth
+    r1 = client.post(
+        API, json=_payload(), headers={**headers, "Idempotency-Key": str(uuid.uuid4())}
+    )
+    r2 = client.post(
+        API, json=_payload(), headers={**headers, "Idempotency-Key": str(uuid.uuid4())}
+    )
+    r3 = client.post(
+        API, json=_payload(), headers={**headers, "Idempotency-Key": str(uuid.uuid4())}
+    )
+
+    assert r1.status_code == 202
+    assert r2.status_code == 202
+    assert r3.status_code == 429
+    body = r3.json()["error"]
+    assert body["code"] == "RATE_LIMITED"
+    assert int(r3.headers["Retry-After"]) >= 1
+
+    # 不同用户令牌桶互不干扰
+    other_token = create_access_token(user_id=str(uuid.uuid4()), username="other", role="user")
+    r_other = client.post(
+        API,
+        json=_payload(),
+        headers={"Authorization": f"Bearer {other_token}", "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert r_other.status_code == 202
