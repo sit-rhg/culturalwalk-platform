@@ -539,6 +539,7 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       expect(unpublished.state).toBe('UNPUBLISHED')
+      expect(unpublished.id).toBe(submissionDetail.current_publication_id)
       const unpublishedHistory = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
         'GET',
         '/publications',
@@ -547,6 +548,7 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       const unpublishedRecord = unpublishedHistory.items.find((item) => item.route_id === 'r-yuelu')
+      expect(unpublishedRecord?.id).toBe(unpublished.id)
       expect(unpublishedRecord?.state).toBe('UNPUBLISHED')
       expect(unpublishedRecord?.unpublished_reason).toBe('升级到第二版路线')
       const routesAfterUnpublish = await handleMock<{ items: Schemas['RouteSummary'][] }>(
@@ -562,6 +564,7 @@ describe('mock /routes/:route_id/fork', () => {
       ).rejects.toMatchObject({ status: 404, code: 'ROUTE_NOT_FOUND' })
 
       const published = await publishSubmission(submission.id, 'mock-token:u-900')
+      expect(published.id).not.toBe(unpublished.id)
       const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
         'GET',
         '/routes',
@@ -618,19 +621,28 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       expect(publishedDetailAgain.published_at).toBe(stablePublishedAt)
-      const publicationsAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
-        'GET',
-        '/publications',
-        new URLSearchParams(),
-        undefined,
-        'mock-token:u-900',
-      )
-      const publishedRecord = publicationsAfterPublish.items.find((item) => item.route_id === 'r-yuelu')
+      const allPublications = async () =>
+        (
+          await handleMock<{ items: Schemas['PublicationSummary'][] }>(
+            'GET',
+            '/publications',
+            new URLSearchParams(),
+            undefined,
+            'mock-token:u-900',
+          )
+        ).items.filter((item) => item.route_id === 'r-yuelu')
+      const publicationsAfterPublish = await allPublications()
+      expect(publicationsAfterPublish).toHaveLength(2)
+      expect(new Set(publicationsAfterPublish.map((item) => item.id)).size).toBe(2)
+      const publishedRecord = publicationsAfterPublish.find((item) => item.id === published.id)
+      expect(publishedRecord?.state).toBe('PUBLISHED')
       expect(publishedRecord?.version_id).toBe(submission.version_id)
       expect(publishedRecord?.published_at).toBe(stablePublishedAt)
-      expect(
-        publicationsAfterPublish.items.filter((item) => item.route_id === 'r-yuelu'),
-      ).toHaveLength(1)
+      const historicalRecord = publicationsAfterPublish.find((item) => item.id === unpublished.id)
+      expect(historicalRecord?.state).toBe('UNPUBLISHED')
+      expect(historicalRecord?.version_id).toBe(unpublished.version_id)
+      expect(historicalRecord?.version_id).not.toBe(submission.version_id)
+      expect(historicalRecord?.unpublished_reason).toBe('升级到第二版路线')
       const publishedOnly = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
         'GET',
         '/publications',
@@ -639,6 +651,7 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       expect(publishedOnly.items.filter((item) => item.route_id === 'r-yuelu')).toHaveLength(1)
+      expect(publishedOnly.items.find((item) => item.route_id === 'r-yuelu')?.id).toBe(published.id)
       const unpublishedAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
         'GET',
         '/publications',
@@ -646,7 +659,11 @@ describe('mock /routes/:route_id/fork', () => {
         undefined,
         'mock-token:u-900',
       )
-      expect(unpublishedAfterPublish.items.some((item) => item.route_id === 'r-yuelu')).toBe(false)
+      const unpublishedAfterRecords = unpublishedAfterPublish.items.filter(
+        (item) => item.route_id === 'r-yuelu',
+      )
+      expect(unpublishedAfterRecords).toHaveLength(1)
+      expect(unpublishedAfterRecords[0]?.id).toBe(unpublished.id)
       const allAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
         'GET',
         '/publications',
@@ -654,7 +671,7 @@ describe('mock /routes/:route_id/fork', () => {
         undefined,
         'mock-token:u-900',
       )
-      expect(allAfterPublish.items.filter((item) => item.route_id === 'r-yuelu')).toHaveLength(1)
+      expect(allAfterPublish.items.filter((item) => item.route_id === 'r-yuelu')).toHaveLength(2)
       const submissionAfterPublish = await handleMock<Schemas['SubmissionDetail']>(
         'GET',
         `/submissions/${submission.id}`,
@@ -663,6 +680,67 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       expect(submissionAfterPublish.current_publication_id).toBe(published.id)
+
+      // 旧 publication id 只操作自己的历史记录，不能下线当前 v2。
+      await expect(
+        handleMock(
+          'POST',
+          `/publications/${unpublished.id}/unpublish`,
+          new URLSearchParams(),
+          { reason: '旧历史记录不应影响当前版本' },
+          'mock-token:u-900',
+        ),
+      ).rejects.toMatchObject({ status: 409, code: 'PUBLICATION_NOT_PUBLISHED' })
+      const detailAfterOldAttempt = await handleMock<Schemas['RouteDetail']>(
+        'GET',
+        '/routes/r-yuelu',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(detailAfterOldAttempt.version_id).toBe(submission.version_id)
+      expect(await allPublications()).toHaveLength(2)
+
+      // 下线当前 v2 后再发布：每次发布新增唯一记录，不覆盖 v1/v2 历史。
+      const unpublishedV2 = await handleMock<Schemas['Publication']>(
+        'POST',
+        `/publications/${published.id}/unpublish`,
+        new URLSearchParams(),
+        { reason: '再次下线第二版路线' },
+        'mock-token:u-900',
+      )
+      expect(unpublishedV2.id).toBe(published.id)
+      expect(unpublishedV2.state).toBe('UNPUBLISHED')
+      await expect(
+        handleMock('GET', '/routes/r-yuelu', new URLSearchParams(), undefined, 'mock-token:u-900'),
+      ).rejects.toMatchObject({ status: 404, code: 'ROUTE_NOT_FOUND' })
+      const republished = await publishSubmission(submission.id, 'mock-token:u-900')
+      expect(republished.id).not.toBe(unpublished.id)
+      expect(republished.id).not.toBe(published.id)
+      expect(republished.state).toBe('PUBLISHED')
+      const republishedDetail = await handleMock<Schemas['RouteDetail']>(
+        'GET',
+        '/routes/r-yuelu',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(republishedDetail.version_id).toBe(submission.version_id)
+      expect(republishedDetail.published_at).toBe(republished.published_at)
+      const historyAfterRepublish = await allPublications()
+      expect(historyAfterRepublish).toHaveLength(3)
+      expect(new Set(historyAfterRepublish.map((item) => item.id)).size).toBe(3)
+      expect(historyAfterRepublish.filter((item) => item.state === 'PUBLISHED')).toHaveLength(1)
+      expect(historyAfterRepublish.find((item) => item.state === 'PUBLISHED')?.id).toBe(republished.id)
+      expect(historyAfterRepublish.filter((item) => item.state === 'UNPUBLISHED')).toHaveLength(2)
+      const finalSubmission = await handleMock<Schemas['SubmissionDetail']>(
+        'GET',
+        `/submissions/${submission.id}`,
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(finalSubmission.current_publication_id).toBe(republished.id)
     } finally {
       restore()
       if (createdId) clearMockRouteForkState({ draftIds: [createdId] })

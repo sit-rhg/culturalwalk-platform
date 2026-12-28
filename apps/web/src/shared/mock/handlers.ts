@@ -49,6 +49,13 @@ type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
 type PublicationSummary = Schemas['PublicationSummary']
 type MockPublicationRecord = PublicationSummary & {
+  id: string
+  route_id: string
+  version_id: string
+  content_hash: string
+  state: NonNullable<PublicationSummary['state']>
+  published_at: string
+  unpublished_reason: string | null
   detail?: Schemas['RouteDetail']
   nodes?: DraftNode[]
 }
@@ -120,11 +127,15 @@ const state = {
   forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
   draftPublishingMeta: new Map<string, { channel: RouteSummary['channel']; cover_url: string | null }>(),
   publications: new Map<string, MockPublicationRecord>(),
+  currentPublications: new Map<string, string>(),
 }
 
-/** 清除路线当前在架记录；下线与测试夹具还原都要回到初始状态。 */
+/** 清除路线的发布历史与当前发布指针；测试夹具还原要回到初始状态。 */
 export function clearMockRoutePublication(routeId: string): void {
-  state.publications.delete(routeId)
+  for (const [publicationId, record] of state.publications) {
+    if (record.route_id === routeId) state.publications.delete(publicationId)
+  }
+  state.currentPublications.delete(routeId)
 }
 
 /** 仅测试使用：清掉 fork 产生的草稿、投稿、审核任务和路线，避免污染其他用例。 */
@@ -138,7 +149,10 @@ export function clearMockRouteForkState(options: {
     state.routes = state.routes.filter((route) => !routeIds.has(route.id))
     for (const routeId of routeIds) {
       state.unpublishedRoutes.delete(routeId)
-      state.publications.delete(routeId)
+      state.currentPublications.delete(routeId)
+    }
+    for (const [publicationId, record] of state.publications) {
+      if (routeIds.has(record.route_id)) state.publications.delete(publicationId)
     }
   }
   const submissionIds = new Set<string>()
@@ -260,9 +274,39 @@ function publishedDetail(
   }
 }
 
+function currentPublication(routeId: string): MockPublicationRecord | undefined {
+  const publicationId = state.currentPublications.get(routeId)
+  if (!publicationId) return undefined
+  const record = state.publications.get(publicationId)
+  return record?.state === 'PUBLISHED' ? record : undefined
+}
+
+function routeHasPublicationHistory(routeId: string): boolean {
+  for (const record of state.publications.values()) {
+    if (record.route_id === routeId) return true
+  }
+  return false
+}
+
+/** 静态种子路线尚未写入发布历史时，用稳定的 pub-<routeId> 作为当前发布指针。 */
+function currentPublicationIdForRoute(routeId: string): string | null {
+  const current = currentPublication(routeId)
+  if (current) return current.id
+  if (state.routes.some((route) => route.id === routeId) && !routeHasPublicationHistory(routeId)) {
+    return 'pub-' + routeId
+  }
+  return null
+}
+
+function nextPublicationId(): string {
+  let id = makeId('pub')
+  while (state.publications.has(id)) id = makeId('pub')
+  return id
+}
+
 function routeDetailFor(routeId: string, summary: RouteSummary): Schemas['RouteDetail'] {
-  const record = state.publications.get(routeId)
-  if (record?.state === 'PUBLISHED' && record.detail) return record.detail
+  const record = currentPublication(routeId)
+  if (record?.detail) return record.detail
   const detail = buildRouteDetail(routeId)
   if (detail) return detail
   return { ...summary, days: [] }
@@ -672,8 +716,7 @@ const table: Array<[string, string, Handler]> = [
       cover_url: isAuthor ? (source.cover_url ?? null) : null,
     }
     const nodes: DraftNode[] = []
-    const snapshot = state.publications.get(source.id)
-    const publishedNodes = snapshot?.state === 'PUBLISHED' ? snapshot.nodes : undefined
+    const publishedNodes = currentPublication(source.id)?.nodes
     if (publishedNodes) {
       for (const node of publishedNodes) {
         nodes.push({
@@ -1021,9 +1064,9 @@ const table: Array<[string, string, Handler]> = [
       state.routes.unshift(created)
       publishedRoute = created
     }
-    const publishedAt = nowIso()
+    const publicationId = nextPublicationId()
     const record: MockPublicationRecord = {
-      id: 'pub-' + routeId,
+      id: publicationId,
       route_id: routeId,
       version_id: versionId,
       content_hash: contentHash,
@@ -1036,7 +1079,8 @@ const table: Array<[string, string, Handler]> = [
       detail: publishedDetail(publishedRoute, frozenNodes, versionId, contentHash, publishedAt),
       nodes: frozenNodes,
     }
-    state.publications.set(routeId, record)
+    state.publications.set(publicationId, record)
+    state.currentPublications.set(routeId, publicationId)
     return publicationResponse(record)
   }],
 
@@ -1044,10 +1088,9 @@ const table: Array<[string, string, Handler]> = [
     const submission = state.submissions.find((item) => item.id === params.submission_id)
     if (!submission) throw new MockError(404, 'SUBMISSION_NOT_FOUND', '提交不存在')
     const queue = REVIEW_QUEUE.find((item) => item.submission.id === params.submission_id)
-    const current_publication_id =
-      submission.route_id && state.routes.some((route) => route.id === submission.route_id)
-        ? 'pub-' + submission.route_id
-        : null
+    const current_publication_id = submission.route_id
+      ? currentPublicationIdForRoute(submission.route_id)
+      : null
     return {
       ...submission,
       snapshot: { title: queue?.routeTitle ?? '未命名路线', content: queue?.after ?? '' },
@@ -1120,12 +1163,24 @@ const table: Array<[string, string, Handler]> = [
     const wanted = query.get('state')
     const items: PublicationSummary[] = []
     const included = new Set<string>()
+    const routesWithHistory = new Set<string>()
+    for (const record of state.publications.values()) routesWithHistory.add(record.route_id)
     for (const route of state.routes) {
-      included.add(route.id)
-      items.push(publicationSummary(state.publications.get(route.id) ?? staticPublication(route)))
+      const currentId = state.currentPublications.get(route.id)
+      const current = currentId ? state.publications.get(currentId) : undefined
+      if (current?.state === 'PUBLISHED') {
+        included.add(current.id)
+        items.push(publicationSummary(current))
+      } else if (!routesWithHistory.has(route.id)) {
+        const fallback = staticPublication(route)
+        included.add(fallback.id)
+        items.push(publicationSummary(fallback))
+      }
     }
-    for (const [routeId, record] of state.publications) {
-      if (!included.has(routeId)) items.push(publicationSummary(record))
+    for (const record of state.publications.values()) {
+      if (included.has(record.id)) continue
+      included.add(record.id)
+      items.push(publicationSummary(record))
     }
     return {
       items: wanted && wanted !== 'ALL' ? items.filter((item) => item.state === wanted) : items,
@@ -1136,31 +1191,35 @@ const table: Array<[string, string, Handler]> = [
   ['POST', '/publications/:publication_id/unpublish', ({ body }, params) => {
     const reason = String(body.reason ?? '').trim()
     if (reason.length < 5) throw new MockError(422, 'VALIDATION_FAILED', '下线原因至少 5 字')
-    const routeId = params.publication_id.replace(/^pub-/, '')
-    const route = state.routes.find((item) => item.id === routeId)
-    const existing = state.publications.get(routeId)
-    const record: MockPublicationRecord = existing ?? {
-      ...(route ? { ...staticPublication(route) } : {
-        id: params.publication_id,
-        route_id: routeId,
-        version_id: 'ver-' + routeId,
-        content_hash: 'mock-' + routeId,
-        state: 'PUBLISHED',
-        published_at: nowIso(),
-        unpublished_reason: null,
-        title: '',
-        channel: 'user',
-        author: null,
-      }),
+    let record = state.publications.get(params.publication_id)
+    let hadImplicitCurrent = false
+    if (!record) {
+      const routeId = params.publication_id.replace(/^pub-/, '')
+      const route = state.routes.find((item) => item.id === routeId)
+      if (route && params.publication_id === 'pub-' + routeId && !routeHasPublicationHistory(routeId)) {
+        record = { ...staticPublication(route), id: params.publication_id }
+        hadImplicitCurrent = true
+      } else {
+        throw new MockError(404, 'PUBLICATION_NOT_FOUND', '发布记录不存在')
+      }
     }
-    if (route) {
-      // 下线只移出在架集合；发布记录保留为历史，血缘对象留待下一版恢复同一 route_id。
-      state.unpublishedRoutes.set(routeId, route)
-      state.routes = state.routes.filter((item) => item.id !== routeId)
+    if (record.state !== 'PUBLISHED') {
+      throw new MockError(409, 'PUBLICATION_NOT_PUBLISHED', '该发布记录当前不在发布状态')
     }
+    const mappedCurrent = state.currentPublications.get(record.route_id)
+    const isCurrent = hadImplicitCurrent || mappedCurrent === record.id
     record.state = 'UNPUBLISHED'
     record.unpublished_reason = reason
-    state.publications.set(routeId, record)
+    state.publications.set(record.id, record)
+    if (isCurrent) {
+      state.currentPublications.delete(record.route_id)
+      const route = state.routes.find((item) => item.id === record.route_id)
+      if (route) {
+        // 下线只移出在架集合；历史记录保留，血缘对象留待下一版恢复同一 route_id。
+        state.unpublishedRoutes.set(record.route_id, route)
+        state.routes = state.routes.filter((item) => item.id !== record.route_id)
+      }
+    }
     return publicationResponse(record)
   }],
 
