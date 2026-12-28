@@ -14,10 +14,12 @@ import {
   findUnsavedNewMediaIds,
   isNodeMediaFull,
   nodeMediaCount,
+  nodeMediaImageSrc,
   nodeMediaPlaceholder,
   nodeMediaProcessingCount,
   nodeMediaProcessingNotice,
   nodeMediaUploadStatus,
+  sanitizeNodeMediaHref,
   staleDraftMergeNotice,
   type NodeMediaUploadItem,
 } from './node-media'
@@ -127,6 +129,34 @@ describe('节点实拍图回显解析器', () => {
     expect(node.media_asset_ids).toEqual([mediaId])
     expect(buildNodePayload([node])[0].media_asset_ids).toEqual([mediaId])
     expect(nodeMediaPlaceholder('xyz987654321')).toBe('已绑定图片 #xyz987')
+  })
+})
+
+describe('节点实拍图地址协议白名单', () => {
+  it('外链只放行 http/https 与站内单斜杠路径', () => {
+    expect(sanitizeNodeMediaHref('https://cdn.test/a.jpg')).toBe('https://cdn.test/a.jpg')
+    expect(sanitizeNodeMediaHref('HTTP://cdn.test/a.jpg')).toBe('HTTP://cdn.test/a.jpg')
+    expect(sanitizeNodeMediaHref('/uploads/a.jpg')).toBe('/uploads/a.jpg')
+    expect(sanitizeNodeMediaHref('  /uploads/a.jpg  ')).toBe('/uploads/a.jpg')
+  })
+
+  it('拒绝 javascript:、data:image/svg+xml、协议相对与反斜杠路径作为 href', () => {
+    expect(sanitizeNodeMediaHref('javascript:alert(1)')).toBeNull()
+    expect(sanitizeNodeMediaHref(' JavaScript:alert(1)')).toBeNull()
+    expect(sanitizeNodeMediaHref('data:image/svg+xml,<svg onload=alert(1)>')).toBeNull()
+    expect(sanitizeNodeMediaHref('//evil.test/a.jpg')).toBeNull()
+    expect(sanitizeNodeMediaHref('/\\evil.test/a.jpg')).toBeNull()
+    expect(sanitizeNodeMediaHref('blob:https://example.com/uuid')).toBeNull()
+    expect(sanitizeNodeMediaHref('/uploads' + String.fromCharCode(10) + '/evil.jpg')).toBeNull()
+    expect(sanitizeNodeMediaHref('')).toBeNull()
+    expect(sanitizeNodeMediaHref(null)).toBeNull()
+  })
+
+  it('<img> 沿用 sanitizeCoverUrl：data:image/blob: 仅可展示，javascript: 仍拒绝', () => {
+    expect(nodeMediaImageSrc('data:image/svg+xml,<svg/>')).toBe('data:image/svg+xml,<svg/>')
+    expect(nodeMediaImageSrc('blob:https://example.com/uuid')).toBe('blob:https://example.com/uuid')
+    expect(nodeMediaImageSrc('javascript:alert(1)')).toBeNull()
+    expect(nodeMediaImageSrc('/\\evil.test/a.jpg')).toBeNull()
   })
 })
 
