@@ -8,6 +8,7 @@ import {
   deletePlan as apiDeletePlan,
   fetchMyPlans,
   fetchPlanDetail,
+  reorderPlanDay,
   sharePlan,
 } from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
@@ -36,6 +37,7 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
+import { createPlanDayEditor, type PlanDayItem } from './plan-edits'
 import {
   formatLegSummary,
   resolveDayIntro,
@@ -92,6 +94,23 @@ const errorMessage = ref('')
 const errorStatus = ref(0)
 const lastPayload = ref<PlanInput | null>(null)
 const plan = ref<PlanDetail | null>(null)
+const planEdits = createPlanDayEditor({
+  getPlan: () => plan.value,
+  setPlan: (next) => {
+    plan.value = next
+  },
+  reorderPlanDay,
+})
+const {
+  reorderingDay,
+  editError,
+  undoLabel,
+  canUndo,
+  moveStop,
+  removeStop,
+  undo: undoLastEdit,
+  reset: resetPlanEdits,
+} = planEdits
 const liveSteps = ref<PlanStep[]>([])
 
 /** 我的已存行程列表（REQ-03） */
@@ -337,6 +356,7 @@ function resetResultActions(): void {
   shareSeq += 1
   converting.value = false
   sharing.value = false
+  resetPlanEdits()
   draftError.value = ''
   draftId.value = ''
   sharePath.value = ''
@@ -477,7 +497,7 @@ function retry(): void {
 
 async function convertToDraft(): Promise<void> {
   const targetId = plan.value?.id
-  if (!targetId || converting.value) return
+  if (!targetId || converting.value || reorderingDay.value !== null) return
   const seq = ++convertSeq
   converting.value = true
   draftError.value = ''
@@ -587,7 +607,12 @@ watch(
 onBeforeUnmount(() => {
   pageClosed = true
   clearPollTimer()
+  resetPlanEdits()
 })
+
+function stopName(item: PlanDayItem): string {
+  return item.place?.name ?? '待定地点'
+}
 
 function choosePreset(preset: PlanPreset): void {
   form.value = applyPreset(form.value, preset)
@@ -839,10 +864,20 @@ function choosePreset(preset: PlanPreset): void {
             <button
               class="btn small"
               type="button"
-              :disabled="converting || draftId !== ''"
+              :disabled="converting || draftId !== '' || reorderingDay !== null"
               @click="convertToDraft"
             >
               {{ converting ? '正在转换…' : '转成我的草稿' }}
+            </button>
+            <button
+              v-if="plan.state === 'READY'"
+              class="btn ghost small"
+              type="button"
+              :disabled="converting || reorderingDay !== null || !canUndo"
+              :title="undoLabel ? `撤销：${undoLabel}` : '还没有可撤销的操作'"
+              @click="undoLastEdit"
+            >
+              撤销上一步
             </button>
             <button
               class="btn ghost small"
@@ -864,6 +899,7 @@ function choosePreset(preset: PlanPreset): void {
           </div>
 
           <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
+          <p v-if="editError" class="error-text" role="alert">{{ editError }}</p>
           <p v-if="draftId" class="ok-text">
             已转成草稿，
             <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
@@ -909,52 +945,95 @@ function choosePreset(preset: PlanPreset): void {
           hint="换个天数或放宽主题，再规划一次试试"
         />
 
-        <section v-for="card in dayCards" :key="card.day.day_index" class="card day-card">
+        <section v-for="{ day, intro, items } in dayCards" :key="day.day_index" class="card day-card">
           <div class="row spread day-head-bar">
-            <p class="section-title flush">第 {{ card.day.day_index }} 天</p>
-            <span class="badge num">{{ card.day.items?.length ?? 0 }} 站</span>
+            <p class="section-title flush">第 {{ day.day_index }} 天</p>
+            <span class="badge num">{{ day.items?.length ?? 0 }} 站</span>
           </div>
           <p class="day-intro">
-            <span class="badge day-intro-tag">{{ card.intro.label }}</span>
-            {{ card.intro.text }}
+            <span class="badge day-intro-tag">{{ intro.label }}</span>
+            {{ intro.text }}
           </p>
-          <EmptyState v-if="!card.day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
+          <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
           <ol v-else class="items">
-            <template v-for="entry in card.items" :key="`${card.day.day_index}-${entry.item.order ?? entry.index}`">
-              <li v-if="entry.leg" class="leg-row">
-                <span class="leg-text">{{ entry.leg.text }}</span>
-                <span v-if="entry.leg.degraded" class="badge leg-estimated">估算</span>
+            <template v-for="{ item, index, leg, reason } in items" :key="`${day.day_index}-${item.order ?? index}`">
+              <li v-if="leg" class="leg-row">
+                <span class="leg-text">{{ leg.text }}</span>
+                <span v-if="leg.degraded" class="badge leg-estimated">估算</span>
               </li>
               <li class="item item-with-shot">
                 <div class="item-body">
                   <div class="row item-head">
-                    <span class="order num">{{ entry.item.order ?? entry.index + 1 }}</span>
-                    <strong>{{ entry.item.place?.name ?? '待定地点' }}</strong>
-                    <span class="badge conf" :class="'conf-' + (entry.item.confidence ?? 'unverified')">
-                      {{ confidenceLabel(entry.item.confidence) }}
+                    <span class="order num">{{ item.order ?? index + 1 }}</span>
+                    <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                    <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                      {{ confidenceLabel(item.confidence) }}
                     </span>
                   </div>
                   <p class="muted meta num">
-                    {{ durationLabel(entry.item.stay_minutes) }} · {{ transportLabel(entry.item.transport) }} ·
-                    {{ moneyRange(entry.item.price_min, entry.item.price_max) }}
+                    {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                    {{ moneyRange(item.price_min, item.price_max) }}
                   </p>
                   <div class="reason-block">
-                    <span class="badge reason-tag" :class="'reason-' + entry.reason.source">
-                      {{ entry.reason.label }}
+                    <span class="badge reason-tag" :class="'reason-' + reason.source">
+                      {{ reason.label }}
                     </span>
-                    <p class="reason">{{ entry.reason.text }}</p>
+                    <p class="reason">{{ reason.text }}</p>
                   </div>
                 </div>
-                <img
-                  v-if="stopPhoto(entry.item.place?.name)"
-                  :src="stopPhoto(entry.item.place?.name)!"
-                  alt=""
-                  class="plan-stop-shot"
-                  loading="lazy"
-                  @error="markPhotoBroken(stopPhoto(entry.item.place?.name)!)"
-                />
-              </li>
-            </template>
+                <div v-if="plan.state === 'READY'" class="stop-actions">
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="index === 0 || reorderingDay !== null || item.place_missing || !item.place?.id"
+                    :title="index === 0 ? '已经是第一站' : undefined"
+                    :aria-label="`上移 ${stopName(item)}`"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, -1)"
+                  >
+                    上移
+                  </button>
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="
+                      index === (day.items?.length ?? 0) - 1 ||
+                      reorderingDay !== null ||
+                      item.place_missing ||
+                      !item.place?.id
+                    "
+                    :title="index === (day.items?.length ?? 0) - 1 ? '已经是最后一站' : undefined"
+                    :aria-label="`下移 ${stopName(item)}`"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, 1)"
+                  >
+                    下移
+                  </button>
+                  <button
+                    class="stop-action-btn danger"
+                    type="button"
+                    :disabled="
+                      (day.items?.length ?? 0) <= 1 ||
+                      reorderingDay !== null ||
+                      item.place_missing ||
+                      !item.place?.id
+                    "
+                    :title="(day.items?.length ?? 0) <= 1 ? '每天至少保留 1 站' : undefined"
+                    :aria-label="`删除 ${stopName(item)}`"
+                    @click="removeStop(day.day_index ?? 0, day.items, index)"
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+              <img
+                v-if="stopPhoto(item.place?.name)"
+                :src="stopPhoto(item.place?.name)!"
+                alt=""
+                class="plan-stop-shot"
+                loading="lazy"
+                @error="markPhotoBroken(stopPhoto(item.place?.name)!)"
+              />
+            </li>
+          </template>
           </ol>
         </section>
       </div>
@@ -1306,6 +1385,48 @@ function choosePreset(preset: PlanPreset): void {
   object-fit: cover;
   flex-shrink: 0;
   border: 1px solid var(--line-soft);
+}
+
+.stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.stop-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.stop-action-btn:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.stop-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stop-action-btn.danger {
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.stop-action-btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
 }
 
 .cap-card {
@@ -1717,6 +1838,12 @@ function choosePreset(preset: PlanPreset): void {
   .plan-stop-shot {
     width: 84px;
     height: 62px;
+  }
+}
+
+@media (max-width: 639px) {
+  .stop-actions .stop-action-btn {
+    flex: 1;
   }
 }
 </style>
