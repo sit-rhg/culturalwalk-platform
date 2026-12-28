@@ -111,6 +111,7 @@ const state = {
       new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
     ]),
   ),
+  unpublishedRoutes: new Map<string, RouteSummary>(),
   forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
   draftPublishingMeta: new Map<string, { channel: RouteSummary['channel']; cover_url: string | null }>(),
 }
@@ -474,6 +475,9 @@ const table: Array<[string, string, Handler]> = [
   ['GET', '/home', ({ query }) => buildMockHome(query)],
 
   ['GET', '/routes/:route_id', ({ user }, params) => {
+    if (!state.routes.some((route) => route.id === params.route_id)) {
+      throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线')
+    }
     const detail = buildRouteDetail(params.route_id)
     if (!detail) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在')
     return { ...detail, is_favorited: state.favorites.has(params.route_id), comment_count: state.comments.filter((c) => c.route_id === params.route_id).length || detail.comment_count, viewer: user ? user.username : null }
@@ -510,6 +514,7 @@ const table: Array<[string, string, Handler]> = [
       // 与后端一致：作者血缘和独立草稿都记录蓝本版本，便于追溯。
       base_version_id: detail?.version_id ?? null,
       updated_at: nowIso(),
+      cover_url: isAuthor ? (source.cover_url ?? null) : null,
     }
     const nodes: DraftNode[] = []
     const sourceNodes = ROUTE_NODES[source.id] ?? fallbackNodes()
@@ -531,7 +536,7 @@ const table: Array<[string, string, Handler]> = [
     }
     state.drafts.unshift(draft)
     state.draftNodes[draft.id] = nodes
-    // RouteDraft 契约没有频道/封面字段，发布时再从旁挂状态还原。
+    // 频道不在 RouteDraft 契约里，发布时从旁挂状态还原。
     state.draftPublishingMeta.set(draft.id, {
       channel: isAuthor ? source.channel : 'user',
       cover_url: isAuthor ? source.cover_url ?? null : null,
@@ -785,6 +790,10 @@ const table: Array<[string, string, Handler]> = [
       throw new MockError(409, 'SUBMISSION_NOT_APPROVED', '投稿尚未通过审核，不能发布')
     }
     const routeId = submission.route_id ?? makeId('r')
+    if (state.routes.some((route) => route.id === routeId)) {
+      throw new MockError(409, 'ROUTE_ALREADY_PUBLISHED', '该路线已有处于发布状态的版本，请先下线')
+    }
+    const archivedRoute = state.unpublishedRoutes.get(routeId)
     submission.route_id = routeId
     const publishedAt = nowIso()
     state.routePublishedAt.set(routeId, publishedAt)
@@ -795,20 +804,25 @@ const table: Array<[string, string, Handler]> = [
       draft.route_id = routeId
     }
     const publishingMeta = draftId ? state.draftPublishingMeta.get(draftId) : undefined
-    const existingRoute = state.routes.find((route) => route.id === routeId)
-    if (existingRoute) {
-      if (draft) {
-        existingRoute.title = draft.title
-        existingRoute.summary = draft.summary ?? null
-        existingRoute.theme_tags = [...(draft.theme_tags ?? [])]
-        existingRoute.audience = [...(draft.audience ?? [])]
-        existingRoute.duration_minutes = draft.duration_minutes ?? null
-      }
-      if (publishingMeta) {
-        existingRoute.channel = publishingMeta.channel
-        existingRoute.cover_url = publishingMeta.cover_url
-      }
-      if (draftId) existingRoute.cost = costOf(state.draftNodes[draftId] ?? [])
+    const content = {
+      ...(draft
+        ? {
+            title: draft.title,
+            summary: draft.summary ?? null,
+            theme_tags: [...(draft.theme_tags ?? [])],
+            audience: [...(draft.audience ?? [])],
+            duration_minutes: draft.duration_minutes ?? null,
+          }
+        : {}),
+      ...(publishingMeta
+        ? { channel: publishingMeta.channel, cover_url: publishingMeta.cover_url }
+        : {}),
+      ...(draftId ? { cost: costOf(state.draftNodes[draftId] ?? []) } : {}),
+    }
+    if (archivedRoute) {
+      Object.assign(archivedRoute, content)
+      state.unpublishedRoutes.delete(routeId)
+      state.routes.unshift(archivedRoute)
     } else {
       state.routes.unshift({
         id: routeId,
@@ -840,11 +854,16 @@ const table: Array<[string, string, Handler]> = [
     const submission = state.submissions.find((item) => item.id === params.submission_id)
     if (!submission) throw new MockError(404, 'SUBMISSION_NOT_FOUND', '提交不存在')
     const queue = REVIEW_QUEUE.find((item) => item.submission.id === params.submission_id)
+    const current_publication_id =
+      submission.route_id && state.routes.some((route) => route.id === submission.route_id)
+        ? 'pub-' + submission.route_id
+        : null
     return {
       ...submission,
       snapshot: { title: queue?.routeTitle ?? '未命名路线', content: queue?.after ?? '' },
       previous_snapshot: queue ? { content: queue.before } : null,
       author: { id: 'u-001', username: queue?.authorName ?? '文化漫步者' },
+      current_publication_id,
     }
   }],
 
@@ -931,7 +950,12 @@ const table: Array<[string, string, Handler]> = [
     const reason = String(body.reason ?? '').trim()
     if (reason.length < 5) throw new MockError(422, 'VALIDATION_FAILED', '下线原因至少 5 字')
     const routeId = params.publication_id.replace(/^pub-/, '')
-    state.routes = state.routes.filter((route) => route.id !== routeId)
+    const route = state.routes.find((item) => item.id === routeId)
+    if (route) {
+      // 下线只移出在架集合；血缘对象保留原作者、评论/收藏计数，供下一版恢复同一 route_id。
+      state.unpublishedRoutes.set(routeId, route)
+      state.routes = state.routes.filter((item) => item.id !== routeId)
+    }
     return {
       id: params.publication_id,
       route_id: routeId,

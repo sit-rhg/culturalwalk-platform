@@ -70,8 +70,8 @@ function requestConfirm(): void {
   margin: 12px 0 0;
   padding: 9px 11px;
   border-radius: 8px;
-  background: #fdecec;
-  color: #a62b2b;
+  background: var(--danger-soft);
+  color: var(--danger);
   line-height: 1.6;
 }
 </style>

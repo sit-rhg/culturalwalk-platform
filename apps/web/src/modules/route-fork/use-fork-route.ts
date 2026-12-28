@@ -45,7 +45,7 @@ export function forkOutcomeMessage(outcome: ForkOutcome): string {
 }
 
 export function forkDestination(draft: Pick<RouteDraft, 'id'>): string {
-  return `/authoring/${draft.id}`
+  return `/authoring/${encodeURIComponent(draft.id)}`
 }
 
 export function forkErrorMessage(error: unknown): string {

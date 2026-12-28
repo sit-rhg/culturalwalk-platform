@@ -88,13 +88,10 @@ async function renderModal(props: {
   return rendered + (ctx?.teleports?.body ?? '')
 }
 
-async function publishForkedDraft(
+async function prepareForkedDraft(
   draftId: string,
   token: string,
-): Promise<{
-  submittedRouteId: Schemas['Submission']['route_id']
-  publication: Schemas['Publication']
-}> {
+): Promise<Schemas['Submission']> {
   const submission = await handleMock<Schemas['Submission']>(
     'POST',
     `/route-drafts/${draftId}/submit`,
@@ -102,7 +99,6 @@ async function publishForkedDraft(
     {},
     token,
   )
-  const submittedRouteId = submission.route_id
   const tasks = await handleMock<{ items: Schemas['ReviewTask'][] }>(
     'GET',
     '/review/tasks',
@@ -119,13 +115,32 @@ async function publishForkedDraft(
     { action: 'approve' },
     'mock-token:u-900',
   )
-  const publication = await handleMock<Schemas['Publication']>(
+  return submission
+}
+
+async function publishSubmission(
+  submissionId: string,
+  token: string,
+): Promise<Schemas['Publication']> {
+  return handleMock<Schemas['Publication']>(
     'POST',
-    `/submissions/${submission.id}/publish`,
+    `/submissions/${submissionId}/publish`,
     new URLSearchParams(),
     undefined,
     token,
   )
+}
+
+async function publishForkedDraft(
+  draftId: string,
+  token: string,
+): Promise<{
+  submittedRouteId: Schemas['Submission']['route_id']
+  publication: Schemas['Publication']
+}> {
+  const submission = await prepareForkedDraft(draftId, token)
+  const submittedRouteId = submission.route_id
+  const publication = await publishSubmission(submission.id, token)
   return { submittedRouteId, publication }
 }
 
@@ -183,6 +198,7 @@ describe('route fork 文案与结果判定', () => {
     expect(forkOutcomeMessage('revision')).toContain('审发前线上版本不受影响')
     expect(forkOutcomeMessage('independent')).toContain('原路线不受影响')
     expect(forkDestination(makeDraft({ id: 'd-abc' }))).toBe('/authoring/d-abc')
+    expect(forkDestination(makeDraft({ id: 'd/abc' }))).toBe('/authoring/d%2Fabc')
     expect(forkDestination(makeDraft({ id: 'd-abc' }))).not.toContain('?draft=')
   })
 
@@ -416,6 +432,7 @@ describe('mock /routes/:route_id/fork', () => {
       expect(Object.keys(created).sort()).toEqual([
         'audience',
         'base_version_id',
+        'cover_url',
         'duration_minutes',
         'id',
         'lock_version',
@@ -427,6 +444,7 @@ describe('mock /routes/:route_id/fork', () => {
         'updated_at',
       ])
       expect(created.route_id).toBe('r-yuelu')
+      expect(created.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
       expect(created.state).toBe('EDITING')
       expect(created.lock_version).toBe(1)
       expect(created.base_version_id).toBe('v-r-yuelu-3')
@@ -486,7 +504,51 @@ describe('mock /routes/:route_id/fork', () => {
         undefined,
         'mock-token:u-900',
       )
-      const { submittedRouteId, publication: published } = await publishForkedDraft(created.id, 'mock-token:u-900')
+      const beforeRoute = routesBefore.items.find((route) => route.id === 'r-yuelu')
+      const originalAuthor = beforeRoute?.author ? { ...beforeRoute.author } : null
+      const originalCommentCount = beforeRoute?.comment_count
+      const originalFavoriteCount = beforeRoute?.favorite_count
+      expect(originalAuthor).toEqual({ id: 'u-900', username: '平台编辑部' })
+      expect(originalCommentCount).toBe(3)
+      expect(originalFavoriteCount).toBe(42)
+
+      const submission = await prepareForkedDraft(created.id, 'mock-token:u-900')
+      expect(submission.route_id).toBe('r-yuelu')
+      const submissionDetail = await handleMock<Schemas['SubmissionDetail']>(
+        'GET',
+        `/submissions/${submission.id}`,
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(submissionDetail.current_publication_id).toBe('pub-r-yuelu')
+
+      await expect(publishSubmission(submission.id, 'mock-token:u-900')).rejects.toMatchObject({
+        status: 409,
+        code: 'ROUTE_ALREADY_PUBLISHED',
+      })
+
+      const unpublished = await handleMock<Schemas['Publication']>(
+        'POST',
+        `/publications/${submissionDetail.current_publication_id}/unpublish`,
+        new URLSearchParams(),
+        { reason: '升级到第二版路线' },
+        'mock-token:u-900',
+      )
+      expect(unpublished.state).toBe('UNPUBLISHED')
+      const routesAfterUnpublish = await handleMock<{ items: Schemas['RouteSummary'][] }>(
+        'GET',
+        '/routes',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(routesAfterUnpublish.items.find((route) => route.id === 'r-yuelu')).toBeUndefined()
+      await expect(
+        handleMock('GET', '/routes/r-yuelu', new URLSearchParams(), undefined, 'mock-token:u-900'),
+      ).rejects.toMatchObject({ status: 404, code: 'ROUTE_NOT_FOUND' })
+
+      const published = await publishSubmission(submission.id, 'mock-token:u-900')
       const routes = await handleMock<{ items: Schemas['RouteSummary'][] }>(
         'GET',
         '/routes',
@@ -495,10 +557,12 @@ describe('mock /routes/:route_id/fork', () => {
         'mock-token:u-900',
       )
       const publishedRoute = routes.items.find((route) => route.id === published.route_id)
-      expect(submittedRouteId).toBe('r-yuelu')
       expect(published.route_id).toBe('r-yuelu')
       expect(routes.items).toHaveLength(routesBefore.items.length)
       expect(routes.items.filter((route) => route.id === 'r-yuelu')).toHaveLength(1)
+      expect(publishedRoute?.author).toEqual(originalAuthor)
+      expect(publishedRoute?.comment_count).toBe(originalCommentCount)
+      expect(publishedRoute?.favorite_count).toBe(originalFavoriteCount)
       expect(publishedRoute?.title).toBe('岳麓山修订版')
       expect(publishedRoute?.summary).toBe('修订后的路线摘要')
       expect(publishedRoute?.theme_tags).toEqual(['历史', '修订'])
@@ -508,6 +572,14 @@ describe('mock /routes/:route_id/fork', () => {
       expect(publishedRoute?.cost?.max_total).toBe(5200)
       expect(publishedRoute?.channel).toBe('official')
       expect(publishedRoute?.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
+      const submissionAfterPublish = await handleMock<Schemas['SubmissionDetail']>(
+        'GET',
+        `/submissions/${submission.id}`,
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(submissionAfterPublish.current_publication_id).toBe(published.id)
     } finally {
       restore()
     }
@@ -527,6 +599,7 @@ describe('mock /routes/:route_id/fork', () => {
       expect(Object.keys(created).sort()).toEqual([
         'audience',
         'base_version_id',
+        'cover_url',
         'duration_minutes',
         'id',
         'lock_version',
@@ -538,6 +611,7 @@ describe('mock /routes/:route_id/fork', () => {
         'updated_at',
       ])
       expect(created.route_id).toBeNull()
+      expect(created.cover_url).toBeNull()
       expect(created.base_version_id).toBe('v-r-yuelu-3')
 
       const detail = await handleMock<Schemas['RouteDraftDetail']>(
