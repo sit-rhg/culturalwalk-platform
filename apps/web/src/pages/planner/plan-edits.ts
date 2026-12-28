@@ -219,6 +219,7 @@ export function createPlanDayEditor(deps: PlanDayEditorDeps): PlanDayEditor {
       if (seq !== reorderSeq.value) return
       const current = deps.getPlan()
       if (!current || current.id !== planId || current.state !== 'READY') return
+      if (deps.canEdit && !deps.canEdit()) return
       deps.setPlan(fresh)
       if (record) {
         history.push({ dayIndex, prevPlaceIds, label })
@@ -271,6 +272,7 @@ export function createPlanDayEditor(deps: PlanDayEditorDeps): PlanDayEditor {
       if (seq !== reorderSeq.value) return
       const current = deps.getPlan()
       if (!current || current.id !== planId || current.state !== 'READY') return
+      if (deps.canEdit && !deps.canEdit()) return
       deps.setPlan(fresh)
       if (history.peek() === entry) history.pop()
       historyTick.value += 1
