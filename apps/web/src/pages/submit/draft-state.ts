@@ -82,9 +82,16 @@ export function nodeCountLabel(nodes: readonly unknown[] | null | undefined): st
   return count > 0 ? `${count} 个节点` : '还没有节点'
 }
 
-/** 退回/拒绝理由同时识别 review_request_changes 与 review_rejected，优先未读且取最新一条。 */
-export function latestReviewReason(items: readonly Notification[]): string | null {
-  const hits = items
+export interface ReviewNotice {
+  notificationId: string | null
+  reason: string
+  draftTitle: string | null
+  isRejected: boolean
+  unread: boolean
+}
+
+function sortedReviewHits(items: readonly Notification[]): Notification[] {
+  return items
     .filter((item) => item.type === 'review_request_changes' || item.type === 'review_rejected')
     .filter((item) => typeof item.payload?.reason === 'string' && item.payload.reason.trim().length > 0)
     .slice()
@@ -94,8 +101,58 @@ export function latestReviewReason(items: readonly Notification[]): string | nul
       if (aUnread !== bUnread) return aUnread - bUnread
       return (b.created_at ?? '').localeCompare(a.created_at ?? '')
     })
-  const reason = hits[0]?.payload?.reason
+}
+
+/** 退回/拒绝理由同时识别 review_request_changes 与 review_rejected，优先未读且取最新一条。 */
+export function latestReviewReason(items: readonly Notification[]): string | null {
+  const reason = sortedReviewHits(items)[0]?.payload?.reason
   if (typeof reason !== 'string') return null
   const trimmed = reason.trim()
   return trimmed ? trimmed : null
+}
+
+/**
+ * 供投稿页横幅展示的结构化退回/拒绝提醒：
+ * - 仅展示最新一条未读退回/拒绝通知，区分「已拒绝」与「已退回」，并优先读取后端下发的 payload.title；
+ * - 已读历史通知不再常驻顶部横幅（完整记录仍保留在个人中心通知列表），避免在新建无关 EDITING 草稿时
+ *   跨草稿串显，且配合点击「知道了」调用 POST /notifications/{id}/read 后切页再进不再重现。
+ */
+export function latestReviewNotice(
+  items: readonly Notification[],
+  drafts?: readonly Draft[],
+): ReviewNotice | null {
+  const hit = sortedReviewHits(items).find((item) => !item.read_at)
+  if (!hit) return null
+  const rawReason = hit.payload?.reason
+  if (typeof rawReason !== 'string' || !rawReason.trim()) return null
+
+  const payloadTitle = typeof hit.payload?.title === 'string' ? hit.payload.title.trim() : ''
+  const payloadRouteId = typeof hit.payload?.route_id === 'string' ? hit.payload.route_id : ''
+  const payloadDraftId = typeof hit.payload?.draft_id === 'string' ? hit.payload.draft_id : ''
+  const matchedDraft =
+    !payloadTitle && drafts
+      ? drafts.find(
+          (draft) =>
+            (payloadDraftId && draft.id === payloadDraftId) ||
+            (payloadRouteId && draft.route_id === payloadRouteId),
+        )
+      : undefined
+  const draftTitle = payloadTitle || matchedDraft?.title?.trim() || null
+
+  return {
+    notificationId: typeof hit.id === 'string' && hit.id ? hit.id : null,
+    reason: rawReason.trim(),
+    draftTitle,
+    isRejected: hit.type === 'review_rejected',
+    unread: true,
+  }
+}
+
+/** 用后端已读结果替换本地通知列表中的对应项，不原地修改原数组。 */
+export function replaceNotification(
+  items: readonly Notification[],
+  updated: Notification,
+): Notification[] {
+  if (!updated.id) return items.slice()
+  return items.map((entry) => (entry.id === updated.id ? updated : entry))
 }

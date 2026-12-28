@@ -104,11 +104,26 @@ const sharing = ref(false)
 const sharePath = ref('')
 const shareNotice = ref('')
 const shareError = ref('')
+const brokenPhotos = ref<Record<string, boolean>>({})
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollAbort: (() => void) | null = null
 let planSeq = 0
+let savedSeq = 0
+let convertSeq = 0
+let shareSeq = 0
 let pageClosed = false
+
+function markPhotoBroken(url: string): void {
+  if (!url || brokenPhotos.value[url]) return
+  brokenPhotos.value = { ...brokenPhotos.value, [url]: true }
+}
+
+function stopPhoto(placeName: string | undefined): string | null {
+  const url = resolvePlacePrimaryPhoto(placeName)
+  if (!url || brokenPhotos.value[url]) return null
+  return url
+}
 
 /** 直接根据后端真实返回的 steps[] 映射四位助手状态，不再用前端假定时器 */
 const displaySteps = computed(() => {
@@ -251,19 +266,24 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function loadSavedPlans(): Promise<void> {
+  const seq = ++savedSeq
   if (!isLoggedIn.value) {
     savedPlans.value = []
+    savedError.value = ''
+    loadingSaved.value = false
     return
   }
   loadingSaved.value = true
   savedError.value = ''
   try {
     const page = await fetchMyPlans({ limit: 20 })
+    if (pageClosed || seq !== savedSeq || !isLoggedIn.value) return
     savedPlans.value = page.items
   } catch (error) {
+    if (pageClosed || seq !== savedSeq || !isLoggedIn.value) return
     savedError.value = describeError(error)
   } finally {
-    loadingSaved.value = false
+    if (seq === savedSeq) loadingSaved.value = false
   }
 }
 
@@ -288,6 +308,10 @@ async function waitUntilReady(initial: PlanDetail, seq: number): Promise<PlanDet
 }
 
 function resetResultActions(): void {
+  convertSeq += 1
+  shareSeq += 1
+  converting.value = false
+  sharing.value = false
   draftError.value = ''
   draftId.value = ''
   sharePath.value = ''
@@ -351,14 +375,17 @@ async function removeSavedPlan(planId: string): Promise<void> {
   savedError.value = ''
   try {
     await apiDeletePlan(planId)
+    submitter.reset()
+    if (pageClosed || !isLoggedIn.value) return
     savedPlans.value = savedPlans.value.filter((item) => item.id !== planId)
     if (plan.value?.id === planId) {
       backToForm()
     }
   } catch (error) {
+    if (pageClosed || !isLoggedIn.value) return
     savedError.value = describeError(error)
   } finally {
-    deletingPlanId.value = null
+    if (deletingPlanId.value === planId) deletingPlanId.value = null
   }
 }
 
@@ -424,28 +451,35 @@ function retry(): void {
 }
 
 async function convertToDraft(): Promise<void> {
-  if (!plan.value || converting.value) return
+  const targetId = plan.value?.id
+  if (!targetId || converting.value) return
+  const seq = ++convertSeq
   converting.value = true
   draftError.value = ''
   try {
     const draft = await api.post<Parameters<typeof draftIdFromResponse>[0]>(
-      `/plans/${encodeURIComponent(plan.value.id)}/to-draft`,
+      `/plans/${encodeURIComponent(targetId)}/to-draft`,
     )
+    if (pageClosed || seq !== convertSeq || plan.value?.id !== targetId) return
     draftId.value = draftIdFromResponse(draft)
   } catch (error) {
+    if (pageClosed || seq !== convertSeq || plan.value?.id !== targetId) return
     draftError.value = describeError(error)
   } finally {
-    converting.value = false
+    if (seq === convertSeq) converting.value = false
   }
 }
 
 async function copyShareLink(): Promise<void> {
-  if (!plan.value || sharing.value) return
+  const targetId = plan.value?.id
+  if (!targetId || sharing.value) return
+  const seq = ++shareSeq
   sharing.value = true
   shareError.value = ''
   shareNotice.value = ''
   try {
-    const res = await sharePlan(plan.value.id)
+    const res = await sharePlan(targetId)
+    if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
     sharePath.value = res.share_path
     const url =
       typeof window !== 'undefined' && window.location?.origin
@@ -454,23 +488,27 @@ async function copyShareLink(): Promise<void> {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(url)
+        if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
         shareNotice.value = '分享链接已复制，未登录用户也可只读查看'
       } catch {
+        if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
         shareNotice.value = '已生成分享链接，请复制下方地址'
       }
     } else {
       shareNotice.value = '已生成分享链接，请复制下方地址'
     }
   } catch (error) {
+    if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
     shareError.value = describeError(error)
   } finally {
-    sharing.value = false
+    if (seq === shareSeq) sharing.value = false
   }
 }
 
 function backToForm(): void {
   planSeq += 1
   clearPollTimer()
+  submitter.reset()
   plan.value = null
   liveSteps.value = []
   resetResultActions()
@@ -487,6 +525,24 @@ onMounted(() => {
     void loadSavedPlans()
     const queryPlanId = typeof route.query.planId === 'string' ? route.query.planId : ''
     if (queryPlanId) void openSavedPlan(queryPlanId, false)
+  }
+})
+
+watch(isLoggedIn, (loggedIn) => {
+  if (!loggedIn) {
+    savedSeq += 1
+    loadingSaved.value = false
+    deletingPlanId.value = null
+    savedPlans.value = []
+    savedError.value = ''
+    lastPayload.value = null
+    backToForm()
+    return
+  }
+  void loadSavedPlans()
+  const queryPlanId = typeof route.query.planId === 'string' ? route.query.planId : ''
+  if (queryPlanId && plan.value?.id !== queryPlanId) {
+    void openSavedPlan(queryPlanId, false)
   }
 })
 
@@ -665,7 +721,14 @@ function choosePreset(preset: PlanPreset): void {
           </div>
           <div class="film-grid">
             <div v-for="spot in LANDMARK_FILMSTRIP" :key="spot.name" class="film-tile">
-              <img :src="spot.photo" :alt="spot.name" loading="lazy" />
+              <img
+                v-if="!brokenPhotos[spot.photo]"
+                :src="spot.photo"
+                :alt="spot.name"
+                loading="lazy"
+                @error="markPhotoBroken(spot.photo)"
+              />
+              <div v-else class="film-tile-fallback" aria-hidden="true"></div>
               <div class="film-scrim">
                 <strong>{{ spot.name }}</strong>
                 <span>{{ spot.tag }}</span>
@@ -836,11 +899,12 @@ function choosePreset(preset: PlanPreset): void {
                 <p v-if="item.reason" class="reason">{{ item.reason }}</p>
               </div>
               <img
-                v-if="resolvePlacePrimaryPhoto(item.place?.name)"
-                :src="resolvePlacePrimaryPhoto(item.place?.name)!"
+                v-if="stopPhoto(item.place?.name)"
+                :src="stopPhoto(item.place?.name)!"
                 alt=""
                 class="plan-stop-shot"
                 loading="lazy"
+                @error="markPhotoBroken(stopPhoto(item.place?.name)!)"
               />
             </li>
           </ol>
@@ -1146,6 +1210,12 @@ function choosePreset(preset: PlanPreset): void {
 
 .film-tile:hover img {
   transform: scale(1.05);
+}
+
+.film-tile-fallback {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, #1e293b 0%, #334155 100%);
 }
 
 .film-scrim {
