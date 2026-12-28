@@ -128,6 +128,7 @@ describe('PUT /route-drafts/{id}/nodes 载荷', () => {
         price_min: 2000,
         price_max: 2000,
         source_ids: [],
+        media_asset_ids: [],
       },
       {
         place_id: 'p-2',
@@ -137,6 +138,7 @@ describe('PUT /route-drafts/{id}/nodes 载荷', () => {
         price_min: null,
         price_max: null,
         source_ids: [],
+        media_asset_ids: [],
       },
     ])
   })
@@ -160,6 +162,40 @@ describe('PUT /route-drafts/{id}/nodes 载荷', () => {
     const payload = buildNodePayload([loaded])
 
     expect(payload[0].source_ids).toEqual(sourceIds)
+  })
+
+  it('删光实拍图后仍显式提交 media_asset_ids: []，让服务端能清空', async () => {
+    const { toEditableNode } = await import('./draft') as unknown as {
+      toEditableNode: (node: unknown) => EditableNode
+    }
+    const loaded = toEditableNode({
+      place: { id: 'p-1', name: '第一师范', district: '天心区' },
+      media_asset_ids: ['m-1', 'm-2'],
+    })
+    loaded.media_asset_ids = []
+
+    const payload = buildNodePayload([loaded])
+
+    expect(payload[0].media_asset_ids).toEqual([])
+    expect('media_asset_ids' in payload[0]).toBe(true)
+  })
+
+  it('扫描中/失败的新图不提交，原草稿已有编号即使状态缺失仍保留', async () => {
+    const { toEditableNode } = await import('./draft') as unknown as {
+      toEditableNode: (node: unknown) => EditableNode
+    }
+    const loaded = toEditableNode({
+      place: { id: 'p-1', name: '第一师范', district: '天心区' },
+      media_asset_ids: ['orig-1'],
+    })
+    loaded.media_asset_ids = ['orig-1', 'scan-1', 'clean-1', 'failed-1']
+    loaded._media_states = {
+      'scan-1': 'scanning',
+      'clean-1': 'clean',
+      'failed-1': 'failed',
+    }
+
+    expect(buildNodePayload([loaded])[0].media_asset_ids).toEqual(['orig-1', 'clean-1'])
   })
 })
 
