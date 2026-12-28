@@ -3,8 +3,9 @@ import { expect, test, type Page } from '@playwright/test'
 /**
  * U-03：已发布路线 Fork 入口的浏览器验收。
  *
- * 页面 API 用 page.route 在浏览器网络层模拟，才能精确断言 Idempotency-Key 请求头与失败注入；
- * 另有一条用例在浏览器内调用 mock handlers，覆盖作者/非作者草稿继承与发布结果。
+ * 前六条用例用 page.route 在浏览器网络层模拟，精确断言 Idempotency-Key 请求头与失败注入；
+ * 最后一条直连真实 FastAPI 与种子库：自建唯一路线走通作者多版本发布（含单活约束），
+ * 再由非作者复制为独立草稿，不改动种子路线。
  */
 
 const ROUTE_ID = 'r-yuelu'
@@ -491,212 +492,261 @@ test('me 页已发布卡片修订新版：按钮在 RouterLink 外，确认后�
   ).toBeVisible()
 })
 
-interface MockDraft {
-  id: string
-  route_id?: string | null
-  state?: string
-  [key: string]: unknown
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')
 }
 
-interface MockDraftDetail extends MockDraft {
-  nodes?: Array<{ media_asset_ids?: string[]; source_ids?: string[] }>
+function navLink(page: Page, label: string) {
+  return page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: label, exact: true })
 }
 
-interface MockRouteSummary {
-  id: string
-  channel?: string
-  cover_url?: string | null
-}
-
-test('mock handlers 浏览器验证作者/非作者 Fork 的草稿继承与发布结果', async ({ page }) => {
+async function loginWithDemoAccount(page: Page, username: string): Promise<void> {
   await page.goto('/login')
+  const demoButton = page.getByRole('button', { name: new RegExp(escapeRegExp(username)) })
+  await expect(demoButton).toBeVisible()
+  await demoButton.click()
+  await expect(page.getByLabel('用户名')).toHaveValue(username)
+  await page.locator('form').getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '发现', exact: true })).toBeVisible()
+}
 
-  const result = await page.evaluate(async () => {
-    const handlersPath: string = '/src/shared/mock/handlers.ts'
-    const placesPath: string = '/src/shared/mock/places.ts'
-    const routesPath: string = '/src/shared/mock/routes.ts'
-    const handlers = (await import(/* @vite-ignore */ handlersPath)) as {
-      handleMock: (
-        method: string,
-        path: string,
-        query: URLSearchParams,
-        body: unknown,
-        token: string | null,
-        options?: { idempotencyKey?: string },
-      ) => Promise<any>
+async function logoutFromMe(page: Page): Promise<void> {
+  await navLink(page, '我的').click()
+  await expect(page.getByRole('heading', { name: '我的主页', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '退出登录', exact: true }).click()
+  await expect(page).toHaveURL(/\/login$/)
+}
+
+/** 直连真实 FastAPI + 种子库；自建唯一路线，不改动任何种子路线。 */
+test('真实后端闭环：作者修订新版遵守单活发布，非作者复制为独立草稿', async ({ page }) => {
+  const stamp = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14)
+  const v1Title = 'A10 Fork 闭环 ' + stamp
+  const v2Title = 'A10 Fork 修订版 ' + stamp
+  let routeHref = ''
+  let routeId = ''
+  let authorDraftId = ''
+
+  await test.step('editor 新建路线并提交 v1 审核', async () => {
+    await loginWithDemoAccount(page, 'editor@demo.local')
+    await navLink(page, '创作').click()
+    await expect(page.getByRole('heading', { name: '创作路线', exact: true })).toBeVisible()
+
+    await page.getByRole('button', { name: '新建草稿', exact: true }).click()
+    await page.getByPlaceholder('例如：城南旧事：第一师范与白沙井').fill(v1Title)
+    await page.getByRole('button', { name: '创建', exact: true }).click()
+    await expect(page.getByText(v1Title, { exact: true }).first()).toBeVisible()
+
+    for (let count = 1; count <= 2; count += 1) {
+      await page.getByRole('button', { name: '添加节点', exact: true }).click()
+      const addCard = page.locator('.add-card')
+      await expect(addCard).toBeVisible()
+      await addCard.getByLabel('地点').selectOption({ index: 1 })
+      await addCard.getByRole('button', { name: '加入末尾', exact: true }).click()
+      await expect(addCard).toBeHidden()
+      await expect(page.locator('ol.nodes').getByRole('listitem')).toHaveCount(count)
     }
-    const places = (await import(/* @vite-ignore */ placesPath)) as {
-      ROUTE_NODES: Record<string, Array<{ media_asset_ids?: string[]; source_ids?: string[] }>>
-    }
-    const routes = (await import(/* @vite-ignore */ routesPath)) as {
-      ROUTES: MockRouteSummary[]
-    }
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(page.getByText('已保存', { exact: true })).toBeVisible()
 
-    const sourceRoute = routes.ROUTES.find((item: MockRouteSummary) => item.id === 'r-yuelu')
-    const sourceNodes = places.ROUTE_NODES['r-yuelu']
-    const firstNode = sourceNodes?.[0]
-    if (!sourceRoute || !firstNode) throw new Error('mock fork fixture missing')
-
-    sourceRoute.cover_url = 'https://example.test/r-yuelu-e2e.jpg'
-    firstNode.media_asset_ids = ['asset-e2e-1', 'asset-e2e-2']
-    firstNode.source_ids = ['source-e2e-1']
-
-    const params = new URLSearchParams()
-    const tokenFor = (userId: string): string => `mock-token:${userId}`
-    const publish = async (draftId: string, token: string): Promise<{ route_id?: string }> => {
-      const submission = (await handlers.handleMock(
-        'POST',
-        `/route-drafts/${draftId}/submit`,
-        params,
-        {},
-        token,
-      )) as { id: string }
-      const tasks = (await handlers.handleMock(
-        'GET',
-        '/review/tasks',
-        new URLSearchParams({ state: 'OPEN' }),
-        undefined,
-        'mock-token:u-900',
-      )) as { items: Array<{ id?: string; submission_id?: string }> }
-      const task = tasks.items.find(
-        (item: { id?: string; submission_id?: string }) =>
-          item.submission_id === submission.id,
-      )
-      if (!task?.id) throw new Error('review task missing')
-      await handlers.handleMock(
-        'POST',
-        `/review/tasks/${task.id}/decision`,
-        params,
-        { action: 'approve' },
-        'mock-token:u-900',
-      )
-      return (await handlers.handleMock(
-        'POST',
-        `/submissions/${submission.id}/publish`,
-        params,
-        undefined,
-        token,
-      )) as { route_id?: string }
-    }
-
-    const authorKey = crypto.randomUUID()
-    const authorDraft = (await handlers.handleMock(
-      'POST',
-      '/routes/r-yuelu/fork',
-      params,
-      undefined,
-      tokenFor('u-900'),
-      { idempotencyKey: authorKey },
-    )) as MockDraft
-    const authorDetail = (await handlers.handleMock(
-      'GET',
-      `/route-drafts/${authorDraft.id}`,
-      params,
-      undefined,
-      tokenFor('u-900'),
-    )) as MockDraftDetail
-    const authorReplay = (await handlers.handleMock(
-      'POST',
-      '/routes/r-yuelu/fork',
-      params,
-      undefined,
-      tokenFor('u-900'),
-      { idempotencyKey: authorKey },
-    )) as MockDraft
-
-    const beforeAuthorPublish = (await handlers.handleMock(
-      'GET',
-      '/routes',
-      params,
-      undefined,
-      tokenFor('u-900'),
-    )) as { items: MockRouteSummary[] }
-    const authorPublished = await publish(authorDraft.id, tokenFor('u-900'))
-    const afterAuthorPublish = (await handlers.handleMock(
-      'GET',
-      '/routes',
-      params,
-      undefined,
-      tokenFor('u-900'),
-    )) as { items: MockRouteSummary[] }
-    const authorPublishedRoute = afterAuthorPublish.items.find(
-      (item: MockRouteSummary) => item.id === authorPublished.route_id,
-    )
-
-    const viewerKey = crypto.randomUUID()
-    const viewerDraft = (await handlers.handleMock(
-      'POST',
-      '/routes/r-yuelu/fork',
-      params,
-      undefined,
-      tokenFor('u-001'),
-      { idempotencyKey: viewerKey },
-    )) as MockDraft
-    const viewerDetail = (await handlers.handleMock(
-      'GET',
-      `/route-drafts/${viewerDraft.id}`,
-      params,
-      undefined,
-      tokenFor('u-001'),
-    )) as MockDraftDetail
-
-    const viewerPublished = await publish(viewerDraft.id, tokenFor('u-001'))
-    const afterViewerPublish = (await handlers.handleMock(
-      'GET',
-      '/routes',
-      params,
-      undefined,
-      tokenFor('u-001'),
-    )) as { items: MockRouteSummary[] }
-    const viewerPublishedRoute = afterViewerPublish.items.find(
-      (item: MockRouteSummary) => item.id === viewerPublished.route_id,
-    )
-
-    return {
-      authorDraft,
-      authorDetail,
-      authorReplay,
-      authorPublished,
-      authorPublishedRoute,
-      authorRouteCountBeforePublish: beforeAuthorPublish.items.length,
-      authorRoutes: afterAuthorPublish.items,
-      viewerDraft,
-      viewerDetail,
-      viewerPublished,
-      viewerPublishedRoute,
-      sourceRoute,
-    }
+    await navLink(page, '投稿').click()
+    await expect(page.getByRole('heading', { name: '我的路线', exact: true })).toBeVisible()
+    const draftCard = page.locator('article.draft-card').filter({ hasText: v1Title })
+    await expect(draftCard).toBeVisible()
+    await draftCard.getByRole('button', { name: '提交审核', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: '确认提交', exact: true }).click()
+    await expect(page.getByRole('status')).toContainText('已提交')
+    await expect(draftCard.locator('.badge')).toHaveText('审核中')
   })
 
-  expect(Object.keys(result.authorDraft).sort()).toEqual([
-    'audience',
-    'base_version_id',
-    'duration_minutes',
-    'id',
-    'lock_version',
-    'route_id',
-    'state',
-    'summary',
-    'theme_tags',
-    'title',
-    'updated_at',
-  ])
-  expect(result.authorDraft.route_id).toBe(ROUTE_ID)
-  expect(result.authorDraft.state).toBe('EDITING')
-  expect(result.authorDetail.nodes?.[0]?.media_asset_ids).toEqual(['asset-e2e-1', 'asset-e2e-2'])
-  expect(result.authorDetail.nodes?.[0]?.source_ids).toEqual(['source-e2e-1'])
-  expect(result.authorReplay.id).toBe(result.authorDraft.id)
-  expect(result.authorPublished.route_id).toBe(ROUTE_ID)
-  expect(result.authorRoutes).toHaveLength(result.authorRouteCountBeforePublish)
-  expect(result.authorRoutes.filter((item: MockRouteSummary) => item.id === ROUTE_ID)).toHaveLength(1)
-  expect(result.authorPublishedRoute?.channel).toBe('official')
-  expect(result.authorPublishedRoute?.cover_url).toBe('https://example.test/r-yuelu-e2e.jpg')
+  await test.step('reviewer 审核通过并发布 v1，记录路线详情链接', async () => {
+    await logoutFromMe(page)
+    await loginWithDemoAccount(page, 'reviewer@demo.local')
 
-  expect(result.viewerDraft.route_id).toBeNull()
-  expect(result.viewerDetail.nodes?.[0]?.media_asset_ids).toEqual([])
-  expect(result.viewerDetail.nodes?.[0]?.source_ids).toEqual(['source-e2e-1'])
-  expect(result.viewerPublished.route_id).not.toBe(ROUTE_ID)
-  expect(result.viewerPublishedRoute?.channel).toBe('user')
-  expect(result.viewerPublishedRoute?.cover_url).toBeNull()
-  expect(result.sourceRoute.channel).toBe('official')
+    await page.goto('/admin')
+    await expect(page.getByRole('heading', { name: '审核后台', exact: true })).toBeVisible()
+    const taskRow = page.getByRole('button', { name: new RegExp(escapeRegExp(v1Title)) })
+    await expect(taskRow).toBeVisible({ timeout: 20_000 })
+    await expect(taskRow.getByText('待领取', { exact: true })).toBeVisible()
+    await taskRow.getByRole('button', { name: '领取', exact: true }).click()
+    await expect(taskRow.getByText('审核中', { exact: true })).toBeVisible()
+    await taskRow.press('Enter')
+    await expect(page.getByText('版本对照 · ' + v1Title, { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '通过', exact: true }).click()
+    const approveDialog = page.getByRole('dialog')
+    await expect(approveDialog.getByText('通过后这次提交进入发布流程')).toBeVisible()
+    await approveDialog.getByRole('button', { name: '确认通过', exact: true }).click()
+    await expect(page.getByText(/已通过，任务/)).toBeVisible()
+    await expect(taskRow.getByText('已完成', { exact: true })).toBeVisible()
+
+    await taskRow.getByRole('button', { name: '发布上线', exact: true }).click()
+    await expect(page.getByText('已发布上线，发现页现在能看到它', { exact: true })).toBeVisible()
+
+    await page.getByRole('tab', { name: '已发布路线', exact: true }).click()
+    const pubCard = page.locator('li.pub-card').filter({ hasText: v1Title }).first()
+    await expect(pubCard).toBeVisible()
+    const href = await pubCard.locator('a.pub-title').getAttribute('href')
+    expect(href).toMatch(/^\/routes\/[0-9a-f-]{36}$/)
+    routeHref = href ?? ''
+    routeId = routeHref.replace('/routes/', '')
+  })
+
+  await test.step('editor 修订新版：克隆节点、改标题并提交 v2', async () => {
+    await logoutFromMe(page)
+    await loginWithDemoAccount(page, 'editor@demo.local')
+
+    await page.goto(routeHref)
+    await expect(page.getByRole('heading', { name: v1Title, exact: true })).toBeVisible()
+    const forkButton = page.getByRole('button', { name: '修订新版：' + v1Title, exact: true })
+    await expect(forkButton).toBeVisible()
+    await forkButton.click()
+
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText('修订新版', { exact: true })).toBeVisible()
+    await expect(dialog.getByText(AUTHOR_COPY, { exact: true })).toBeVisible()
+
+    const forkResponsePromise = page.waitForResponse((response) => {
+      if (response.request().method() !== 'POST') return false
+      return new URL(response.url()).pathname.endsWith('/routes/' + routeId + '/fork')
+    })
+    await dialog.getByRole('button', { name: '确认', exact: true }).click()
+    const forkResponse = await forkResponsePromise
+    expect(forkResponse.status()).toBe(201)
+    const forkHeaders = forkResponse.request().headers()
+    expect(forkHeaders['idempotency-key'] ?? forkHeaders['Idempotency-Key'] ?? '').toMatch(UUID_RE)
+    const forkPayload = (await forkResponse.json()) as { id?: string; route_id?: string | null }
+    expect(forkPayload.route_id).toBe(routeId)
+    expect(forkPayload.id).toBeTruthy()
+    authorDraftId = forkPayload.id ?? ''
+    expect(authorDraftId).not.toBe('')
+
+    await expect(page).toHaveURL(new RegExp('/authoring/' + escapeRegExp(authorDraftId) + '$'))
+    expect(new URL(page.url()).search).toBe('')
+    await expect(page.locator('.editor-head').getByText(v1Title, { exact: true })).toBeVisible()
+    await expect(page.locator('ol.nodes').getByRole('listitem')).toHaveCount(2)
+    await expect(page.getByLabel('路线标题')).toHaveValue(v1Title)
+
+    await page.getByLabel('路线标题').fill(v2Title)
+    await page.getByRole('button', { name: '保存基本信息', exact: true }).click()
+    await expect(page.getByText('基本信息已保存', { exact: true })).toBeVisible()
+
+    await navLink(page, '投稿').click()
+    await expect(page.getByRole('heading', { name: '我的路线', exact: true })).toBeVisible()
+    const draftCard = page.locator('article.draft-card').filter({ hasText: v2Title })
+    await expect(draftCard).toBeVisible()
+    await draftCard.getByRole('button', { name: '提交审核', exact: true }).click()
+    const submitDialog = page.getByRole('dialog')
+    await expect(submitDialog).toBeVisible()
+    await submitDialog.getByRole('button', { name: '确认提交', exact: true }).click()
+    await expect(page.getByRole('status')).toContainText('已提交')
+    await expect(draftCard.locator('.badge')).toHaveText('审核中')
+  })
+
+  await test.step('reviewer 审核 v2：直接发布 409，下线 v1 后再发布 v2', async () => {
+    await logoutFromMe(page)
+    await loginWithDemoAccount(page, 'reviewer@demo.local')
+
+    await page.goto('/admin')
+    await expect(page.getByRole('heading', { name: '审核后台', exact: true })).toBeVisible()
+    const taskRow = page.getByRole('button', { name: new RegExp(escapeRegExp(v2Title)) })
+    await expect(taskRow).toBeVisible({ timeout: 20_000 })
+    await expect(taskRow.getByText('待领取', { exact: true })).toBeVisible()
+    await taskRow.getByRole('button', { name: '领取', exact: true }).click()
+    await expect(taskRow.getByText('审核中', { exact: true })).toBeVisible()
+    await taskRow.press('Enter')
+    await expect(page.getByText('版本对照 · ' + v2Title, { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '通过', exact: true }).click()
+    const approveDialog = page.getByRole('dialog')
+    await expect(approveDialog.getByText('通过后这次提交进入发布流程')).toBeVisible()
+    await approveDialog.getByRole('button', { name: '确认通过', exact: true }).click()
+    await expect(page.getByText(/已通过，任务/)).toBeVisible()
+    await expect(taskRow.getByText('已完成', { exact: true })).toBeVisible()
+
+    const publishButton = taskRow.getByRole('button', { name: '发布上线', exact: true })
+    await expect(publishButton).toBeVisible()
+    const conflictResponsePromise = page.waitForResponse((response) => {
+      if (response.request().method() !== 'POST') return false
+      return /\/submissions\/[^/]+\/publish$/.test(new URL(response.url()).pathname)
+    })
+    await publishButton.click()
+    const conflictResponse = await conflictResponsePromise
+    expect(conflictResponse.status()).toBe(409)
+    const conflictPayload = (await conflictResponse.json()) as {
+      error?: { code?: string }
+    }
+    expect(conflictPayload.error?.code).toBe('ROUTE_ALREADY_PUBLISHED')
+    await expect(
+      page.getByText('该路线已有处于发布状态的版本，请先下线', { exact: true }),
+    ).toBeVisible()
+
+    await page.getByRole('tab', { name: '已发布路线', exact: true }).click()
+    const v1PubCard = page.locator('li.pub-card').filter({ hasText: v1Title }).first()
+    await expect(v1PubCard).toBeVisible()
+    await v1PubCard.getByRole('button', { name: '下线', exact: true }).click()
+    const unpublishDialog = page.getByRole('dialog')
+    await expect(unpublishDialog).toBeVisible()
+    await unpublishDialog.locator('textarea').fill('A-10 E2E：先下线旧版，再发布修订版。')
+    await unpublishDialog.getByRole('button', { name: '确认下线', exact: true }).click()
+    await expect(page.getByText(/已下线路线/)).toBeVisible()
+
+    await page.getByRole('tab', { name: '审核队列', exact: true }).click()
+    const republishButton = taskRow.getByRole('button', { name: '发布上线', exact: true })
+    await expect(republishButton).toBeVisible()
+    const republishResponsePromise = page.waitForResponse((response) => {
+      if (response.request().method() !== 'POST') return false
+      return /\/submissions\/[^/]+\/publish$/.test(new URL(response.url()).pathname)
+    })
+    await republishButton.click()
+    const republishResponse = await republishResponsePromise
+    expect(republishResponse.ok()).toBe(true)
+    await expect(page.getByText('已发布上线，发现页现在能看到它', { exact: true })).toBeVisible()
+
+    await page.goto(routeHref)
+    await expect(page.getByRole('heading', { name: v2Title, exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: v1Title, exact: true })).toHaveCount(0)
+  })
+
+  await test.step('demo 非作者复制为独立草稿，不关联原 route_id', async () => {
+    await logoutFromMe(page)
+    await loginWithDemoAccount(page, 'demo@demo.local')
+
+    await page.goto(routeHref)
+    await expect(page.getByRole('heading', { name: v2Title, exact: true })).toBeVisible()
+    const forkButton = page.getByRole('button', { name: '复制为草稿：' + v2Title, exact: true })
+    await expect(forkButton).toBeVisible()
+    await forkButton.click()
+
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText('复制为草稿', { exact: true })).toBeVisible()
+    await expect(dialog.getByText(NON_AUTHOR_COPY, { exact: true })).toBeVisible()
+
+    const forkResponsePromise = page.waitForResponse((response) => {
+      if (response.request().method() !== 'POST') return false
+      return new URL(response.url()).pathname.endsWith('/routes/' + routeId + '/fork')
+    })
+    await dialog.getByRole('button', { name: '确认', exact: true }).click()
+    const forkResponse = await forkResponsePromise
+    expect(forkResponse.status()).toBe(201)
+    const forkHeaders = forkResponse.request().headers()
+    expect(forkHeaders['idempotency-key'] ?? forkHeaders['Idempotency-Key'] ?? '').toMatch(UUID_RE)
+    const forkPayload = (await forkResponse.json()) as { id?: string; route_id?: string | null }
+    expect(forkPayload.route_id).toBeNull()
+    expect(forkPayload.id).toBeTruthy()
+    const independentDraftId = forkPayload.id ?? ''
+    expect(independentDraftId).not.toBe(authorDraftId)
+
+    await expect(page).toHaveURL(new RegExp('/authoring/' + escapeRegExp(independentDraftId) + '$'))
+    expect(new URL(page.url()).search).toBe('')
+    await expect(page.locator('.editor-head').getByText(v2Title, { exact: true })).toBeVisible()
+    await expect(page.locator('ol.nodes').getByRole('listitem')).toHaveCount(2)
+
+    await navLink(page, '投稿').click()
+    await expect(page.getByRole('heading', { name: '我的路线', exact: true })).toBeVisible()
+    const demoDraftCard = page.locator('article.draft-card').filter({ hasText: v2Title })
+    await expect(demoDraftCard).toBeVisible()
+    await expect(demoDraftCard.locator('.badge')).toHaveText('编辑中')
+  })
 })
