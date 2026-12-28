@@ -56,6 +56,18 @@ export function canPublish(
   return !submissionId || !publishedSubmissionIds.includes(submissionId)
 }
 
+/**
+ * current_publication_id 指向路线当前在架的发布记录，不代表这条投稿的版本已经上线。
+ * 必须核对路线当前在架版本的 version_id，否则 v1 在线时 v2 会误丢「发布上线」入口。
+ */
+export function isSubmissionCurrentlyPublished(
+  detail: Pick<Schemas['SubmissionDetail'], 'current_publication_id' | 'route_id' | 'version_id'>,
+  route: Pick<Schemas['RouteDetail'], 'version_id'> | null | undefined,
+): boolean {
+  if (!detail.current_publication_id || !detail.route_id || !detail.version_id) return false
+  return route?.version_id === detail.version_id
+}
+
 /** 后端 DecisionRequest.reason 的 min_length/max_length，前端先拦，省掉一次 422。 */
 export const MIN_REASON_LENGTH = 10
 export const MAX_REASON_LENGTH = 1000

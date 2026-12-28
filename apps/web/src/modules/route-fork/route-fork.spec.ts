@@ -5,7 +5,7 @@ import type { Router } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 import { ApiError } from '@/shared/api'
-import { handleMock } from '@/shared/mock/handlers'
+import { clearMockRoutePublication, handleMock } from '@/shared/mock/handlers'
 import { ROUTE_NODES } from '@/shared/mock/places'
 import { ROUTES } from '@/shared/mock/routes'
 import {
@@ -164,6 +164,7 @@ function installForkFixture() {
   node.media_asset_ids = ['asset-a', 'asset-b']
   node.source_ids = ['source-a', 'source-b']
   return () => {
+    clearMockRoutePublication('r-yuelu')
     route.title = original.title
     route.summary = original.summary
     route.cover_url = original.cover
@@ -572,6 +573,25 @@ describe('mock /routes/:route_id/fork', () => {
       expect(publishedRoute?.cost?.max_total).toBe(5200)
       expect(publishedRoute?.channel).toBe('official')
       expect(publishedRoute?.cover_url).toBe('https://example.test/r-yuelu-cover.jpg')
+      const publishedDetail = await handleMock<Schemas['RouteDetail']>(
+        'GET',
+        '/routes/r-yuelu',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(publishedDetail.version_id).toBe(submission.version_id)
+      expect(publishedDetail.content_hash).toBe(submission.content_hash)
+      const publicationsAfterPublish = await handleMock<{ items: Schemas['PublicationSummary'][] }>(
+        'GET',
+        '/publications',
+        new URLSearchParams(),
+        undefined,
+        'mock-token:u-900',
+      )
+      expect(
+        publicationsAfterPublish.items.find((item) => item.route_id === 'r-yuelu')?.version_id,
+      ).toBe(submission.version_id)
       const submissionAfterPublish = await handleMock<Schemas['SubmissionDetail']>(
         'GET',
         `/submissions/${submission.id}`,

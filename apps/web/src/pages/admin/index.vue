@@ -11,6 +11,7 @@ import {
   fetchAuditLogs,
   fetchPublications,
   fetchReviewTasks,
+  fetchRouteDetail,
   fetchSubmission,
   publishSubmission,
   unpublishRoute,
@@ -22,6 +23,7 @@ import {
   canDecide,
   decisionBlockedReason,
   isPendingTask,
+  isSubmissionCurrentlyPublished,
   reviewTaskStateLabel,
   type ReviewDecision,
 } from '@/modules/review-queue/state'
@@ -186,16 +188,31 @@ async function loadTasks(): Promise<void> {
 
 async function loadTaskLabels(): Promise<void> {
   const pending = tasks.value.filter((task) => task.submission_id)
+  const published = new Set<string>()
+  const routeRequests = new Map<string, Promise<Schemas['RouteDetail'] | null>>()
+
+  function loadRoute(routeId: string): Promise<Schemas['RouteDetail'] | null> {
+    let request = routeRequests.get(routeId)
+    if (!request) {
+      request = fetchRouteDetail(routeId).catch(() => null)
+      routeRequests.set(routeId, request)
+    }
+    return request
+  }
+
   const entries = await Promise.all(
     pending.map(async (task) => {
       try {
-        const detail = await fetchSubmission(task.submission_id as string)
+        const submissionId = task.submission_id as string
+        const detail = await fetchSubmission(submissionId)
         const title = snapshotText(detail.snapshot, 'title') || '未命名路线'
         const author = detail.author?.username ?? '未知作者'
-        if (detail.current_publication_id && task.submission_id) {
-          if (!publishedSubmissionIds.value.includes(task.submission_id)) {
-            publishedSubmissionIds.value = [...publishedSubmissionIds.value, task.submission_id]
-          }
+        const route =
+          detail.current_publication_id && detail.route_id
+            ? await loadRoute(detail.route_id)
+            : null
+        if (isSubmissionCurrentlyPublished(detail, route)) {
+          published.add(submissionId)
         }
         return [task.id ?? '', `${title} · ${author}`] as const
       } catch {
@@ -203,6 +220,7 @@ async function loadTaskLabels(): Promise<void> {
       }
     }),
   )
+  publishedSubmissionIds.value = [...published]
   const next: Record<string, string> = { ...labels.value }
   for (const [id, label] of entries) {
     if (id && label) next[id] = label

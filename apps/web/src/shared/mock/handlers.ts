@@ -114,6 +114,26 @@ const state = {
   unpublishedRoutes: new Map<string, RouteSummary>(),
   forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
   draftPublishingMeta: new Map<string, { channel: RouteSummary['channel']; cover_url: string | null }>(),
+  routePublishedVersions: new Map<string, { version_id: string; content_hash: string }>(),
+}
+
+/** 清除路线当前在架版本的元数据；下线和测试夹具还原都要回到初始状态。 */
+export function clearMockRoutePublication(routeId: string): void {
+  state.routePublishedVersions.delete(routeId)
+}
+
+function routeDetailFor(routeId: string, summary: RouteSummary): Schemas['RouteDetail'] {
+  const detail = buildRouteDetail(routeId)
+  const publishedVersion = state.routePublishedVersions.get(routeId)
+  if (detail) return publishedVersion ? { ...detail, ...publishedVersion } : detail
+  // 非作者 fork 发布出的新路线不在静态 ROUTE_MAP 里，详情按当前在架摘要补一份。
+  return {
+    ...summary,
+    version_id: publishedVersion?.version_id,
+    content_hash: publishedVersion?.content_hash,
+    published_at: nowIso(),
+    days: [],
+  }
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -475,12 +495,15 @@ const table: Array<[string, string, Handler]> = [
   ['GET', '/home', ({ query }) => buildMockHome(query)],
 
   ['GET', '/routes/:route_id', ({ user }, params) => {
-    if (!state.routes.some((route) => route.id === params.route_id)) {
-      throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线')
+    const summary = state.routes.find((route) => route.id === params.route_id)
+    if (!summary) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线')
+    const detail = routeDetailFor(summary.id, summary)
+    return {
+      ...detail,
+      is_favorited: state.favorites.has(params.route_id),
+      comment_count: state.comments.filter((c) => c.route_id === params.route_id).length || detail.comment_count,
+      viewer: user ? user.username : null,
     }
-    const detail = buildRouteDetail(params.route_id)
-    if (!detail) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在')
-    return { ...detail, is_favorited: state.favorites.has(params.route_id), comment_count: state.comments.filter((c) => c.route_id === params.route_id).length || detail.comment_count, viewer: user ? user.username : null }
   }],
 
   ['POST', '/routes/:route_id/fork', ({ user, idempotencyKey }, params) => {
@@ -499,7 +522,7 @@ const table: Array<[string, string, Handler]> = [
       }
       return { ...previous.response }
     }
-    const detail = buildRouteDetail(source.id)
+    const detail = routeDetailFor(source.id, source)
     const isAuthor = source.author?.id === user.id
     const draft: RouteDraft = {
       id: makeId('d'),
@@ -793,6 +816,8 @@ const table: Array<[string, string, Handler]> = [
     if (state.routes.some((route) => route.id === routeId)) {
       throw new MockError(409, 'ROUTE_ALREADY_PUBLISHED', '该路线已有处于发布状态的版本，请先下线')
     }
+    const versionId = submission.version_id ?? makeId('v')
+    const contentHash = submission.content_hash ?? 'mock-hash'
     const archivedRoute = state.unpublishedRoutes.get(routeId)
     submission.route_id = routeId
     const publishedAt = nowIso()
@@ -839,11 +864,12 @@ const table: Array<[string, string, Handler]> = [
         favorite_count: 0,
       })
     }
+    state.routePublishedVersions.set(routeId, { version_id: versionId, content_hash: contentHash })
     return {
       id: 'pub-' + routeId,
       route_id: routeId,
-      version_id: submission.version_id ?? makeId('v'),
-      content_hash: submission.content_hash ?? 'mock-hash',
+      version_id: versionId,
+      content_hash: contentHash,
       state: 'PUBLISHED',
       published_at: publishedAt,
       unpublished_reason: null,
@@ -928,18 +954,21 @@ const table: Array<[string, string, Handler]> = [
 
   ['GET', '/publications', ({ query }) => {
     const wanted = query.get('state')
-    const items: Schemas['PublicationSummary'][] = state.routes.map((route) => ({
-      id: 'pub-' + route.id,
-      route_id: route.id,
-      version_id: 'ver-' + route.id,
-      content_hash: 'mock-' + route.id,
-      state: 'PUBLISHED',
-      published_at: nowIso(),
-      unpublished_reason: null,
-      title: route.title,
-      channel: route.channel,
-      author: route.author?.id && route.author?.username ? { id: route.author.id, username: route.author.username } : null,
-    }))
+    const items: Schemas['PublicationSummary'][] = state.routes.map((route) => {
+      const publishedVersion = state.routePublishedVersions.get(route.id)
+      return {
+        id: 'pub-' + route.id,
+        route_id: route.id,
+        version_id: publishedVersion?.version_id ?? 'ver-' + route.id,
+        content_hash: publishedVersion?.content_hash ?? 'mock-' + route.id,
+        state: 'PUBLISHED',
+        published_at: nowIso(),
+        unpublished_reason: null,
+        title: route.title,
+        channel: route.channel,
+        author: route.author?.id && route.author?.username ? { id: route.author.id, username: route.author.username } : null,
+      }
+    })
     return {
       items: wanted ? items.filter((item) => item.state === wanted) : items,
       next_cursor: null,
@@ -956,6 +985,7 @@ const table: Array<[string, string, Handler]> = [
       state.unpublishedRoutes.set(routeId, route)
       state.routes = state.routes.filter((item) => item.id !== routeId)
     }
+    state.routePublishedVersions.delete(routeId)
     return {
       id: params.publication_id,
       route_id: routeId,
