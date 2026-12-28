@@ -21,8 +21,16 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from app.adapters.geo import FakeMapProvider
-from app.modules.planner.agents.base import Candidate
-from app.modules.planner.pricing import parse_price_cents, summarize
+from app.modules.planner.agents.base import Candidate, PlanContext
+from app.modules.planner.agents.verifier import UNVERIFIED, VERIFIED, VerifierAgent
+from app.modules.planner.place_facts import ClaimView
+from app.modules.planner.pricing import (
+    CostTotal,
+    PriceQuote,
+    parse_price_cents,
+    quote_from_claims,
+    summarize,
+)
 from app.modules.planner.spatial import (
     build_spatial_skeleton,
     choose_leg_mode,
@@ -401,3 +409,143 @@ def test_spatial_extreme_all_coincident_and_all_missing_coords() -> None:
     skel_none = build_spatial_skeleton(missing, days=3, per_day=4, map_provider=FakeMapProvider())
     assert len(skel_none) == 10
     assert all(s.leg_from_prev is None for s in skel_none)
+
+
+# ---------------------------------------------------------------------------
+# 四、变异测试（Mutation Testing）揪出的弱断言补强用例
+# ---------------------------------------------------------------------------
+
+
+def test_pricing_mutation_killers_confidence_rank_ranges_and_quote_flags() -> None:
+    """杀伤 pricing.py 变异盲区：可信度排序、区间上下限保留、known 标志与 CostTotal 默认值。"""
+    # 1. likely 排在 verified 前面时，verified 仍必须胜出，且区间 (min, max) 完整保留
+    verified_wins = quote_from_claims(
+        [
+            ClaimView(
+                claim="门票 10–20 元", confidence="likely", source_urls=("https://l.example",)
+            ),
+            ClaimView(
+                claim="门票 30–60 元",
+                confidence="verified",
+                source_urls=("https://v.example",),
+                source_ids=("src-v",),
+            ),
+        ]
+    )
+    assert verified_wins.confidence == "verified"
+    assert (verified_wins.min_cents, verified_wins.max_cents) == (3000, 6000)
+    assert verified_wins.known is True
+    assert verified_wins.pending is False
+
+    # 2. unverified 排在 likely 前面时，likely 仍必须胜出
+    likely_wins = quote_from_claims(
+        [
+            ClaimView(claim="门票 15–25 元", confidence="unverified"),
+            ClaimView(claim="门票 35–55 元", confidence="likely"),
+        ]
+    )
+    assert likely_wins.confidence == "likely"
+    assert (likely_wins.min_cents, likely_wins.max_cents) == (3500, 5500)
+    assert likely_wins.known is True
+
+    # 3. 仅有 unverified 区间时，fallback 也必须完整保留 (min_cents, max_cents)
+    untrusted_range = quote_from_claims([ClaimView(claim="门票 20–50 元", confidence="unverified")])
+    assert untrusted_range.confidence == "unverified"
+    assert (untrusted_range.min_cents, untrusted_range.max_cents) == (2000, 5000)
+    assert untrusted_range.known is True
+
+    # 4. PriceQuote.known 对单侧缺失必须返回 False
+    assert PriceQuote(min_cents=1000, max_cents=None, confidence="verified").known is False
+    assert PriceQuote(min_cents=None, max_cents=1000, confidence="verified").known is False
+
+    # 5. 无票价提示词时：「元」区间仍可解析，裸「块」区间必须拒认
+    assert parse_price_cents("淡旺季 30–60 元") == (3000, 6000)
+    assert parse_price_cents("馆藏石碑 30-60 块") is None
+
+    # 6. CostTotal 默认值与不可变约束
+    default_total = CostTotal()
+    assert (default_total.min_total, default_total.max_total, default_total.unknown_count) == (
+        0,
+        0,
+        0,
+    )
+    with pytest.raises(AttributeError):
+        default_total.min_total = 100  # type: ignore[misc]
+
+
+def test_spatial_mutation_killers_boundaries_half_coords_and_anchor_two_opt() -> None:
+    """杀伤 spatial.py 变异盲区：半缺坐标、1500m/3000m 切换点、0 天、2 站锚点与均衡分天。"""
+    # 1. 半缺坐标（仅有 lat 或仅有 lon）不得触发 AssertionError，视为缺坐标且不建 leg
+    half_coords = [
+        _make_geo_candidate(0, 28.1836, None),
+        _make_geo_candidate(1, None, 112.9765),
+        _make_geo_candidate(2, 28.1950, 112.9765),
+    ]
+    skel_half = build_spatial_skeleton(
+        half_coords, days=1, per_day=3, map_provider=FakeMapProvider()
+    )
+    assert len(skel_half) == 3
+    by_id = {s.candidate.place_id: s for s in skel_half}
+    assert by_id["p-000"].leg_from_prev is None
+    assert by_id["p-001"].leg_from_prev is None
+
+    # 2. 交通方式距离边界：1499.9m 步行、恰好 1500.0m 切骑行、5000.0m 切地铁
+    modes = ("walk", "bike", "metro")
+    assert choose_leg_mode(1499.9, modes) == "walk"
+    assert choose_leg_mode(1500.0, modes) == "bike"
+    assert choose_leg_mode(2999.9, modes) == "bike"
+    assert choose_leg_mode(5000.0, modes) == "metro"
+
+    # 3. days == 0 或 per_day == 0 必须安全返回空列表
+    valid_cands = [_make_geo_candidate(i, 28.18 + i * 0.01, 112.95) for i in range(5)]
+    assert build_spatial_skeleton(valid_cands, days=0, per_day=3) == []
+    assert build_spatial_skeleton(valid_cands, days=2, per_day=0) == []
+
+    # 4. 2 站带起点锚点时，two_opt_open_path 必须翻转 [远, 近] -> [近, 远]
+    near = _make_geo_candidate(10, 28.1952, 112.9766)
+    far = _make_geo_candidate(11, 28.2500, 112.9766)
+    reordered = two_opt_open_path([far, near], anchor=(28.1950, 112.9765))
+    assert [c.place_id for c in reordered] == [near.place_id, far.place_id]
+
+    # 5. 不均匀分天容量：5 站分 3 天（per_day=3）必须均衡分成 [2, 2, 1]，不能挤成 [3, 2]
+    skel_five = build_spatial_skeleton(
+        valid_cands, days=3, per_day=3, map_provider=FakeMapProvider()
+    )
+    day_counts = sorted(
+        (sum(1 for s in skel_five if s.day_index == d) for d in {s.day_index for s in skel_five}),
+        reverse=True,
+    )
+    assert day_counts == [2, 2, 1]
+
+    # 6. 不显式传 map_provider（None）时自动使用默认弹力 Provider 产出有效 RouteLeg
+    skel_default_provider = build_spatial_skeleton(valid_cands[:2], days=1, per_day=2)
+    assert len(skel_default_provider) == 2
+    assert skel_default_provider[1].leg_from_prev is not None
+    assert skel_default_provider[1].leg_from_prev.distance_m > 0
+
+
+def test_verifier_agent_marks_verified_only_when_source_ids_present() -> None:
+    """核对员直接单测：有 source_ids 标 verified，缺失或无来源一律标 unverified。"""
+    ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=2,
+        budget_total=20000,
+        candidates=[
+            Candidate(place_id="p-src", name="岳麓书院", source_ids=["s-1"]),
+            Candidate(place_id="p-nosrc", name="无出处点", source_ids=[]),
+        ],
+        schedule=[
+            {"day_index": 1, "order": 1, "place_id": "p-src", "name": "岳麓书院"},
+            {"day_index": 1, "order": 2, "place_id": "p-nosrc", "name": "无出处点"},
+            {"day_index": 1, "order": 3, "place_id": "p-unknown", "name": "未知点"},
+        ],
+    )
+    out = VerifierAgent().run(ctx)
+    assert [
+        (item["place_id"], item["confidence"], item["source_ids"]) for item in out.verified
+    ] == [
+        ("p-src", VERIFIED, ["s-1"]),
+        ("p-nosrc", UNVERIFIED, []),
+        ("p-unknown", UNVERIFIED, []),
+    ]
