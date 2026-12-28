@@ -144,11 +144,13 @@ async function publishForkedDraft(
   return { submittedRouteId, publication }
 }
 
-function installForkFixture() {
+const FORK_ROUTE_ORIGINAL = (() => {
   const route = ROUTES.find((item) => item.id === 'r-yuelu')
-  const node = ROUTE_NODES['r-yuelu'][0] as ForkNodeFixture | undefined
+  const node = ROUTE_NODES['r-yuelu']?.[0] as ForkNodeFixture | undefined
   if (!route || !node) throw new Error('r-yuelu fixture missing')
-  const original = {
+  return {
+    route,
+    node,
     title: route.title,
     summary: route.summary,
     cover: route.cover_url,
@@ -157,26 +159,37 @@ function installForkFixture() {
     audience: route.audience ? [...route.audience] : route.audience,
     duration: route.duration_minutes,
     cost: route.cost ? { ...route.cost } : route.cost,
-    media: node.media_asset_ids,
-    sources: node.source_ids,
+    media: node.media_asset_ids ? [...node.media_asset_ids] : node.media_asset_ids,
+    sources: node.source_ids ? [...node.source_ids] : node.source_ids,
   }
+})()
+
+function restoreForkRouteFields(): void {
+  const { route, node, ...original } = FORK_ROUTE_ORIGINAL
+  route.title = original.title
+  route.summary = original.summary
+  route.cover_url = original.cover
+  route.channel = original.channel
+  route.theme_tags = original.tags ? [...original.tags] : original.tags
+  route.audience = original.audience ? [...original.audience] : original.audience
+  route.duration_minutes = original.duration
+  route.cost = original.cost ? { ...original.cost } : original.cost
+  if (original.media === undefined) delete node.media_asset_ids
+  else node.media_asset_ids = [...original.media]
+  if (original.sources === undefined) delete node.source_ids
+  else node.source_ids = [...original.sources]
+}
+
+function installForkFixture() {
+  const { route, node } = FORK_ROUTE_ORIGINAL
+  clearMockRoutePublication('r-yuelu')
+  restoreForkRouteFields()
   route.cover_url = 'https://example.test/r-yuelu-cover.jpg'
   node.media_asset_ids = ['asset-a', 'asset-b']
   node.source_ids = ['source-a', 'source-b']
   return () => {
     clearMockRoutePublication('r-yuelu')
-    route.title = original.title
-    route.summary = original.summary
-    route.cover_url = original.cover
-    route.channel = original.channel
-    route.theme_tags = original.tags
-    route.audience = original.audience
-    route.duration_minutes = original.duration
-    route.cost = original.cost
-    if (original.media === undefined) delete node.media_asset_ids
-    else node.media_asset_ids = original.media
-    if (original.sources === undefined) delete node.source_ids
-    else node.source_ids = original.sources
+    restoreForkRouteFields()
   }
 }
 

@@ -245,6 +245,23 @@ describe('mock GET /home 与 B-12 契约一致', () => {
 
   it('发布时把真实 nowIso 写入 route -> published_at 映射', async () => {
     const before = mockRoutePublishedAt('r-jiangbian')
+    const submission = await handleMock<Schemas['SubmissionDetail']>(
+      'GET',
+      '/submissions/s-003',
+      new URLSearchParams(),
+      undefined,
+      null,
+      { demo: true },
+    )
+    if (!submission.current_publication_id) throw new Error('s-003 当前没有可下线的发布')
+    await handleMock(
+      'POST',
+      `/publications/${submission.current_publication_id}/unpublish`,
+      new URLSearchParams(),
+      { reason: '测试发布前下线当前版本' },
+      null,
+      { demo: true },
+    )
     await handleMock('POST', '/submissions/s-003/publish', new URLSearchParams(), {}, null, {
       demo: true,
     })

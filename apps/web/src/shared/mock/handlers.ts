@@ -136,6 +136,13 @@ export function clearMockRoutePublication(routeId: string): void {
     if (record.route_id === routeId) state.publications.delete(publicationId)
   }
   state.currentPublications.delete(routeId)
+  const archived = state.unpublishedRoutes.get(routeId)
+  if (!archived) return
+  state.unpublishedRoutes.delete(routeId)
+  if (state.routes.some((route) => route.id === routeId)) return
+  const seedIndex = ROUTES.findIndex((route) => route.id === routeId)
+  if (seedIndex >= 0) state.routes.splice(Math.min(seedIndex, state.routes.length), 0, archived)
+  else state.routes.unshift(archived)
 }
 
 /** 仅测试使用：清掉 fork 产生的草稿、投稿、审核任务和路线，避免污染其他用例。 */
@@ -1358,7 +1365,8 @@ export async function handleMock<T>(
   /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链 */
   options: { demo?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
-  await sleep(180 + Math.random() * 220)
+  // 大量顺序调用的单测不需要模拟网络延迟，否则会无谓累积到测试超时。
+  if (import.meta.env.MODE !== 'test') await sleep(180 + Math.random() * 220)
   const user = userFromToken(token) ?? (options.demo ? DEMO_USER : null)
   const ctx: Ctx = {
     query,
