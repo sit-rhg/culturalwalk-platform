@@ -531,35 +531,57 @@ async function cleanupRealBackendTest(
       const loginBody = (await loginResponse.json()) as { access_token?: string }
       const token = loginBody.access_token
       if (token) {
-        const headers = { Authorization: 'Bearer ' + token }
-        const response = await page.request.get('/api/v1/publications?state=PUBLISHED&limit=100', {
-          headers,
-        })
-        if (response.ok()) {
+        const authHeaders = { Authorization: 'Bearer ' + token }
+        const listPublished = async () => {
+          const response = await page.request.get('/api/v1/publications?state=PUBLISHED&limit=100', {
+            headers: authHeaders,
+          })
+          if (!response.ok()) {
+            console.warn('A-10 E2E cleanup: 读取已发布路线失败', response.status())
+            return []
+          }
           const body = (await response.json()) as {
             items?: { id: string; route_id: string; title?: string | null }[]
           }
-          const matches = (body.items ?? []).filter(
+          return (body.items ?? []).filter(
             (item) => item.route_id === routeId || routeTitles.includes(item.title ?? ''),
           )
-          for (const item of matches) {
-            try {
-              await page.request.post(
-                '/api/v1/publications/' + encodeURIComponent(item.id) + '/unpublish',
-                {
-                  headers,
-                  data: { reason: 'A-10 E2E cleanup：下线本次测试新建路线。' },
-                },
+        }
+        const matches = await listPublished()
+        for (const item of matches) {
+          try {
+            const unpublishResponse = await page.request.post(
+              '/api/v1/publications/' + encodeURIComponent(item.id) + '/unpublish',
+              {
+                headers: { ...authHeaders, 'Idempotency-Key': crypto.randomUUID() },
+                data: { reason: 'A-10 E2E cleanup：下线本次测试新建路线。' },
+              },
+            )
+            if (!unpublishResponse.ok()) {
+              console.warn(
+                'A-10 E2E cleanup: 下线失败',
+                item.id,
+                unpublishResponse.status(),
+                await unpublishResponse.text(),
               )
-            } catch {
-              // 清理是尽力而为，不能覆盖主流程的断言失败。
             }
+          } catch (error) {
+            console.warn('A-10 E2E cleanup: 下线请求异常', item.id, error)
+          }
+        }
+        if (matches.length > 0) {
+          const remaining = await listPublished()
+          if (remaining.length > 0) {
+            console.warn(
+              'A-10 E2E cleanup: 下线后仍存在本次测试的已发布路线',
+              remaining.map((item) => item.id),
+            )
           }
         }
       }
     }
-  } catch {
-    // 清理是尽力而为，不能覆盖主流程的断言失败。
+  } catch (error) {
+    console.warn('A-10 E2E cleanup: 发布记录清理异常', error)
   }
 
   try {
@@ -567,7 +589,10 @@ async function cleanupRealBackendTest(
     const loginResponse = await page.request.post('/api/v1/auth/login', {
       data: { username: 'demo@demo.local', password: 'Demo12345!' },
     })
-    if (!loginResponse.ok()) return
+    if (!loginResponse.ok()) {
+      console.warn('A-10 E2E cleanup: demo 登录失败', loginResponse.status())
+      return
+    }
     const loginBody = (await loginResponse.json()) as { access_token?: string }
     const token = loginBody.access_token
     if (!token) return
@@ -575,13 +600,20 @@ async function cleanupRealBackendTest(
     for (const draftId of draftIds) {
       if (!draftId) continue
       try {
-        await page.request.delete('/api/v1/route-drafts/' + encodeURIComponent(draftId), { headers })
-      } catch {
-        // 已锁定或已删除的草稿不可删；按契约只有 EDITING 且从未发布的草稿可删除。
+        const deleteResponse = await page.request.delete(
+          '/api/v1/route-drafts/' + encodeURIComponent(draftId),
+          { headers },
+        )
+        if (!deleteResponse.ok()) {
+          // 发布后的 authorDraftId 会被锁定并返回 409；best-effort 忽略，不覆盖主断言。
+          console.warn('A-10 E2E cleanup: 草稿未删除（可能已锁定）', draftId, deleteResponse.status())
+        }
+      } catch (error) {
+        console.warn('A-10 E2E cleanup: 删除草稿请求异常', draftId, error)
       }
     }
-  } catch {
-    // 清理是尽力而为，不能覆盖主流程的断言失败。
+  } catch (error) {
+    console.warn('A-10 E2E cleanup: 草稿清理异常', error)
   }
 }
 
@@ -822,7 +854,10 @@ test('真实后端闭环：作者修订新版遵守单活发布，非作者复�
       await expect(demoDraftCard.locator('.badge')).toHaveText('编辑中')
     })
   } finally {
-    // 作者修订草稿发布后已锁定；契约只允许删除 EDITING 且从未发布的草稿，因此不尝试删除。
-    await cleanupRealBackendTest(page, routeId, [v1Title, v2Title], [independentDraftId])
+    // authorDraftId 发布前仍是 EDITING 可删；发布后被锁定返回 409，cleanup best-effort 忽略。
+    await cleanupRealBackendTest(page, routeId, [v1Title, v2Title], [
+      authorDraftId,
+      independentDraftId,
+    ])
   }
 })
