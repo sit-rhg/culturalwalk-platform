@@ -303,7 +303,7 @@ function nodeMediaHref(mediaId: string): string | null {
   return sanitizeNodeMediaHref(nodeMediaViews[mediaId]?.url)
 }
 
-/** 路线封面：Mock 模式写草稿字段；当前真实模式暂存本地（见 ./cover.ts 的 B-05 开关） */
+/** 路线封面：Mock 与真实模式都写云端草稿字段；只有旧暂存迁移失败时才保留手动重试入口 */
 const {
   cover,
   coverStaged,
@@ -997,10 +997,10 @@ onBeforeUnmount(() => {
                   {{ coverNotice }}
                 </p>
                 <button
-                  v-if="coverManualSync"
+                  v-if="coverManualSync && editable"
                   class="btn ghost small"
                   type="button"
-                  :disabled="!editable || coverSaving || saving || savingMeta"
+                  :disabled="coverSaving || saving || savingMeta"
                   @click="retryPendingCover"
                 >
                   重试同步

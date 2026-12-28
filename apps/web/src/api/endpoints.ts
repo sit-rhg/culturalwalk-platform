@@ -42,6 +42,37 @@ export async function fetchRoutePage(query: string): Promise<Page<RouteSummary>>
   return toPage(await api.get<RawPage<RouteSummary>>(`/routes${suffix}`))
 }
 
+export interface FetchHomeOptions {
+  city?: string
+  ifNoneMatch?: string | null
+  signal?: AbortSignal
+}
+
+export interface HomeFetchResult {
+  /** 304 时没有响应体，由调用方复用自己缓存的 HomeResponse。 */
+  data: Schemas['HomeResponse'] | null
+  etag: string | null
+  notModified: boolean
+}
+
+/** 发现页 GET /home：只做条件请求适配，传输、超时、错误信封与 401 刷新统一由 shared/api 处理。 */
+export async function fetchHome(options: FetchHomeOptions = {}): Promise<HomeFetchResult> {
+  const params = new URLSearchParams()
+  const city = options.city?.trim()
+  if (city) params.set('city', city)
+  const query = params.toString()
+  const suffix = query ? `?${query}` : ''
+  const ifNoneMatch = options.ifNoneMatch?.trim()
+  const meta = await api.getWithMeta<Schemas['HomeResponse']>(`/home${suffix}`, {
+    headers: ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : undefined,
+    signal: options.signal,
+  })
+  if (meta.notModified) {
+    return { data: null, etag: meta.etag ?? ifNoneMatch ?? null, notModified: true }
+  }
+  return { data: meta.data, etag: meta.etag, notModified: false }
+}
+
 export async function fetchRouteDetail(routeId: string): Promise<RouteDetail> {
   return api.get<RouteDetail>(`/routes/${seg(routeId)}`)
 }
