@@ -481,7 +481,7 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(idsOf(itemsOf(noKeyB))).toEqual(bodyA.place_ids)
   }, 30000)
 
-  it('Idempotency-Key 错误不缓存，且跨用户、跨计划、跨天互不串用', async () => {
+  it('Idempotency-Key 错误不缓存，同用户跨天/跨计划复用同键 409，跨用户同键互不影响', async () => {
     const planA = await newPlan(2)
     const day1 = idsOf(itemsOf(planA, 1))
     const day2 = idsOf(itemsOf(planA, 2))
@@ -503,7 +503,7 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     )
     expect(idsOf(itemsOf(retried, 1))).toEqual([day1[1], day1[0], day1[2]])
 
-    // 同键跨天不串
+    // 同用户同键跨天复用必须 409，且第二天保持原顺序
     const day1Body = { place_ids: [day1[2], day1[1], day1[0]] }
     const day1Patched = await call<PlanDetail>('PATCH', path1, day1Body, TOKEN, {
       idempotencyKey: 'scope-key',
@@ -511,26 +511,36 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(idsOf(itemsOf(day1Patched, 1))).toEqual(day1Body.place_ids)
 
     const day2Body = { place_ids: [day2[1], day2[0], day2[2]] }
-    const day2Patched = await call<PlanDetail>('PATCH', path2, day2Body, TOKEN, {
+    const day2Conflict = await call('PATCH', path2, day2Body, TOKEN, {
       idempotencyKey: 'scope-key',
-    })
-    expect(day2Patched.id).toBe(planA.id)
-    expect(idsOf(itemsOf(day2Patched, 2))).toEqual(day2Body.place_ids)
-    expect(idsOf(itemsOf(day2Patched, 1))).toEqual(day1Body.place_ids)
+    }).catch((error: unknown) => error)
+    expect(day2Conflict).toBeInstanceOf(MockError)
+    expect(day2Conflict).toMatchObject({
+      status: 409,
+      code: 'IDEMPOTENCY_KEY_REUSED',
+    } satisfies Partial<MockError>)
+    const afterDay2Conflict = await call<PlanDetail>('GET', `/plans/${planA.id}`)
+    expect(idsOf(itemsOf(afterDay2Conflict, 1))).toEqual(day1Body.place_ids)
+    expect(idsOf(itemsOf(afterDay2Conflict, 2))).toEqual(day2)
 
-    // 同键跨计划不串
+    // 同用户同键跨计划复用必须 409，且新计划不被改写
     const planB = await newPlan()
     const planBIds = idsOf(itemsOf(planB))
     const planBBody = { place_ids: [planBIds[1], planBIds[0], planBIds[2]] }
-    const planBPatched = await call<PlanDetail>(
+    const planBConflict = await call(
       'PATCH',
       `/plans/${planB.id}/days/1`,
       planBBody,
       TOKEN,
       { idempotencyKey: 'scope-key' },
-    )
-    expect(planBPatched.id).toBe(planB.id)
-    expect(idsOf(itemsOf(planBPatched, 1))).toEqual(planBBody.place_ids)
+    ).catch((error: unknown) => error)
+    expect(planBConflict).toBeInstanceOf(MockError)
+    expect(planBConflict).toMatchObject({
+      status: 409,
+      code: 'IDEMPOTENCY_KEY_REUSED',
+    } satisfies Partial<MockError>)
+    const planBAfter = await call<PlanDetail>('GET', `/plans/${planB.id}`)
+    expect(idsOf(itemsOf(planBAfter, 1))).toEqual(planBIds)
 
     // 同键跨用户不串：u-002 用自己的行程复用同一键，不能回放 u-001 的快照
     const planC = await newPlan()
@@ -662,7 +672,7 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(replay).toEqual(first)
   }, 30000)
 
-  it('Idempotency-Key 按 trim 后同键重放，长度按 Unicode 码点校验（含 emoji 边界），短键与超长键 422，纯空白按无键放行', async () => {
+  it('Idempotency-Key 按 trim 后同键重放，长度按 Unicode 码点校验（含 emoji 边界），显式空白/短键/超长键 422，仅未传 key 放行', async () => {
     const plan = await newPlan()
     const ids = idsOf(itemsOf(plan))
     const path = `/plans/${plan.id}/days/1`
@@ -695,10 +705,26 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     const afterBadKeys = await call<PlanDetail>('GET', `/plans/${plan.id}`)
     expect(idsOf(itemsOf(afterBadKeys))).toEqual(bodyB.place_ids)
 
-    const whitespaceKey = await call<PlanDetail>('PATCH', path, bodyA, TOKEN, {
-      idempotencyKey: '   ',
+    for (const blankKey of ['', '   ']) {
+      const error = await call('PATCH', path, bodyA, TOKEN, { idempotencyKey: blankKey }).catch(
+        (reason: unknown) => reason,
+      )
+      expect(error).toBeInstanceOf(MockError)
+      expect(error).toMatchObject({
+        status: 422,
+        code: 'VALIDATION_FAILED',
+      } satisfies Partial<MockError>)
+      expect((error as MockError).message).toContain('8-64')
+    }
+    const afterBlankKeys = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    expect(idsOf(itemsOf(afterBlankKeys))).toEqual(bodyB.place_ids)
+
+    const omittedKey = await call<PlanDetail>('PATCH', path, bodyA, TOKEN)
+    expect(idsOf(itemsOf(omittedKey))).toEqual(bodyA.place_ids)
+    const nullKey = await call<PlanDetail>('PATCH', path, bodyB, TOKEN, {
+      idempotencyKey: null,
     })
-    expect(idsOf(itemsOf(whitespaceKey))).toEqual(bodyA.place_ids)
+    expect(idsOf(itemsOf(nullKey))).toEqual(bodyB.place_ids)
 
     const emojiPayloads = [
       { key: '😀'.repeat(33), body: bodyB },

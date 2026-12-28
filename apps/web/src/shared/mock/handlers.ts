@@ -799,8 +799,12 @@ function parsePlanDayPlaceIds(body: Record<string, unknown>): string[] {
   return placeIds
 }
 
-function canonicalPlanDayPayload(placeIds: string[]): string {
-  return JSON.stringify({ place_ids: placeIds })
+function canonicalPlanDayPayload(
+  planId: string,
+  dayIndex: number,
+  placeIds: string[],
+): string {
+  return JSON.stringify({ plan_id: planId, day_index: dayIndex, place_ids: placeIds })
 }
 
 function requireOwnedPlan(planId: string, user: User | null): MockPlanDetail {
@@ -822,13 +826,8 @@ function requireDeletablePlan(planId: string, user: User | null): MockPlanDetail
   return plan
 }
 
-function planDayIdempotencyScope(
-  userId: string,
-  planId: string,
-  dayIndex: number,
-  key: string,
-): string {
-  return JSON.stringify([userId, 'PATCH', planId, dayIndex, key])
+function planDayIdempotencyScope(userId: string, key: string): string {
+  return JSON.stringify([userId, 'plan.day.reorder', key])
 }
 
 type Handler = (ctx: Ctx, params: Record<string, string>) => unknown | Promise<unknown>
@@ -1729,18 +1728,19 @@ const table: Array<[string, string, Handler]> = [
   ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user, idempotencyKey }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
 
-    const requestKey = idempotencyKey?.trim() || null
-    const keyLength = requestKey ? Array.from(requestKey).length : 0
-    if (requestKey && (keyLength < 8 || keyLength > 64)) {
-      throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 长度必须是 8-64 个字符')
+    const requestKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : null
+    if (requestKey !== null) {
+      const keyLength = Array.from(requestKey).length
+      if (keyLength < 8 || keyLength > 64) {
+        throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 长度必须是 8-64 个字符')
+      }
     }
     const placeIds = parsePlanDayPlaceIds(body)
     const dayIndex = Number(params.day_index)
-    const canonicalPayload = requestKey ? canonicalPlanDayPayload(placeIds) : null
-    const cacheKey =
-      requestKey && Number.isInteger(dayIndex)
-        ? planDayIdempotencyScope(user.id, params.plan_id, dayIndex, requestKey)
-        : null
+    const canonicalPayload = requestKey
+      ? canonicalPlanDayPayload(params.plan_id, dayIndex, placeIds)
+      : null
+    const cacheKey = requestKey ? planDayIdempotencyScope(user.id, requestKey) : null
     if (cacheKey && canonicalPayload !== null) {
       const cached = state.planDayIdempotency.get(cacheKey)
       if (cached) {
