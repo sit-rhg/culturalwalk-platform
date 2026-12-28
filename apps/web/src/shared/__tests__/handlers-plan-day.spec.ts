@@ -32,16 +32,22 @@ async function newPlan(
   days = 1,
   pace: 'relaxed' | 'normal' | 'packed' = 'normal',
   extra: Partial<PlanInput> = {},
+  token: string | null = TOKEN,
 ): Promise<PlanDetail> {
-  return call<PlanDetail>('POST', '/plans', {
-    city: 'changsha',
-    days,
-    people: 2,
-    budget_total: 60000,
-    pace,
-    transport: ['walk'],
-    ...extra,
-  })
+  return call<PlanDetail>(
+    'POST',
+    '/plans',
+    {
+      city: 'changsha',
+      days,
+      people: 2,
+      budget_total: 60000,
+      pace,
+      transport: ['walk'],
+      ...extra,
+    },
+    token,
+  )
 }
 
 function itemsOf(plan: PlanDetail, dayIndex = 1): PlanItem[] {
@@ -432,15 +438,19 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     })
     expect(replayAgain).toEqual(first)
 
-    // 幂等键只比较规范化后的 place_ids，额外字段不视为异负载
-    const replayWithExtra = await call<PlanDetail>(
+    // 契约 additionalProperties:false：额外字段是非法请求，即使幂等键已占用也返回 422
+    const extraField = await call(
       'PATCH',
       path,
       { ...bodyA, ignored: 'ignored' },
       TOKEN,
       { idempotencyKey: 'day-key-1' },
-    )
-    expect(replayWithExtra).toEqual(first)
+    ).catch((error: unknown) => error)
+    expect(extraField).toBeInstanceOf(MockError)
+    expect(extraField).toMatchObject({
+      status: 422,
+      code: 'VALIDATION_FAILED',
+    } satisfies Partial<MockError>)
 
     // 同一幂等键用于不同顺序（数组顺序不同即不同请求）返回 409
     const reorderedPayload = {
@@ -522,7 +532,7 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(planBPatched.id).toBe(planB.id)
     expect(idsOf(itemsOf(planBPatched, 1))).toEqual(planBBody.place_ids)
 
-    // 同键跨用户不串：第二次应真正执行并读到共享令牌，而不是返回 u-001 的旧快照
+    // 同键跨用户不串：u-002 用自己的行程复用同一键，不能回放 u-001 的快照
     const planC = await newPlan()
     const planCIds = idsOf(itemsOf(planC))
     const planCBody = { place_ids: [planCIds[1], planCIds[0], planCIds[2]] }
@@ -536,14 +546,138 @@ describe('mock PATCH /plans/:plan_id/days/:day_index', () => {
     expect(user1First.share_token ?? null).toBeNull()
     const share = await call<{ share_token: string }>('POST', `/plans/${planC.id}/share`)
     expect(share.share_token).toBeTruthy()
+
+    const USER2 = 'mock-token:u-002'
+    const planD = await newPlan(1, 'normal', {}, USER2)
+    expect(planD.id).not.toBe(planC.id)
+    const planDIds = idsOf(itemsOf(planD))
+    const planDBody = { place_ids: [planDIds[2], planDIds[1], planDIds[0]] }
     const user2 = await call<PlanDetail>(
       'PATCH',
-      `/plans/${planC.id}/days/1`,
-      planCBody,
-      'mock-token:u-002',
+      `/plans/${planD.id}/days/1`,
+      planDBody,
+      USER2,
       { idempotencyKey: 'user-scope-key' },
     )
-    expect(user2.share_token).toBe(share.share_token)
-    expect(idsOf(itemsOf(user2, 1))).toEqual(planCBody.place_ids)
+    expect(user2.id).toBe(planD.id)
+    expect(user2.share_token ?? null).toBeNull()
+    expect(idsOf(itemsOf(user2, 1))).toEqual(planDBody.place_ids)
+
+    const user1List = await call<{ items: PlanDetail[] }>('GET', '/plans')
+    const user2List = await call<{ items: PlanDetail[] }>('GET', '/plans', undefined, USER2)
+    expect(user1List.items.map((item) => item.id)).toContain(planC.id)
+    expect(user1List.items.map((item) => item.id)).not.toContain(planD.id)
+    expect(user2List.items.map((item) => item.id)).toContain(planD.id)
+    expect(user2List.items.map((item) => item.id)).not.toContain(planC.id)
+  }, 30000)
+
+  it('行程归属校验：非 owner 不能读取、调序、分享、转草稿或删除，未登录 401', async () => {
+    const plan = await newPlan()
+    const ids = idsOf(itemsOf(plan))
+    const path = `/plans/${plan.id}`
+    const other = 'mock-token:u-002'
+    const body = { place_ids: [ids[1], ids[0], ids[2]] }
+
+    await expect(call('GET', path, undefined, other)).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    } satisfies Partial<MockError>)
+    await expect(
+      call('PATCH', `${path}/days/1`, body, other, { idempotencyKey: 'other-user-key' }),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' } satisfies Partial<MockError>)
+    await expect(call('POST', `${path}/share`, undefined, other)).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    } satisfies Partial<MockError>)
+    await expect(call('POST', `${path}/to-draft`, undefined, other)).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    } satisfies Partial<MockError>)
+    await expect(call('DELETE', path, undefined, other)).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    } satisfies Partial<MockError>)
+    await expect(call('GET', path, undefined, null)).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHORIZED',
+    } satisfies Partial<MockError>)
+
+    const still = await call<PlanDetail>('GET', path)
+    expect(idsOf(itemsOf(still))).toEqual(ids)
+  }, 30000)
+
+  it('PATCH 形状校验拒绝额外字段、空数组、非数组、重复项与缺失字段，且已占用键不被污染', async () => {
+    const plan = await newPlan()
+    const ids = idsOf(itemsOf(plan))
+    const path = `/plans/${plan.id}/days/1`
+    const bodyA = { place_ids: [ids[1], ids[0], ids[2]] }
+    const bodyB = { place_ids: [ids[2], ids[1], ids[0]] }
+    const key = 'shape-key-1'
+
+    const first = await call<PlanDetail>('PATCH', path, bodyA, TOKEN, { idempotencyKey: key })
+    expect(idsOf(itemsOf(first))).toEqual(bodyA.place_ids)
+    await call<PlanDetail>('PATCH', path, bodyB, TOKEN, { idempotencyKey: 'shape-key-2' })
+
+    const invalidBodies: unknown[] = [
+      { ...bodyA, ignored: 'ignored' },
+      { place_ids: [] },
+      { place_ids: 'not-an-array' },
+      { place_ids: [bodyA.place_ids[0], bodyA.place_ids[0]] },
+      {},
+    ]
+    for (const invalid of invalidBodies) {
+      const error = await call('PATCH', path, invalid, TOKEN, { idempotencyKey: key }).catch(
+        (reason: unknown) => reason,
+      )
+      expect(error).toBeInstanceOf(MockError)
+      expect(error).toMatchObject({
+        status: 422,
+        code: 'VALIDATION_FAILED',
+      } satisfies Partial<MockError>)
+    }
+
+    const current = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    expect(idsOf(itemsOf(current))).toEqual(bodyB.place_ids)
+    const replay = await call<PlanDetail>('PATCH', path, bodyA, TOKEN, { idempotencyKey: key })
+    expect(replay).toEqual(first)
+  }, 30000)
+
+  it('Idempotency-Key 按 trim 后同键重放，短键与超长键 422，纯空白按无键放行', async () => {
+    const plan = await newPlan()
+    const ids = idsOf(itemsOf(plan))
+    const path = `/plans/${plan.id}/days/1`
+    const bodyA = { place_ids: [ids[1], ids[0], ids[2]] }
+    const bodyB = { place_ids: [ids[2], ids[1], ids[0]] }
+
+    const first = await call<PlanDetail>('PATCH', path, bodyA, TOKEN, {
+      idempotencyKey: '  trim-key-1  ',
+    })
+    expect(idsOf(itemsOf(first))).toEqual(bodyA.place_ids)
+    await call<PlanDetail>('PATCH', path, bodyB, TOKEN, { idempotencyKey: 'trim-key-2' })
+    const replay = await call<PlanDetail>('PATCH', path, bodyA, TOKEN, {
+      idempotencyKey: 'trim-key-1',
+    })
+    expect(replay).toEqual(first)
+    const current = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    expect(idsOf(itemsOf(current))).toEqual(bodyB.place_ids)
+
+    for (const badKey of ['short', 'x'.repeat(65)]) {
+      const error = await call('PATCH', path, bodyA, TOKEN, { idempotencyKey: badKey }).catch(
+        (reason: unknown) => reason,
+      )
+      expect(error).toBeInstanceOf(MockError)
+      expect(error).toMatchObject({
+        status: 422,
+        code: 'VALIDATION_FAILED',
+      } satisfies Partial<MockError>)
+      expect((error as MockError).message).toContain('8-64')
+    }
+    const afterBadKeys = await call<PlanDetail>('GET', `/plans/${plan.id}`)
+    expect(idsOf(itemsOf(afterBadKeys))).toEqual(bodyB.place_ids)
+
+    const whitespaceKey = await call<PlanDetail>('PATCH', path, bodyA, TOKEN, {
+      idempotencyKey: '   ',
+    })
+    expect(idsOf(itemsOf(whitespaceKey))).toEqual(bodyA.place_ids)
   }, 30000)
 })

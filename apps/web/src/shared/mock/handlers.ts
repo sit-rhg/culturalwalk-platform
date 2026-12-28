@@ -145,6 +145,7 @@ const state = {
       new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
     ]),
   ),
+  planOwners: new Map<string, string>(),
   planPreferences: new Map<string, PlanPreferences>(),
   unpublishedRoutes: new Map<string, RouteSummary>(),
   forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
@@ -777,8 +778,39 @@ interface Ctx {
   idempotencyKey: string | null
 }
 
-function canonicalPlanDayPayload(body: Record<string, unknown>): string {
-  return JSON.stringify({ place_ids: body.place_ids ?? null })
+function parsePlanDayPlaceIds(body: Record<string, unknown>): string[] {
+  if (Object.keys(body).some((key) => key !== 'place_ids')) {
+    throw new MockError(422, 'VALIDATION_FAILED', '请求体只能包含 place_ids 字段')
+  }
+  const rawIds = body.place_ids
+  if (!Array.isArray(rawIds)) throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是数组')
+  if (rawIds.length < 1) throw new MockError(422, 'VALIDATION_FAILED', '每天至少保留 1 站')
+  if (rawIds.length > 6) throw new MockError(422, 'VALIDATION_FAILED', '每天最多安排 6 站')
+  const placeIds: string[] = []
+  for (const id of rawIds) {
+    if (typeof id !== 'string' || id.trim().length === 0) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是非空的景点 ID 列表')
+    }
+    placeIds.push(id)
+  }
+  if (new Set(placeIds).size !== placeIds.length) {
+    throw new MockError(422, 'VALIDATION_FAILED', '同一天不能重复安排相同景点')
+  }
+  return placeIds
+}
+
+function canonicalPlanDayPayload(placeIds: string[]): string {
+  return JSON.stringify({ place_ids: placeIds })
+}
+
+function requireOwnedPlan(planId: string, user: User | null): MockPlanDetail {
+  if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+  const plan = state.plans.get(planId)
+  if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+  if (state.planOwners.get(planId) !== user.id) {
+    throw new MockError(403, 'FORBIDDEN', '这不是你的行程')
+  }
+  return plan
 }
 
 function planDayIdempotencyScope(
@@ -1634,7 +1666,12 @@ const table: Array<[string, string, Handler]> = [
 
   ['GET', '/plans', ({ user }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    return { items: Array.from(state.plans.values()), next_cursor: null }
+    return {
+      items: Array.from(state.plans.values()).filter(
+        (plan) => state.planOwners.get(plan.id) === user.id,
+      ),
+      next_cursor: null,
+    }
   }],
 
   ['GET', '/plans/shared/:share_token', (_ctx, params) => {
@@ -1670,6 +1707,7 @@ const table: Array<[string, string, Handler]> = [
     await sleep(900)
     const plan = buildPlan(input, { degraded: query.get('mock_degraded') === '1' })
     state.plans.set(plan.id, plan)
+    state.planOwners.set(plan.id, user.id)
     state.planPreferences.set(plan.id, {
       startPoint: parseStartPoint(input.start_point),
       transports: normalizeTransports(input.transport),
@@ -1677,18 +1715,18 @@ const table: Array<[string, string, Handler]> = [
     return plan
   }],
 
-  ['GET', '/plans/:plan_id', (_ctx, params) => {
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
-    return plan
-  }],
+  ['GET', '/plans/:plan_id', ({ user }, params) => requireOwnedPlan(params.plan_id, user)],
 
   ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user, idempotencyKey }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
 
+    const requestKey = idempotencyKey?.trim() || null
+    if (requestKey && (requestKey.length < 8 || requestKey.length > 64)) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 长度必须是 8-64 个字符')
+    }
+    const placeIds = parsePlanDayPlaceIds(body)
     const dayIndex = Number(params.day_index)
-    const requestKey = idempotencyKey && idempotencyKey.trim() ? idempotencyKey : null
-    const canonicalPayload = requestKey ? canonicalPlanDayPayload(body) : null
+    const canonicalPayload = requestKey ? canonicalPlanDayPayload(placeIds) : null
     const cacheKey =
       requestKey && Number.isInteger(dayIndex)
         ? planDayIdempotencyScope(user.id, params.plan_id, dayIndex, requestKey)
@@ -1707,8 +1745,7 @@ const table: Array<[string, string, Handler]> = [
       }
     }
 
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    const plan = requireOwnedPlan(params.plan_id, user)
     if (plan.state !== 'READY') {
       throw new MockError(409, 'PLAN_NOT_READY', '这份行程还没生成完，暂时不能微调')
     }
@@ -1720,18 +1757,6 @@ const table: Array<[string, string, Handler]> = [
     }
     const targetDay = daysPlan.find((day) => day.day_index === dayIndex)
     if (!targetDay) throw new MockError(404, 'DAY_NOT_FOUND', '指定日期不存在')
-
-    const rawIds = body.place_ids
-    if (!Array.isArray(rawIds)) throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是数组')
-    if (rawIds.length < 1) throw new MockError(422, 'VALIDATION_FAILED', '每天至少保留 1 站')
-    if (rawIds.length > 6) throw new MockError(422, 'VALIDATION_FAILED', '每天最多安排 6 站')
-    if (!rawIds.every((id): id is string => typeof id === 'string' && id.length > 0)) {
-      throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是非空的景点 ID 列表')
-    }
-    const placeIds: string[] = rawIds
-    if (new Set(placeIds).size !== placeIds.length) {
-      throw new MockError(422, 'VALIDATION_FAILED', '同一天不能重复安排相同景点')
-    }
 
     const existingById = new Map<string, PlanDayItem>()
     for (const item of targetDay.items ?? []) {
@@ -1797,24 +1822,21 @@ const table: Array<[string, string, Handler]> = [
   }],
 
   ['DELETE', '/plans/:plan_id', ({ user }, params) => {
-    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    if (!state.plans.delete(params.plan_id)) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
-    state.planPreferences.delete(params.plan_id)
+    const plan = requireOwnedPlan(params.plan_id, user)
+    state.plans.delete(plan.id)
+    state.planPreferences.delete(plan.id)
+    state.planOwners.delete(plan.id)
     return undefined
   }],
 
   ['POST', '/plans/:plan_id/share', ({ user }, params) => {
-    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    const plan = requireOwnedPlan(params.plan_id, user)
     if (!plan.share_token) plan.share_token = 'mocksharetoken' + makeId('s')
     return { share_token: plan.share_token, share_path: '/plans/shared/' + plan.share_token }
   }],
 
   ['POST', '/plans/:plan_id/to-draft', ({ user }, params) => {
-    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    const plan = requireOwnedPlan(params.plan_id, user)
     const allItems = (plan.days_plan ?? []).flatMap((day) => day.items ?? [])
     const draft: RouteDraft = {
       id: makeId('d'),
