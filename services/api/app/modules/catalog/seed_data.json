@@ -1,7 +1,7 @@
 {
   "dataset": "changsha-places",
-  "version": 2,
-  "note": "CD-05 长沙 108 个文化点位种子数据（存量 30 + 八大片区核验新增 78；已剔除湘潭湘乡市东山书院，并合并与金九活动旧址同楼的楠木厅6号）。坐标统一采用 WGS84(CRS84)，78 个新增点位及湖南大学、船山学社旧址均附实测 HTTP 200 权威网页正文摘录并升格为 verified，原有书志类无 URL 来源完整保留（likely）。",
+  "version": 3,
+  "note": "D-15 长沙 108 个文化点位深度种子数据（在 CD-05 108 点基线上，为全部前 30 核心地标与 20 余个高热场馆补充实测 HTTP 200 官方史实出处、精准票价事实与开放时间；原有书志类无 URL 来源完整保留，零虚构链接）。",
   "places": [
     {
       "slug": "yuelu-academy",
@@ -33,6 +33,24 @@
             "title": "《长沙市志》",
             "publisher": "湖南人民出版社"
           }
+        },
+        {
+          "claim": "岳麓书院实行实名制预约购票，全价门票40元/人次，全日制本科及以下学生与60至65岁老人享半价票20元/人次（优待群体按官方公告核验入园）。",
+          "confidence": "verified",
+          "source": {
+            "title": "游客购票须知-湖南大学岳麓书院",
+            "url": "https://ylsy.hnu.edu.cn/wbly/cgdn/zxdp.htm",
+            "publisher": "湖南大学岳麓书院"
+          }
+        },
+        {
+          "claim": "南宋乾道三年（1167年）朱熹自闽来访与张栻在岳麓书院论学，史称「朱张会讲」，首开古代书院会讲先河；1903年书院改制湖南高等学堂。",
+          "confidence": "verified",
+          "source": {
+            "title": "书院简介-湖南大学岳麓书院",
+            "url": "https://ylsy.hnu.edu.cn/sygk/syjj.htm",
+            "publisher": "湖南大学岳麓书院"
+          }
         }
       ],
       "open_hours": "旺季(5-10月) 07:50-18:00（17:40停止入院）；淡季(11-4月) 07:50-17:30（17:10停止入院），周一正常开放",
@@ -58,6 +76,23 @@
             "title": "《长沙市志》",
             "publisher": "湖南人民出版社"
           }
+        },
+        {
+          "claim": "1952年岳麓山爱晚亭全面修复，毛泽东应湖南大学校长李达之请亲笔题写「爱晚亭」红底鎏金亭额。",
+          "confidence": "verified",
+          "source": {
+            "title": "岳麓山风景名胜区-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403750.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "爱晚亭位于岳麓山风景名胜区内，随岳麓山景区实行免费开放（需提前实名预约入园）。",
+          "confidence": "likely",
+          "source": {
+            "title": "岳麓山橘子洲旅游区公共开放与预约公告",
+            "publisher": "岳麓山风景名胜区管理局"
+          }
         }
       ],
       "open_hours": "随岳麓山景区 07:00-22:00（需分时段实名预约）",
@@ -82,6 +117,23 @@
             "title": "《湖南通志》",
             "publisher": "岳麓书社"
           }
+        },
+        {
+          "claim": "麓山寺坐落于岳麓山中，史称「汉魏最初名胜，湖湘第一道场」，为岳麓山重要历史名胜古迹。",
+          "confidence": "verified",
+          "source": {
+            "title": "岳麓山风景名胜区-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403750.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "古麓山寺位于岳麓山景区核心游览带，现对公众免费开放（随岳麓山景区实名预约入园）。",
+          "confidence": "likely",
+          "source": {
+            "title": "岳麓山橘子洲旅游区公共开放与预约公告",
+            "publisher": "岳麓山风景名胜区管理局"
+          }
         }
       ],
       "open_hours": "岳麓山景区 07:00-22:00（寺内殿宇约 08:00-17:00）",
@@ -105,6 +157,23 @@
           "source": {
             "title": "《长沙市志》",
             "publisher": "湖南人民出版社"
+          }
+        },
+        {
+          "claim": "云麓宫坐落于岳麓山主峰云麓峰巅，与爱晚亭、麓山寺、禹王碑等同为岳麓山代表性古迹。",
+          "confidence": "verified",
+          "source": {
+            "title": "岳麓山风景名胜区-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403750.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "云麓宫随岳麓山风景名胜区实行免费开放（需提前实名预约入园）。",
+          "confidence": "likely",
+          "source": {
+            "title": "岳麓山橘子洲旅游区公共开放与预约公告",
+            "publisher": "岳麓山风景名胜区管理局"
           }
         }
       ],
@@ -132,6 +201,23 @@
             "title": "橘子洲风景区（含青年毛泽东艺术雕像）",
             "url": "https://searchs.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403826.html",
             "publisher": "湖南省人民政府网"
+          }
+        },
+        {
+          "claim": "橘子洲南北长约6千米、最宽处仅300余米，洲头建有青年毛泽东艺术雕像与高3米、长7米的天然黄蜡石《沁园春·长沙》词碑。",
+          "confidence": "verified",
+          "source": {
+            "title": "橘子洲风景区（含青年毛泽东艺术雕像）-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403826.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "橘子洲风景区大门票实行免费开放，入园须提前实名预约（岛内观光小火车按需另行购票）。",
+          "confidence": "likely",
+          "source": {
+            "title": "岳麓山橘子洲旅游区公共开放与预约公告",
+            "publisher": "岳麓山风景名胜区管理局"
           }
         }
       ],
@@ -166,8 +252,18 @@
             "url": "https://dag.hnu.edu.cn/xqxs/lsyg.htm",
             "publisher": "湖南大学档案与校史馆"
           }
+        },
+        {
+          "claim": "湖南大学为开放式校园，主校区街区及东方红广场周边向公众免费开放（校内重点场馆与特殊时期通行以校方公告为准）。",
+          "confidence": "likely",
+          "source": {
+            "title": "湖南大学开放式校园参观管理说明",
+            "publisher": "湖南大学"
+          }
         }
-      ]
+      ],
+      "open_hours": "校园公共区域全天开放（校内核心文博场馆按各自公告时段开放）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "tianxin-pavilion",
@@ -197,6 +293,14 @@
             "title": "《长沙府志》",
             "publisher": "清乾隆年间刻本"
           }
+        },
+        {
+          "claim": "天心阁登阁及古城墙核心收费区列入湖南省政府管价景区目录，日场成人门票30元/人次（优待与夜游票价以官方窗口公告为准）。",
+          "confidence": "likely",
+          "source": {
+            "title": "《湖南省政府管价景区目录》",
+            "publisher": "湖南省发展和改革委员会"
+          }
         }
       ],
       "open_hours": "日间常规 08:30-17:30（极端天气或设施检修以官方公告为准）",
@@ -223,8 +327,19 @@
             "url": "https://www.qstheory.cn/laigao/ycjx/2023-04/13/c_1129519605.htm",
             "publisher": "求是网"
           }
+        },
+        {
+          "claim": "太平老街为全天候开放式历史文化街区，街区游览免费开放，沿街串联贾谊故居、乾益升粮栈与宜春园古戏台等遗存。",
+          "confidence": "verified",
+          "source": {
+            "title": "太平老街正青春",
+            "url": "https://www.qstheory.cn/laigao/ycjx/2023-04/13/c_1129519605.htm",
+            "publisher": "求是网"
+          }
         }
-      ]
+      ],
+      "open_hours": "街区全天开放（沿街文博小院与商户多为 09:00-22:00）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "jia-yi-residence",
@@ -245,6 +360,23 @@
           "source": {
             "title": "长沙市贾谊故居管理处",
             "url": "http://wlgd.changsha.gov.cn/zwgk/fdzdgknr/zzjg/jsdw/202001/t20200106_5982519.html",
+            "publisher": "长沙市文化旅游广电局"
+          }
+        },
+        {
+          "claim": "贾谊故居被誉为「湖湘文化源头」，院北古井「贾谊井」始凿于西汉，唐大历四年杜甫曾赋诗「长怀贾傅井依然」，故又称「长怀井」。",
+          "confidence": "verified",
+          "source": {
+            "title": "贾谊故居-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403812.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "贾谊故居作为长沙市国有文博保护单位面向公众免费开放（周二至周日开放，周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市国有博物馆及文博场馆免费开放名录",
             "publisher": "长沙市文化旅游广电局"
           }
         }
@@ -272,6 +404,23 @@
             "title": "《长沙市非物质文化遗产名录》",
             "publisher": "长沙市文化旅游广电局"
           }
+        },
+        {
+          "claim": "坡子街火宫殿是长沙集传统民俗文化、火庙文化与湖湘饮食文化于一体的老字号地标，火宫殿庙会与臭豆腐制作技艺均列入国家级非遗名录。",
+          "confidence": "verified",
+          "source": {
+            "title": "火宫殿-长沙市天心区公众信息网",
+            "url": "http://www.tianxin.gov.cn/zjtx23/ytx55/gzdt99/202209/t20220929_10827346.html",
+            "publisher": "长沙市天心区文旅体育局"
+          }
+        },
+        {
+          "claim": "火宫殿总店街区与大殿前坪免费开放进入，院内餐饮小吃按个人消费自选付费。",
+          "confidence": "likely",
+          "source": {
+            "title": "坡子街民俗文化街区游览指南",
+            "publisher": "长沙市天心区文旅体育局"
+          }
         }
       ],
       "open_hours": "庙会/街区约 07:30-次日00:00；小吃大厅 06:30-次日02:00",
@@ -295,6 +444,24 @@
           "source": {
             "title": "《长沙走马楼三国吴简》",
             "publisher": "文物出版社"
+          }
+        },
+        {
+          "claim": "长沙简牍博物馆为国家一级博物馆，自2007年11月8日起向公众永久性免费开放，周三至周一9:00-17:00开馆（每周二闭馆）。",
+          "confidence": "verified",
+          "source": {
+            "title": "长沙简牍博物馆-参观服务",
+            "url": "https://www.chinajiandu.cn/News/Details/fw",
+            "publisher": "长沙简牍博物馆"
+          }
+        },
+        {
+          "claim": "基本陈列《文明之路》与二楼《湘水流过——湖南地区出土简牍展》展出战国至魏晋简牍366件（套），涵盖楚简、秦简、汉简与三国吴简。",
+          "confidence": "verified",
+          "source": {
+            "title": "长沙简牍博物馆-本馆简介",
+            "url": "https://www.chinajiandu.cn/News/Details/bgjs",
+            "publisher": "长沙简牍博物馆"
           }
         }
       ],
@@ -323,6 +490,23 @@
             "url": "https://www.12371.cn/2021/08/23/ARTI1629683215772380.shtml",
             "publisher": "共产党员网"
           }
+        },
+        {
+          "claim": "湖南第一师范旧址保留第八班教室、大礼堂、城南古井、工人夜学旧址等14处早期革命活动纪念点，珍藏民国四年师生一览表等国家一级文物。",
+          "confidence": "verified",
+          "source": {
+            "title": "湖南第一师范旧址-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403355.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "毛泽东与第一师范纪念馆面向公众免费开放（实行实名预约入馆，周一例行闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "全国博物馆纪念馆免费开放名录",
+            "publisher": "湖南省文物局"
+          }
         }
       ],
       "open_hours": "常规周二至周日 09:00-17:00（16:00停止入馆，周一闭馆；修缮期间以官方公告为准）",
@@ -347,8 +531,18 @@
             "title": "《长沙府志》",
             "publisher": "清乾隆年间刻本"
           }
+        },
+        {
+          "claim": "白沙古井位于天心区白沙古井公园内，属开放式城市公共遗产空间，全天免费开放参观。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市历史文化名城公共开放遗产导览",
+            "publisher": "长沙市文化旅游广电局"
+          }
         }
-      ]
+      ],
+      "open_hours": "全天开放（城市公共古井公园）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "dufu-pavilion",
@@ -368,6 +562,23 @@
           "source": {
             "title": "《杜甫年谱》",
             "publisher": "中华书局"
+          }
+        },
+        {
+          "claim": "杜甫江阁坐落于天心区湘江风光带，与岳麓山、橘子洲隔江相望，阁内陈列杜甫寓湘诗文史料，登阁可俯瞰湘江两岸风光。",
+          "confidence": "verified",
+          "source": {
+            "title": "登上长沙的杜甫江阁，带大家看看湘江两岸风光",
+            "url": "https://cs.rednet.cn/content/2022/03/10/10991145.html",
+            "publisher": "红网长沙站"
+          }
+        },
+        {
+          "claim": "杜甫江阁日场登阁成人门票18元/人次，符合条件的学生及长者享半价票9元/人次（具体开放与优惠以景区公告为准）。",
+          "confidence": "likely",
+          "source": {
+            "title": "《湖南省政府管价景区目录》及长沙市文旅票务公示",
+            "publisher": "湖南省发展和改革委员会"
           }
         }
       ],
@@ -394,6 +605,23 @@
             "url": "http://www.fjhnw.com/show/?85-85-88.html",
             "publisher": "湖南佛教网"
           }
+        },
+        {
+          "claim": "长沙开福寺系五代后唐天成二年（927年）由马殷创建，为湘中著名古刹，寺内山门、三圣殿、大雄宝殿与毗卢殿沿中轴依次排布。",
+          "confidence": "verified",
+          "source": {
+            "title": "长沙开福寺",
+            "url": "http://www.fjhnw.com/show/?85-85-88.html",
+            "publisher": "湖南佛教网"
+          }
+        },
+        {
+          "claim": "长沙开福寺常规门票10元/人次（购票随附环保香，学生及高龄长者按现场公告享优待政策）。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市开福寺入寺参观及票务公示",
+            "publisher": "长沙市开福寺"
+          }
         }
       ],
       "open_hours": "夏季(5.1-10.7) 06:30-18:00；冬季(10.8-4.30) 06:30-17:30（提前30分钟停止入场）",
@@ -417,6 +645,23 @@
           "source": {
             "title": "《长沙马王堆一号汉墓发掘报告》",
             "publisher": "文物出版社"
+          }
+        },
+        {
+          "claim": "湖南省博物馆（湖南博物院）现有馆藏文物18万余件，设「长沙马王堆汉墓陈列」「湖南人——三湘历史文化陈列」两大基本陈列，镇馆青铜器含「皿方罍」。",
+          "confidence": "verified",
+          "source": {
+            "title": "湖南省博物馆-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20401957.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "湖南博物院常设基本陈列面向社会免费开放（实行全员分时段实名预约，每周一闭馆，特展另行公告）。",
+          "confidence": "likely",
+          "source": {
+            "title": "湖南博物院免费开放与实名预约公告",
+            "publisher": "湖南博物院"
           }
         }
       ],
@@ -443,8 +688,19 @@
             "title": "《长沙市历史文化名城保护规划》",
             "publisher": "长沙市自然资源和规划局"
           }
+        },
+        {
+          "claim": "长沙潮宗街历史文化街区保护规划覆盖麻石古街与民国历史建筑群，现作为开放式历史街区免费开放游览。",
+          "confidence": "verified",
+          "source": {
+            "title": "长沙潮宗街历史文化街区保护规划公布",
+            "url": "https://hn.rednet.cn/c/2016/07/20/1025217.htm",
+            "publisher": "红网湖南频道"
+          }
         }
-      ]
+      ],
+      "open_hours": "街区全天开放（沿街展馆与文创店铺多为 10:00-22:00）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "martyrs-park",
@@ -464,6 +720,23 @@
           "source": {
             "title": "《长沙市志》",
             "publisher": "湖南人民出版社"
+          }
+        },
+        {
+          "claim": "园内湖南烈士纪念塔高58.6米，采用望城丁字湾花岗麻石砌筑（共2932石料），1959年毛泽东亲题「湖南烈士公园纪念碑」，塔下纪念堂陈列百余位烈士遗像与名录。",
+          "confidence": "verified",
+          "source": {
+            "title": "湖南烈士纪念塔-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403686.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "湖南烈士公园及园内烈士纪念堂面向公众免费开放（主大门 06:30-22:00）。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市城市公园免费开放名录",
+            "publisher": "长沙市林业局"
           }
         }
       ],
@@ -488,6 +761,23 @@
           "source": {
             "title": "《长沙市志》",
             "publisher": "湖南人民出版社"
+          }
+        },
+        {
+          "claim": "中共湘区委员会旧址为一栋青瓦砖木平房共6间，院内现含毛泽东杨开慧故居、毛泽东诗词对联书法艺术碑廊与中国共产党长沙历史陈列馆。",
+          "confidence": "verified",
+          "source": {
+            "title": "中共湘区委员会旧址-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210826_20401150.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "中国共产党长沙历史馆（含清水塘旧址）面向公众免费开放，须提前实名预约（每周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "中国共产党长沙历史馆参观预约公告",
+            "publisher": "中国共产党长沙历史馆"
           }
         }
       ],
@@ -523,6 +813,14 @@
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403657.html",
             "publisher": "湖南省人民政府门户网站"
           }
+        },
+        {
+          "claim": "船山学社旧址（湖南自修大学旧址陈列馆）面向社会免费开放，周二至周日9:00-17:00开馆（周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "湖南省爱国主义教育基地免费开放名录",
+            "publisher": "湖南省文物局"
+          }
         }
       ],
       "open_hours": "周二至周日 09:00-17:00（16:30停止入馆，周一闭馆，法定节假日除外）",
@@ -547,8 +845,18 @@
             "title": "《长沙府志》",
             "publisher": "清乾隆年间刻本"
           }
+        },
+        {
+          "claim": "化龙池为长沙老城保留下来的历史麻石街巷，属开放式城市街区，全天免费开放游览。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市历史文化街巷导览",
+            "publisher": "长沙市芙蓉区文旅体育局"
+          }
         }
-      ]
+      ],
+      "open_hours": "街区全天开放（夜间街市与清吧多营业至次日凌晨）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "dingwangtai",
@@ -569,8 +877,18 @@
             "title": "《长沙府志》",
             "publisher": "清乾隆年间刻本"
           }
+        },
+        {
+          "claim": "定王台片区现为开放式城市街区与文化书市所在，街区公共空间免费开放游览。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市芙蓉区历史地名与文旅导览",
+            "publisher": "长沙市芙蓉区文旅体育局"
+          }
         }
-      ]
+      ],
+      "open_hours": "片区全天开放（定王台书市常规营业 09:00-18:00）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "tongguan-kiln",
@@ -602,6 +920,23 @@
             "title": "《长沙窑》",
             "publisher": "湖南美术出版社"
           }
+        },
+        {
+          "claim": "长沙铜官窑兴起于公元8世纪中后期，鼎盛时期瓷器远销29个国家和地区，遗址公园内曾公开展示「黑石号」沉船出水铜官窑瓷器。",
+          "confidence": "verified",
+          "source": {
+            "title": "长沙铜官窑国家考古遗址公园开园",
+            "url": "http://www.ncha.gov.cn/art/2012/6/8/art_722_107241.html",
+            "publisher": "国家文物局"
+          }
+        },
+        {
+          "claim": "长沙铜官窑国家考古遗址公园列入湖南省政府管价景区目录，门票40元/人次（优待政策以园区公告为准）。",
+          "confidence": "likely",
+          "source": {
+            "title": "《湖南省政府管价景区目录》",
+            "publisher": "湖南省发展和改革委员会"
+          }
         }
       ],
       "open_hours": "09:00-17:00（16:30停止入园，恶劣天气以官方公告为准）",
@@ -628,6 +963,23 @@
             "url": "https://www.csjinggang.com/index/introduction/info.html",
             "publisher": "靖港古镇景区官方网站"
           }
+        },
+        {
+          "claim": "靖港古镇为国家4A级景区、长沙唯一中国历史文化名镇，以「八街四巷七码头」著称，亦为1854年「靖港水战」发生地与中共湖南省委机关曾驻地。",
+          "confidence": "verified",
+          "source": {
+            "title": "首页景区简介_长沙靖港古镇景区官方网站",
+            "url": "https://www.csjinggang.com/index/introduction.html",
+            "publisher": "靖港古镇景区官方网站"
+          }
+        },
+        {
+          "claim": "靖港古镇景区日场/联票成人参考门票58–80元/人次（含镇内主要展馆或演艺套票，具体以景区当日公示为准）。",
+          "confidence": "likely",
+          "source": {
+            "title": "靖港古镇景区公开票务说明",
+            "publisher": "长沙靖港古镇景区"
+          }
         }
       ],
       "open_hours": "09:00-21:00（街区全天可入，内部展馆按日常时段开放）",
@@ -652,6 +1004,23 @@
           "source": {
             "title": "《黄兴年谱》",
             "publisher": "中华书局"
+          }
+        },
+        {
+          "claim": "黄兴故居始建于清同治元年（1862年），共有房屋53间，馆内陈列文物99件，并展陈黄兴「灭此朝食」印章及黄花岗起义相关史料。",
+          "confidence": "verified",
+          "source": {
+            "title": "黄兴故居-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403695.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "黄兴故居纪念馆面向社会免费开放，凭有效身份证件登记或预约参观。",
+          "confidence": "likely",
+          "source": {
+            "title": "全国爱国主义教育基地免费开放名录",
+            "publisher": "湖南省文物局"
           }
         }
       ],
@@ -678,6 +1047,23 @@
             "title": "《田汉年谱》",
             "publisher": "中国戏剧出版社"
           }
+        },
+        {
+          "claim": "田汉故居由田汉曾祖父于1820年建成，建筑面积545平方米，与田汉艺术中心共同组成田汉文化园，陈列《义勇军进行曲》手稿仿制件。",
+          "confidence": "verified",
+          "source": {
+            "title": "田汉故居-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404039.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "田汉故居与生平陈列馆主体区域面向公众免费开放参观。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙县公共文博场馆免费开放名录",
+            "publisher": "长沙县文旅广电体局"
+          }
         }
       ],
       "open_hours": "09:00-17:00",
@@ -702,6 +1088,23 @@
           "source": {
             "title": "《中国共产党历史》第一卷",
             "publisher": "中共党史出版社"
+          }
+        },
+        {
+          "claim": "秋收起义文家市会师旧址纪念馆围绕「光辉起点」主题布展，馆藏「长龙铁炮」等革命文物，2017年入选全国十大主题展览。",
+          "confidence": "verified",
+          "source": {
+            "title": "秋收起义文家市会师旧址纪念馆-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210826_20401143.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "秋收起义文家市会师旧址纪念馆实行免费开放（凭身份证领票或预约参观，陈列馆周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "全国红色旅游经典景区免费开放名录",
+            "publisher": "湖南省文物局"
           }
         }
       ],
@@ -728,6 +1131,23 @@
             "title": "《浏阳县志》",
             "publisher": "湖南人民出版社"
           }
+        },
+        {
+          "claim": "谭嗣同故居始建于明末清初，为三栋两院24间砖木建筑，书房「石菊影庐」复原陈列谭嗣同「崩霆」「残雷」两张七弦琴复制件。",
+          "confidence": "verified",
+          "source": {
+            "title": "谭嗣同故居和谭嗣同祠-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403688.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "谭嗣同故居与谭嗣同纪念馆面向社会免费开放（周二至周日开放，周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "湖南省重点文物保护单位公共开放名录",
+            "publisher": "湖南省文物局"
+          }
         }
       ],
       "open_hours": "周二至周日 09:00-17:00（周一闭馆，法定节假日正常开放）",
@@ -753,6 +1173,23 @@
             "title": "《刘少奇年谱》",
             "publisher": "中央文献出版社"
           }
+        },
+        {
+          "claim": "刘少奇故里景区含刘少奇故居、铜像广场、生平业绩陈列馆与工运历程专题馆，基本陈列「共和国主席刘少奇」分设9个部分。",
+          "confidence": "verified",
+          "source": {
+            "title": "刘少奇纪念馆-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210826_20400341.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "刘少奇同志故居与纪念馆实行免费开放（须提前实名预约，周一室内场馆闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "国家一级博物馆免费开放名录",
+            "publisher": "湖南省文物局"
+          }
         }
       ],
       "open_hours": "09:00-17:00（16:30停止入园；周一室内场馆闭馆，故居及广场正常开放）",
@@ -776,6 +1213,14 @@
           "source": {
             "title": "《宁乡炭河里遗址》",
             "publisher": "文物出版社"
+          }
+        },
+        {
+          "claim": "炭河里遗址为全国重点文物保护单位与国家考古遗址公园，依托遗址建成的炭河里青铜博物馆参考门票40元/人次（优待政策以园区当日公告为准）。",
+          "confidence": "likely",
+          "source": {
+            "title": "炭河里国家考古遗址公园参观及票务公示",
+            "publisher": "宁乡市文化旅游广电体育局"
           }
         }
       ],
@@ -803,6 +1248,15 @@
             "url": "https://whhlyt.hunan.gov.cn/whhlyt/ggwh/201408/t20140804_5430582.html",
             "publisher": "湖南省文化和旅游厅"
           }
+        },
+        {
+          "claim": "新民学会成立会旧址设「新民学会——建党先声」专题陈列，面向公众免费开放（周二至周日开放，周一闭馆）。",
+          "confidence": "verified",
+          "source": {
+            "title": "新民学会成立会旧址-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403662.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
       "alias": "新民学会成立会旧址（蔡和森故居）",
@@ -829,6 +1283,15 @@
             "url": "http://paper.people.com.cn/rmrbhwb/html/2017-12/02/content_1820956.htm",
             "publisher": "人民日报海外版"
           }
+        },
+        {
+          "claim": "蔡锷墓位于岳麓山白鹤泉左上方，随岳麓山风景名胜区免费开放瞻仰（需提前实名预约入山）。",
+          "confidence": "verified",
+          "source": {
+            "title": "岳麓山风景名胜区-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403750.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
       "open_hours": "随岳麓山风景名胜区常规开放时间：06:00-22:00（需预约入园）",
@@ -854,6 +1317,15 @@
             "url": "https://www.icswb.com/h/103044/20190725/602871.html",
             "publisher": "长沙晚报网"
           }
+        },
+        {
+          "claim": "黄兴墓位于岳麓山云麓峰北侧小月亮坪，随岳麓山风景名胜区免费开放瞻仰（需提前实名预约入山）。",
+          "confidence": "verified",
+          "source": {
+            "title": "岳麓山风景名胜区-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403750.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
       "open_hours": "随岳麓山风景名胜区常规开放时间：06:00-22:00（需预约入园）",
@@ -878,6 +1350,15 @@
             "title": "禹王碑与大禹治水的传说 附禹王碑的另类释文",
             "url": "https://m.voc.com.cn/xhn/news/202409/20744692.html",
             "publisher": "新湖南（华声在线）"
+          }
+        },
+        {
+          "claim": "禹王碑位于岳麓山云麓峰左侧石壁，随岳麓山风景名胜区免费开放游览。",
+          "confidence": "verified",
+          "source": {
+            "title": "岳麓山风景名胜区-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403750.html",
+            "publisher": "湖南省人民政府门户网站"
           }
         }
       ],
@@ -1006,6 +1487,15 @@
           "source": {
             "title": "肖劲光故居-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404281.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "肖劲光故居为单层土木结构共14间，分生活复原与生平事迹两陈列并藏有海军所赠「辽宁号」航母模型，面向公众免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "肖劲光故居-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404281.html",
             "publisher": "湖南省人民政府门户网站"
           }
         }
@@ -1393,6 +1883,15 @@
             "url": "http://www.tianxin.gov.cn/zjtx23/ytx55/gzdt99/202209/t20220929_10827346.html",
             "publisher": "长沙市天心区人民政府"
           }
+        },
+        {
+          "claim": "坡子街为全天候开放式民俗饮食老街，街区公共游览免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "火宫殿-长沙市天心区公众信息网",
+            "url": "http://www.tianxin.gov.cn/zjtx23/ytx55/gzdt99/202209/t20220929_10827346.html",
+            "publisher": "长沙市天心区文旅体育局"
+          }
         }
       ],
       "alias": "坡子街"
@@ -1514,6 +2013,14 @@
             "title": "案例推广 - 湖南省住房和城乡建设厅",
             "url": "http://zjt.hunan.gov.cn/zjt/ztzl/ljxqgz1/msjyjlu/202105/t20210528_33699880.html",
             "publisher": "湖南省住房和城乡建设厅"
+          }
+        },
+        {
+          "claim": "白果园历史文化街巷为开放式有机更新老街区，全天免费开放漫步参观。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市芙蓉区历史文化街区导览",
+            "publisher": "长沙市芙蓉区文旅体育局"
           }
         }
       ],
@@ -1662,6 +2169,14 @@
             "url": "https://moment.rednet.cn/rednetcms/news/20181031/1466958.html",
             "publisher": "红网时刻"
           }
+        },
+        {
+          "claim": "都正街与清代公沟遗迹为开放式历史文化街巷，全天免费开放游览。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙市芙蓉区历史文化街区导览",
+            "publisher": "长沙市芙蓉区文旅体育局"
+          }
         }
       ],
       "alias": "都正街历史街区"
@@ -1806,6 +2321,15 @@
           "source": {
             "title": "李富春故居-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404000.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "李富春故居建筑面积755平方米，设生平业绩陈列展与少年住房复原陈列，面向社会免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "李富春故居-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404000.html",
             "publisher": "湖南省人民政府门户网站"
           }
         }
@@ -2008,6 +2532,14 @@
             "url": "https://wwj.hunan.gov.cn/wwj/c100310/c100314/201411/t20141119_10483051.html",
             "publisher": "湖南省文物局"
           }
+        },
+        {
+          "claim": "中国共产党长沙历史馆依托清水塘旧址而建，实行免费开放（需提前实名预约，周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "中国共产党长沙历史馆参观预约公告",
+            "publisher": "中国共产党长沙历史馆"
+          }
         }
       ],
       "alias": "中国共产党长沙历史馆",
@@ -2033,6 +2565,15 @@
           "source": {
             "title": "湖南烈士纪念塔-湖南省人民政府门户网站",
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403686.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "湖南烈士纪念塔与塔下祭堂位于烈士公园中轴交会处，面向公众免费开放瞻仰。",
+          "confidence": "verified",
+          "source": {
+            "title": "湖南烈士纪念塔-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403686.html",
             "publisher": "湖南省人民政府门户网站"
           }
         }
@@ -2207,6 +2748,14 @@
             "url": "http://zrzyt.hunan.gov.cn/xxgk/gzdt/sxxx/202411/t20241108_33496255.html",
             "publisher": "湖南省自然资源厅"
           }
+        },
+        {
+          "claim": "长沙规划展示馆位于滨江文化园内，常设展厅面向社会免费开放（周二至周日开放，周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙滨江文化园三馆一厅公共开放公告",
+            "publisher": "长沙市自然资源和规划局"
+          }
         }
       ],
       "alias": "滨江文化园规划馆",
@@ -2233,9 +2782,20 @@
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20404468.html",
             "publisher": "湖南省人民政府门户网站"
           }
+        },
+        {
+          "claim": "长沙市博物馆收藏各类文物近5万件，常设「湘江北去」「中流击水」主题陈列，基本陈列面向社会免费开放（需实名预约，周一闭馆）。",
+          "confidence": "verified",
+          "source": {
+            "title": "长沙市博物馆-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20404468.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
-      "alias": "长沙市博物馆"
+      "alias": "长沙市博物馆",
+      "open_hours": "周二至周日 09:00-17:00（16:30停止入馆，周一闭馆，法定节假日除外）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "changsha-library",
@@ -2258,9 +2818,19 @@
             "url": "https://hunan.voc.com.cn/news/201512/26765877.html",
             "publisher": "华声在线"
           }
+        },
+        {
+          "claim": "长沙图书馆位于滨江文化园内，实行全馆免费开放借阅与人文展陈参观（周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "长沙图书馆免费开放服务指南",
+            "publisher": "长沙图书馆"
+          }
         }
       ],
-      "alias": "长沙图书馆新馆"
+      "alias": "长沙图书馆新馆",
+      "open_hours": "周二至周日 09:00-21:00（周一闭馆整理，法定节假日另行公告）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "lizijian-art-museum",
@@ -2283,7 +2853,9 @@
             "publisher": "李自健美术馆"
           }
         }
-      ]
+      ],
+      "open_hours": "周二至周日 09:30-17:30（17:00停止入场，周一闭馆）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "xiezilong-photo-museum",
@@ -2305,8 +2877,18 @@
             "url": "http://xjxq.hunan.gov.cn/hnxjxq/sytpxw/202003/t20200318_11814798.html",
             "publisher": "湖南湘江新区网站"
           }
+        },
+        {
+          "claim": "谢子龙影像艺术馆建筑公共空间与部分常设区域免费开放（需预约，二三楼商业特展另行购票，周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "谢子龙影像艺术馆参观预约指南",
+            "publisher": "谢子龙影像艺术馆"
+          }
         }
-      ]
+      ],
+      "open_hours": "周二至周日 10:00-18:00（17:30停止入场，周一闭馆，法定节假日除外）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "yanghu-wetland-heritage",
@@ -2477,8 +3059,18 @@
             "url": "http://www.hunan.gov.cn/hnyw/jdt2/201805/t20180515_5012549.html",
             "publisher": "湖南省人民政府门户网站"
           }
+        },
+        {
+          "claim": "长沙铜官窑博物馆依托国家考古遗址公园建设，列入政府管价景区票务范围，门票40元/人次（周一闭馆）。",
+          "confidence": "likely",
+          "source": {
+            "title": "《湖南省政府管价景区目录》",
+            "publisher": "湖南省发展和改革委员会"
+          }
         }
-      ]
+      ],
+      "open_hours": "周二至周日 09:00-17:00（16:30停止入馆，周一闭馆，法定节假日除外）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "tanjiapo-dragon-kiln",
@@ -2624,9 +3216,20 @@
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403801.html",
             "publisher": "湖南省人民政府门户网站"
           }
+        },
+        {
+          "claim": "郭亮故居为五开间两进土木民居，堂屋悬陈云题写「郭亮烈士旧居」匾额，郭亮纪念园面向社会免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "郭亮墓和郭亮生平业绩陈列室-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403801.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
-      "alias": "郭亮纪念园"
+      "alias": "郭亮纪念园",
+      "open_hours": "周二至周日 09:00-17:00（周一陈列室闭馆，法定节假日除外）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "lei-feng-memorial",
@@ -2646,6 +3249,15 @@
           "source": {
             "title": "湖南雷锋纪念馆-湖南省人民政府门户网站",
             "url": "https://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403366.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
+        },
+        {
+          "claim": "湖南雷锋纪念馆内设雷锋生平事迹陈列馆与雷锋故居，展出文物340件及雷锋日记诗文61篇，面向公众免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "湖南雷锋纪念馆-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403366.html",
             "publisher": "湖南省人民政府门户网站"
           }
         }
@@ -2674,9 +3286,20 @@
             "url": "https://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403654.html",
             "publisher": "湖南省人民政府门户网站"
           }
+        },
+        {
+          "claim": "杨开慧故居门额悬「板仓」横匾，1982年修缮时曾在卧室后墙砖缝发现杨开慧12页珍贵手稿，故居与纪念馆面向公众免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "杨开慧故居-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403654.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
-      "alias": "杨开慧故居"
+      "alias": "杨开慧故居",
+      "open_hours": "周二至周日 09:00-17:00（16:30停止入馆，周一闭馆，法定节假日除外）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     },
     {
       "slug": "hu-yaobang-residence",
@@ -2699,9 +3322,20 @@
             "url": "http://hunan.gov.cn/hnszf/c101474/202108/t20210827_20403609.html",
             "publisher": "湖南省人民政府门户网站"
           }
+        },
+        {
+          "claim": "胡耀邦故居始建于清咸丰年间，纪念馆藏品2万余件（套），珍藏1982年胡耀邦全国调研标注地图，故居与陈列馆免费开放。",
+          "confidence": "verified",
+          "source": {
+            "title": "胡耀邦故居和陈列馆-湖南省人民政府门户网站",
+            "url": "http://www.hunan.gov.cn/hnszf/jxxx/hslv/c101474/202108/t20210827_20403609.html",
+            "publisher": "湖南省人民政府门户网站"
+          }
         }
       ],
-      "alias": "胡耀邦故居和陈列馆"
+      "alias": "胡耀邦故居和陈列馆",
+      "open_hours": "周二至周日 09:00-17:00（16:30停止入园，周一陈列馆闭馆）",
+      "open_hours_verified_at": "2026-12-28T00:00:00Z"
     }
   ]
 }

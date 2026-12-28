@@ -195,3 +195,101 @@ def test_apply_seed_links_every_verified_fact_to_a_source(
         (f.source.title, f.source.url) for p in places for f in p.facts if f.source is not None
     }
     assert db_session.scalar(select(func.count()).select_from(PlaceSource)) == len(expected)
+
+
+# --- D-15：核心地标票价、开放时间与史实深度验收 ------------------------------
+
+
+def test_d15_core_landmarks_have_depth_hours_and_verified_coverage(
+    places: list[SeedPlace],
+) -> None:
+    """D-15：前 30 核心地标全部具备开放时间与 >=2 条事实，全库 >=100 点含 verified 事实。"""
+    top30 = places[:30]
+    missing_hours = [p.slug for p in top30 if not p.open_hours]
+    assert missing_hours == [], f"前 30 核心地标缺开放时间：{missing_hours}"
+
+    thin_facts = [p.slug for p in top30 if len(p.facts) < 2]
+    assert thin_facts == [], f"前 30 核心地标少于 2 条事实：{thin_facts}"
+
+    verified_places = [
+        p.slug for p in places if any(f.confidence.value == "verified" for f in p.facts)
+    ]
+    assert len(verified_places) >= 100, f"含 verified 事实的点位不足：{len(verified_places)}"
+
+
+def test_d15_core_landmarks_have_exact_parseable_ticket_prices(
+    places: list[SeedPlace],
+) -> None:
+    """D-15：核心收费与免费地标票价能被 pricing.py 精确解析，支撑真实预算约束。"""
+    from app.modules.planner.place_facts import ClaimView
+    from app.modules.planner.pricing import quote_from_claims
+
+    by_slug = {p.slug: p for p in places}
+
+    def quote_of(slug: str):
+        place = by_slug[slug]
+        claims = [
+            ClaimView(
+                claim=f.claim,
+                confidence=f.confidence.value,
+                source_urls=(f.source.url,) if f.source and f.source.url else (),
+                source_ids=(f"{slug}:{idx}",) if f.source else (),
+            )
+            for idx, f in enumerate(place.facts)
+        ]
+        return quote_from_claims(claims)
+
+    # 核心收费地标（避免文案误含「免票/免费」被优先级规则误判为 0）
+    expected_paid = {
+        "yuelu-academy": (4000, 4000),
+        "tianxin-pavilion": (3000, 3000),
+        "dufu-pavilion": (1800, 1800),
+        "kaifu-temple": (1000, 1000),
+        "tongguan-kiln": (4000, 4000),
+        "jinggang-town": (5800, 8000),
+        "tanheli-site": (4000, 4000),
+    }
+    for slug, (exp_min, exp_max) in expected_paid.items():
+        q = quote_of(slug)
+        assert (q.min_cents, q.max_cents) == (exp_min, exp_max), (
+            f"{slug} 票价解析偏差：got=({q.min_cents}, {q.max_cents})"
+        )
+
+    # 核心免费开放地标
+    expected_free = (
+        "aiwan-pavilion",
+        "lushan-temple",
+        "yunlu-palace",
+        "orange-isle",
+        "hunan-university",
+        "taiping-street",
+        "jia-yi-residence",
+        "jiandu-museum",
+        "first-normal",
+        "hunan-museum",
+        "martyrs-park",
+        "qingshuitang",
+        "chuanshan-society",
+        "huangxing-residence",
+        "tianhan-residence",
+        "wenjiashi",
+        "tan-sitong-residence",
+        "liushaoqi-residence",
+        "changsha-museum",
+    )
+    for slug in expected_free:
+        q = quote_of(slug)
+        assert (q.min_cents, q.max_cents) == (0, 0), (
+            f"{slug} 免费开放未被正确解析为 0：got=({q.min_cents}, {q.max_cents})"
+        )
+
+    # 全库至少 50 个点位具备可解析票价，且无因量词（如「2932块麻石」）误解析出的离谱天价
+    priced = [(p.slug, quote_of(p.slug)) for p in places]
+    known_priced = [(slug, q) for slug, q in priced if q.known]
+    assert len(known_priced) >= 50, f"全库可解析票价点位不足：{len(known_priced)}"
+    absurd = [
+        (slug, q.max_cents)
+        for slug, q in known_priced
+        if q.max_cents is not None and q.max_cents > 20000
+    ]
+    assert absurd == [], f"存在疑似量词误解析出的异常高票价：{absurd}"
