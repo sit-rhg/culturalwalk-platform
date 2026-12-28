@@ -1,12 +1,11 @@
 import { expect, test, type Locator } from '@playwright/test'
 
 import {
-  COVER_STAGED_NOTICE,
   cleanMedia,
   createFakeAuthoringApi,
   detailFixture,
-  expectNoMediaMutations,
-  expectStashedCover,
+  expectCoverStashCleared,
+  expectNoMediaDeletes,
   initialMediaId,
   invalidMimeFile,
   mediaCalls,
@@ -15,6 +14,7 @@ import {
   openAuthoringDraft,
   oversizedPng,
   pickFile,
+  TEST_IMAGE_URL,
   uploadedMediaId,
   validPng,
   waitForHeldScan,
@@ -25,6 +25,18 @@ async function columnCount(grid: Locator): Promise<number> {
     const columns = window.getComputedStyle(element).gridTemplateColumns
     return columns.split(/\s+/).filter(Boolean).length
   })
+}
+
+function draftPatches(api: ReturnType<typeof createFakeAuthoringApi>) {
+  return api.calls.filter(
+    (call) => call.method === 'PATCH' && call.path === `/route-drafts/${api.draftId}`,
+  )
+}
+
+function expectIdempotencyKey(value: string | null): void {
+  expect(value).not.toBeNull()
+  expect(value?.length ?? 0).toBeGreaterThanOrEqual(8)
+  expect(value?.length ?? 0).toBeLessThanOrEqual(64)
 }
 
 test('封面：拒绝超限与非法格式，上传扫描后可预览、设为封面，移除后可重新上传', async ({
@@ -67,17 +79,36 @@ test('封面：拒绝超限与非法格式，上传扫描后可预览、设为�
   await expect(page.getByAltText('待设为封面的预览')).toBeVisible()
 
   await page.getByRole('button', { name: '设为封面', exact: true }).click()
+  await expect(page.getByRole('button', { name: '移除封面', exact: true })).toBeVisible()
   await expect(coverStatus).toHaveText('已设置路线封面')
   await expect(page.getByAltText('路线封面')).toBeVisible()
-  await expect(page.locator('.cover-sync-row .cover-hint')).toHaveText(COVER_STAGED_NOTICE)
-  await expectStashedCover(page, api.draftId, firstCoverId)
-  expectNoMediaMutations(api)
+  await expect(page.locator('.cover-sync-row')).toHaveCount(0)
+  await expectCoverStashCleared(page, api.draftId)
+  await expect.poll(() => draftPatches(api).length).toBe(1)
+  const firstPatch = draftPatches(api)[0]
+  expect(firstPatch.ifMatch).toBe('1')
+  expectIdempotencyKey(firstPatch.idempotencyKey)
+  expect(firstPatch.body).toEqual({ cover_asset_id: firstCoverId })
+  expect(api.draftSnapshot().cover_asset_id).toBe(firstCoverId)
+  expect(api.draftSnapshot().cover_url).toBe(TEST_IMAGE_URL)
+  expect(api.draftSnapshot().lock_version).toBe(2)
+  expectNoMediaDeletes(api)
 
   await page.getByRole('button', { name: '移除封面', exact: true }).click()
+  await expect(page.getByRole('button', { name: '上传封面', exact: true })).toBeVisible()
   await expect(coverStatus).toHaveText('未设置路线封面')
   await expect(page.getByAltText('路线封面')).toHaveCount(0)
-  await expectStashedCover(page, api.draftId, null)
-  expectNoMediaMutations(api)
+  await expect(page.locator('.cover-sync-row')).toHaveCount(0)
+  await expectCoverStashCleared(page, api.draftId)
+  await expect.poll(() => draftPatches(api).length).toBe(2)
+  const removePatch = draftPatches(api)[1]
+  expect(removePatch.ifMatch).toBe('2')
+  expectIdempotencyKey(removePatch.idempotencyKey)
+  expect(removePatch.body).toEqual({ cover_asset_id: null })
+  expect(api.draftSnapshot().cover_asset_id).toBeNull()
+  expect(api.draftSnapshot().cover_url).toBeNull()
+  expect(api.draftSnapshot().lock_version).toBe(3)
+  expectNoMediaDeletes(api)
 
   await pickFile(
     page,
@@ -91,10 +122,20 @@ test('封面：拒绝超限与非法格式，上传扫描后可预览、设为�
   api.releaseScan(secondCoverId)
   await expect(coverStatus).toHaveText('图片已通过安全检查，请设为封面')
   await page.getByRole('button', { name: '设为封面', exact: true }).click()
+  await expect(page.getByRole('button', { name: '移除封面', exact: true })).toBeVisible()
   await expect(coverStatus).toHaveText('已设置路线封面')
   await expect(page.getByAltText('路线封面')).toBeVisible()
-  await expectStashedCover(page, api.draftId, secondCoverId)
-  expectNoMediaMutations(api)
+  await expect(page.locator('.cover-sync-row')).toHaveCount(0)
+  await expectCoverStashCleared(page, api.draftId)
+  await expect.poll(() => draftPatches(api).length).toBe(3)
+  const secondPatch = draftPatches(api)[2]
+  expect(secondPatch.ifMatch).toBe('3')
+  expectIdempotencyKey(secondPatch.idempotencyKey)
+  expect(secondPatch.body).toEqual({ cover_asset_id: secondCoverId })
+  expect(api.draftSnapshot().cover_asset_id).toBe(secondCoverId)
+  expect(api.draftSnapshot().cover_url).toBe(TEST_IMAGE_URL)
+  expect(api.draftSnapshot().lock_version).toBe(4)
+  expectNoMediaDeletes(api)
 })
 
 test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上限显示提示，移除只解绑', async ({
@@ -150,7 +191,7 @@ test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上�
   await expect(page.getByText('实拍图 (5/6)', { exact: true })).toBeVisible()
   await expect(page.getByText('每个节点最多 6 张实拍图', { exact: true })).toHaveCount(0)
   await expect(addButton).toBeEnabled()
-  expectNoMediaMutations(api)
+  expectNoMediaDeletes(api)
 
   await saveButton.click()
   await expect(page.locator('.saved')).toHaveText('已保存')
@@ -159,7 +200,7 @@ test('节点实拍图：扫描中唯一保存禁用并提示，达到 6 张上�
   expect(puts[0].ifMatch).toBe('1')
   const payload = puts[0].body as { nodes?: { media_asset_ids?: string[] }[] }
   expect(payload.nodes?.[0]?.media_asset_ids).toEqual([...initialIds.slice(1), uploadedId])
-  expectNoMediaMutations(api)
+  expectNoMediaDeletes(api)
 })
 
 test('节点实拍图：安全扫描拒绝时展示错误、不绑定媒体并恢复保存', async ({ page }) => {
@@ -199,7 +240,7 @@ test('节点实拍图：安全扫描拒绝时展示错误、不绑定媒体并�
   expect(puts).toHaveLength(1)
   const payload = puts[0].body as { nodes?: { media_asset_ids?: string[] }[] }
   expect(payload.nodes?.[0]?.media_asset_ids).toEqual([])
-  expectNoMediaMutations(api)
+  expectNoMediaDeletes(api)
 })
 
 test('非 EDITING 草稿只读：已有封面无移除入口，无上传、移除与保存入口', async ({ page }) => {
@@ -207,11 +248,13 @@ test('非 EDITING 草稿只读：已有封面无移除入口，无上传、移�
   const api = createFakeAuthoringApi({
     detail: detailFixture({
       state: 'SUBMITTED_LOCKED',
+      cover_asset_id: coverId,
+      cover_url: TEST_IMAGE_URL,
       nodes: [nodeFixture({ media_asset_ids: [coverId] })],
     }),
     initialMedia: [cleanMedia(coverId)],
   })
-  await openAuthoringDraft(page, api, { stashedCoverAssetId: coverId })
+  await openAuthoringDraft(page, api)
 
   await expect(page.locator('.locked')).toHaveText('审核中：已提交审核，不能再改')
   await expect(page.getByAltText('路线封面')).toBeVisible()
@@ -226,7 +269,8 @@ test('非 EDITING 草稿只读：已有封面无移除入口，无上传、移�
   await expect(page.locator('.save-row')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '保存基本信息', exact: true })).toHaveCount(0)
   await expect(page.locator('#meta-title')).toBeDisabled()
-  expectNoMediaMutations(api)
+  expect(api.calls.filter((call) => call.method === 'PATCH')).toHaveLength(0)
+  expectNoMediaDeletes(api)
 })
 
 test('实拍图网格：375px 两列，桌面四列', async ({ page }) => {
@@ -244,7 +288,7 @@ test('实拍图网格：375px 两列，桌面四列', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await expect.poll(() => columnCount(grid)).toBe(2)
   await expect(grid.locator('.node-media-item')).toHaveCount(4)
-  expectNoMediaMutations(api)
+  expectNoMediaDeletes(api)
 })
 
 test('412 冲突后保留本地新上传媒体 ID 并提示合并，再次保存使用新锁版本', async ({ page }) => {
@@ -295,5 +339,5 @@ test('412 冲突后保留本地新上传媒体 ID 并提示合并，再次保存
   expect(api.draftSnapshot().lock_version).toBe(7)
   expect(api.draftSnapshot().nodes?.[0]?.media_asset_ids).toEqual([uploadedId])
   await expect(page.getByAltText(nodeMediaAlt(uploadedId))).toBeVisible()
-  expectNoMediaMutations(api)
+  expectNoMediaDeletes(api)
 })

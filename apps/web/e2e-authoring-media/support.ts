@@ -13,6 +13,7 @@ export interface ApiCall {
   method: string
   path: string
   ifMatch: string | null
+  idempotencyKey: string | null
   body: unknown
 }
 
@@ -55,9 +56,6 @@ export function uploadedMediaId(index: number): string {
 export function nodeMediaAlt(mediaId: string): string {
   return `节点实拍图 #${mediaId.slice(0, 6)}`
 }
-export const COVER_STAGED_NOTICE =
-  '封面已安全上传并暂存本地，待后端封面字段合入后随草稿云端同步'
-
 const TEST_IMAGE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="#2563eb"/></svg>'
 // 仅用于浏览器预览与断言的内联图，不是对象存储签名 URL 的模拟。
@@ -169,8 +167,8 @@ function fulfillJson(route: Route, status: number, payload: unknown): Promise<vo
   })
 }
 
-function errorEnvelope(code: string, message: string) {
-  return { error: { code, message } }
+function errorEnvelope(code: string, message: string, details?: unknown[]) {
+  return { error: { code, message, ...(details ? { details } : {}) } }
 }
 
 export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAuthoringApi {
@@ -204,6 +202,192 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
 
   function draftSnapshot(): DraftDetail {
     return { ...clone(draft), lock_version: lockVersion, nodes: clone(nodes) }
+  }
+
+  function draftOut(): Schemas['RouteDraft'] {
+    const snapshot = draftSnapshot()
+    return {
+      id: snapshot.id,
+      route_id: snapshot.route_id,
+      title: snapshot.title,
+      summary: snapshot.summary,
+      cover_asset_id: snapshot.cover_asset_id,
+      cover_url: snapshot.cover_url,
+      theme_tags: snapshot.theme_tags,
+      duration_minutes: snapshot.duration_minutes,
+      audience: snapshot.audience,
+      state: snapshot.state,
+      lock_version: snapshot.lock_version,
+      base_version_id: snapshot.base_version_id,
+      updated_at: snapshot.updated_at,
+    }
+  }
+
+  async function handleDraftPatch(
+    route: Route,
+    body: unknown,
+    ifMatch: string | null,
+  ): Promise<void> {
+    if (draft.state !== 'EDITING') {
+      await fulfillJson(
+        route,
+        409,
+        errorEnvelope('DRAFT_NOT_EDITABLE', '草稿已提交或已归档，不能再修改；需要改请新建草稿'),
+      )
+      return
+    }
+    if (!ifMatch) {
+      await fulfillJson(
+        route,
+        422,
+        errorEnvelope('VALIDATION_ERROR', '参数校验未通过：If-Match（缺少必填字段）', [
+          { field: 'If-Match', reason: '缺少必填字段' },
+        ]),
+      )
+      return
+    }
+    if (!/^\d+$/.test(ifMatch)) {
+      await fulfillJson(
+        route,
+        422,
+        errorEnvelope('VALIDATION_ERROR', '参数校验未通过：If-Match（不是有效的整数）', [
+          { field: 'If-Match', reason: '不是有效的整数' },
+        ]),
+      )
+      return
+    }
+    if (Number(ifMatch) !== lockVersion) {
+      await fulfillJson(
+        route,
+        412,
+        errorEnvelope('STALE_DRAFT_VERSION', '草稿已被其他窗口修改，请刷新后再改', [
+          { field: 'If-Match', reason: 'lock_version 已变化' },
+        ]),
+      )
+      return
+    }
+    if (!isRecord(body)) {
+      await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'PATCH 请求体格式错误'))
+      return
+    }
+    const allowedKeys = new Set([
+      'title',
+      'summary',
+      'cover_asset_id',
+      'theme_tags',
+      'duration_minutes',
+      'audience',
+    ])
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+      await fulfillJson(
+        route,
+        422,
+        errorEnvelope('VALIDATION_ERROR', 'PATCH 请求包含未知字段'),
+      )
+      return
+    }
+
+    const patch: {
+      title?: string
+      summary?: string | null
+      theme_tags?: string[]
+      duration_minutes?: number | null
+      audience?: DraftDetail['audience']
+    } = {}
+    if ('title' in body) {
+      if (typeof body.title !== 'string' || !body.title.trim()) {
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', '标题不能为空'))
+        return
+      }
+      patch.title = body.title.trim()
+    }
+    if ('summary' in body) {
+      if (body.summary !== null && typeof body.summary !== 'string') {
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'summary 格式错误'))
+        return
+      }
+      patch.summary = body.summary as string | null
+    }
+    if ('theme_tags' in body) {
+      if (
+        !Array.isArray(body.theme_tags) ||
+        !body.theme_tags.every((tag) => typeof tag === 'string')
+      ) {
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'theme_tags 格式错误'))
+        return
+      }
+      patch.theme_tags = body.theme_tags as string[]
+    }
+    if ('duration_minutes' in body) {
+      const duration = body.duration_minutes
+      if (
+        duration !== null &&
+        (typeof duration !== 'number' ||
+          !Number.isInteger(duration) ||
+          duration < 0 ||
+          duration > 1440)
+      ) {
+        await fulfillJson(
+          route,
+          422,
+          errorEnvelope('VALIDATION_ERROR', 'duration_minutes 格式错误'),
+        )
+        return
+      }
+      patch.duration_minutes = duration as number | null
+    }
+    if ('audience' in body) {
+      if (
+        !Array.isArray(body.audience) ||
+        !body.audience.every((member) => typeof member === 'string')
+      ) {
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'audience 格式错误'))
+        return
+      }
+      patch.audience = body.audience as DraftDetail['audience']
+    }
+
+    let hasCoverUpdate = false
+    let nextCover: string | null = null
+    if ('cover_asset_id' in body) {
+      const coverId = body.cover_asset_id
+      if (coverId !== null && typeof coverId !== 'string') {
+        await fulfillJson(
+          route,
+          422,
+          errorEnvelope('VALIDATION_ERROR', 'cover_asset_id 必须是媒体 UUID 或 null'),
+        )
+        return
+      }
+      if (coverId !== null && !isKnownClean(coverId)) {
+        await fulfillJson(
+          route,
+          422,
+          errorEnvelope('VALIDATION_ERROR', '封面引用的媒体不可用', [
+            {
+              field: 'cover_asset_id',
+              reason: '媒体不存在、尚未通过扫描，或无权引用',
+            },
+          ]),
+        )
+        return
+      }
+      hasCoverUpdate = true
+      nextCover = coverId
+    }
+
+    if (patch.title !== undefined) draft.title = patch.title
+    if ('summary' in patch) draft.summary = patch.summary ?? null
+    if (patch.theme_tags !== undefined) draft.theme_tags = patch.theme_tags
+    if ('duration_minutes' in patch) draft.duration_minutes = patch.duration_minutes ?? null
+    if (patch.audience !== undefined) draft.audience = patch.audience
+    if (hasCoverUpdate) {
+      draft.cover_asset_id = nextCover
+      draft.cover_url = nextCover === null ? null : (mediaAssetFor(nextCover)?.url ?? null)
+    }
+    lockVersion += 1
+    draft.updated_at = new Date().toISOString()
+    await fulfillJson(route, 200, draftOut())
   }
 
   function responseNode(input: unknown, index: number, previous: DraftNodes): DraftNode {
@@ -263,8 +447,10 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
     const method = request.method().toUpperCase()
     const headers = request.headers()
     const ifMatch = headers['if-match'] ?? null
+    const rawIdempotencyKey = headers['idempotency-key']
+    const idempotencyKey = rawIdempotencyKey?.trim() ?? ''
     const body = parseRequestBody(request)
-    calls.push({ method, path, ifMatch, body })
+    calls.push({ method, path, ifMatch, idempotencyKey: idempotencyKey || null, body })
 
     const uploadMatch = /^\/e2e-uploads\/([^/]+)$/.exec(path)
     if (uploadMatch) {
@@ -287,9 +473,27 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
       await fulfillJson(route, 401, errorEnvelope('UNAUTHORIZED', '缺少 Bearer Authorization'))
       return
     }
-    if (method !== 'GET' && !headers['idempotency-key']?.trim()) {
-      await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', '写操作缺少 Idempotency-Key'))
-      return
+    if (method !== 'GET') {
+      if (rawIdempotencyKey === undefined) {
+        await fulfillJson(
+          route,
+          422,
+          errorEnvelope('VALIDATION_ERROR', '参数校验未通过：Idempotency-Key（缺少必填字段）', [
+            { field: 'Idempotency-Key', reason: '缺少必填字段' },
+          ]),
+        )
+        return
+      }
+      if (idempotencyKey.length < 8 || idempotencyKey.length > 64) {
+        await fulfillJson(
+          route,
+          422,
+          errorEnvelope('VALIDATION_ERROR', 'Idempotency-Key 长度必须是 8-64 个字符', [
+            { field: 'Idempotency-Key', reason: '长度必须是 8-64' },
+          ]),
+        )
+        return
+      }
     }
 
     if (path === '/route-drafts') {
@@ -302,11 +506,15 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
     }
 
     if (path === `/route-drafts/${draftId}`) {
-      if (method !== 'GET') {
-        await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 GET'))
+      if (method === 'GET') {
+        await fulfillJson(route, 200, draftSnapshot())
         return
       }
-      await fulfillJson(route, 200, draftSnapshot())
+      if (method === 'PATCH') {
+        await handleDraftPatch(route, body, ifMatch)
+        return
+      }
+      await fulfillJson(route, 405, errorEnvelope('METHOD_NOT_ALLOWED', '仅支持 GET/PATCH'))
       return
     }
 
@@ -501,40 +709,19 @@ export async function waitForHeldScan(api: FakeAuthoringApi, mediaId: string): P
   await expect.poll(() => api.heldScanResponses(mediaId)).toBeGreaterThan(0)
 }
 
-export async function openAuthoringDraft(
-  page: Page,
-  api: FakeAuthoringApi,
-  options: { stashedCoverAssetId?: string } = {},
-): Promise<void> {
-  await page.addInitScript(
-    (input) => {
-      window.localStorage.setItem(
-        'cw_user',
-        JSON.stringify({
-          id: '00000000-0000-4000-8000-000000000006',
-          username: 'u06-author',
-          role: 'user',
-        }),
-      )
-      window.localStorage.setItem('cw_token', 'u06-access-token')
-      window.localStorage.setItem('cw_refresh_token', 'u06-refresh-token')
-      if (input.coverAssetId) {
-        window.localStorage.setItem(
-          `cw_draft_cover:${input.draftId}`,
-          JSON.stringify({
-            asset_id: input.coverAssetId,
-            url: input.coverUrl,
-            source: 'legacy',
-          }),
-        )
-      }
-    },
-    {
-      draftId: api.draftId,
-      coverAssetId: options.stashedCoverAssetId ?? '',
-      coverUrl: TEST_IMAGE_URL,
-    },
-  )
+export async function openAuthoringDraft(page: Page, api: FakeAuthoringApi): Promise<void> {
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      'cw_user',
+      JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000006',
+        username: 'u06-author',
+        role: 'user',
+      }),
+    )
+    window.localStorage.setItem('cw_token', 'u06-access-token')
+    window.localStorage.setItem('cw_refresh_token', 'u06-refresh-token')
+  })
   await api.attach(page)
   await page.goto('/authoring/' + api.draftId)
   await expect(page.getByRole('heading', { name: '创作路线' })).toBeVisible()
@@ -553,35 +740,16 @@ export function mediaCalls(api: FakeAuthoringApi): ApiCall[] {
   return api.calls.filter((call) => call.path.startsWith('/media/'))
 }
 
-export function expectNoMediaMutations(api: FakeAuthoringApi): void {
-  expect(api.calls.filter((call) => call.method === 'PATCH')).toHaveLength(0)
+export function expectNoMediaDeletes(api: FakeAuthoringApi): void {
   expect(
     api.calls.filter((call) => call.method === 'DELETE' && call.path.startsWith('/media/')),
   ).toHaveLength(0)
 }
 
-export async function readStashedCover(
-  page: Page,
-  draftId: string,
-): Promise<{ asset_id?: string; url?: string } | null> {
-  const raw = await page.evaluate(
-    (key) => window.localStorage.getItem(key),
-    `cw_draft_cover:${draftId}`,
-  )
-  if (!raw) return null
-  return JSON.parse(raw) as { asset_id?: string; url?: string } | null
-}
-
-export async function expectStashedCover(
-  page: Page,
-  draftId: string,
-  expectedAssetId: string | null,
-): Promise<void> {
-  const stash = await readStashedCover(page, draftId)
-  if (expectedAssetId === null) {
-    expect(stash).toBeNull()
-    return
-  }
-  expect(stash?.asset_id).toBe(expectedAssetId)
-  expect(stash?.url).toContain('data:image/')
+export async function expectCoverStashCleared(page: Page, draftId: string): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate((key) => window.localStorage.getItem(key), `cw_draft_cover:${draftId}`),
+    )
+    .toBeNull()
 }
