@@ -100,6 +100,13 @@ const state = {
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
   plans: new Map<string, MockPlanDetail>(),
+  // 种子时间固定，首页排序测试才可复现；发布时由 publish 写成真实 nowIso。
+  routePublishedAt: new Map<string, string>(
+    ROUTES.map((route, index) => [
+      route.id,
+      new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    ]),
+  ),
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -191,6 +198,100 @@ function filteredRoutes(query: URLSearchParams): RouteSummary[] {
     }
     return true
   })
+}
+
+
+/* ---------------- 首页聚合（与 B-12 GET /home 同一口径） ---------------- */
+
+const MOCK_HOME_CITY_ALIASES = new Set(['changsha', '长沙', '长沙市'])
+
+interface MockTopicDefinition {
+  readonly id: string
+  readonly title: string
+  readonly tags: readonly string[]
+  readonly theme: string
+  readonly fallback?: string
+}
+
+const MOCK_HOME_TOPIC_DEFINITIONS: readonly MockTopicDefinition[] = [
+  { id: 'shuyuan', title: '书院与文脉', tags: ['书院', '历史', '教育'], theme: '书院', fallback: '历史' },
+  { id: 'jiangjing', title: '江景与傍晚', tags: ['江景', '散步', '夜景'], theme: '江景' },
+  { id: 'shijing', title: '市井与老街', tags: ['街巷', '市井', '古建'], theme: '街巷' },
+  { id: 'bowuguan', title: '室内半日', tags: ['博物馆', '历史'], theme: '博物馆' },
+  { id: 'qinzi', title: '亲子同行', tags: ['亲子', '博物馆', '教育'], theme: '亲子' },
+  { id: 'yeshi', title: '夜晚路线', tags: ['夜景', '市井', '街巷'], theme: '夜景' },
+]
+
+export function buildMockHome(
+  query: URLSearchParams,
+  routes: RouteSummary[] = state.routes,
+  publishedAt: ReadonlyMap<string, string> = state.routePublishedAt,
+): Schemas['HomeResponse'] {
+  const city = (query.get('city') ?? '').trim()
+  if (city && !MOCK_HOME_CITY_ALIASES.has(city.toLowerCase())) {
+    return { featured_official: [], trending_community: [], themes: [], topics: [] }
+  }
+
+  const publishedOf = (route: RouteSummary): string => publishedAt.get(route.id) ?? ''
+  const descending = (a: string, b: string): number => (a < b ? 1 : a > b ? -1 : 0)
+  const byRank = (a: RouteSummary, b: RouteSummary) =>
+    (b.favorite_count ?? 0) - (a.favorite_count ?? 0) ||
+    descending(publishedOf(a), publishedOf(b)) ||
+    descending(a.id, b.id)
+  const featuredOfficial = routes
+    .filter((route) => route.channel === 'official')
+    .sort(byRank)
+    .slice(0, 6)
+  const trendingCommunity = routes
+    .filter((route) => route.channel === 'user')
+    .sort(byRank)
+    .slice(0, 6)
+
+  const counts = new Map<string, number>()
+  const rowTags = new Map<RouteSummary, Set<string>>()
+  for (const route of routes) {
+    const tags = new Set(
+      (route.theme_tags ?? []).map((tag) => tag.trim()).filter((tag) => tag.length > 0),
+    )
+    rowTags.set(route, tags)
+    for (const tag of tags) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+  }
+  const themes: Schemas['HomeTheme'][] = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, 12)
+    .map(([tag, route_count]) => ({ tag, route_count }))
+
+  const topics: Schemas['HomeTopic'][] = []
+  for (const definition of MOCK_HOME_TOPIC_DEFINITIONS) {
+    const matching = new Set(definition.tags)
+    const route_count = [...rowTags.values()].filter((tags) =>
+      [...tags].some((tag) => matching.has(tag)),
+    ).length
+    if (route_count < 1) continue
+    let theme: string = definition.theme
+    if (!counts.has(theme)) {
+      if (definition.fallback && counts.has(definition.fallback)) {
+        theme = definition.fallback
+      } else {
+        theme = definition.tags.find((tag) => counts.has(tag)) ?? theme
+      }
+    }
+    topics.push({
+      id: definition.id,
+      title: definition.title,
+      subtitle: `${definition.tags.join(' · ')}　共 ${route_count} 条`,
+      theme,
+      route_count,
+    })
+  }
+  topics.sort((a, b) => b.route_count - a.route_count)
+
+  return {
+    featured_official: featuredOfficial,
+    trending_community: trendingCommunity,
+    themes,
+    topics: topics.slice(0, 5),
+  }
 }
 
 /* ---------------- 路由表 ---------------- */
@@ -305,6 +406,8 @@ const table: Array<[string, string, Handler]> = [
     const next = offset + limit < all.length ? String(offset + limit) : null
     return { items, next_cursor: next }
   }],
+
+  ['GET', '/home', ({ query }) => buildMockHome(query)],
 
   ['GET', '/routes/:route_id', ({ user }, params) => {
     const detail = buildRouteDetail(params.route_id)
@@ -555,6 +658,8 @@ const table: Array<[string, string, Handler]> = [
     }
     const routeId = submission.route_id ?? makeId('r')
     submission.route_id = routeId
+    const publishedAt = nowIso()
+    state.routePublishedAt.set(routeId, publishedAt)
     const draftId = state.submissionDrafts.get(submission.id)
     const draft = draftId ? findDraft(draftId) : undefined
     if (draft) {
@@ -582,7 +687,7 @@ const table: Array<[string, string, Handler]> = [
       version_id: submission.version_id ?? makeId('v'),
       content_hash: submission.content_hash ?? 'mock-hash',
       state: 'PUBLISHED',
-      published_at: nowIso(),
+      published_at: publishedAt,
       unpublished_reason: null,
     }
   }],
@@ -811,6 +916,10 @@ function match(pattern: string, pathname: string): Record<string, string> | null
     if (segment !== got[i]) return null
   }
   return params
+}
+
+export function mockRoutePublishedAt(routeId: string): string | undefined {
+  return state.routePublishedAt.get(routeId)
 }
 
 export async function handleMock<T>(

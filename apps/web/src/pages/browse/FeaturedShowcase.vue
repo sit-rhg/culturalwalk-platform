@@ -8,8 +8,7 @@ import { costText, durationLabel } from '@/shared/format'
 import Icon from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 import { MARQUEE_SPOTS, buildQuickThemes, loadShowcaseData, pickFeatured } from './featured'
-import type { HomeTheme } from './featured'
-import type { HomeTopic } from './topics'
+import type { HomeTheme, HomeTopic } from './featured'
 
 const props = defineProps<{
   fallback: Schemas['RouteSummary'][]
@@ -129,24 +128,34 @@ watch(
   },
 )
 
+let loadController: AbortController | null = null
+
 onMounted(async () => {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     reduceMotion.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   }
+  const controller = new AbortController()
+  loadController = controller
   try {
-    const data = await loadShowcaseData()
+    const data = await loadShowcaseData({ signal: controller.signal })
+    if (controller.signal.aborted) return
     officialPool.value = data.featured_official
     themeCounts.value = data.themes
     curatedTopics.value = data.topics
   } catch {
+    if (controller.signal.aborted) return
     officialPool.value = []
   } finally {
-    loadingOfficial.value = false
-    startTimer()
+    if (!controller.signal.aborted) {
+      loadingOfficial.value = false
+      startTimer()
+    }
   }
 })
 
 onBeforeUnmount(() => {
+  loadController?.abort()
+  loadController = null
   stopTimer()
   if (rafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(rafId)
