@@ -12,15 +12,16 @@ export interface PlanEditUndoEntry {
   label: string
 }
 
-function placeIdsOf(items: PlanDayItem[] | undefined): string[] | null {
-  if (!items || items.length === 0) return null
-  const ids: string[] = []
-  for (const item of items) {
+export function hasUnresolvedStops(items: PlanDayItem[] | undefined): boolean {
+  return (items ?? []).some((item) => {
     const id = item.place?.id
-    if (item.place_missing || typeof id !== 'string' || id.length === 0) return null
-    ids.push(id)
-  }
-  return ids
+    return item.place_missing || typeof id !== 'string' || id.length === 0
+  })
+}
+
+function placeIdsOf(items: PlanDayItem[] | undefined): string[] | null {
+  if (!items || items.length === 0 || hasUnresolvedStops(items)) return null
+  return items.map((item) => item.place!.id)
 }
 
 /** 返回交换后的 place_ids 新数组；边界或数据不完整时返回 null，由调用方拦截。 */
@@ -50,6 +51,56 @@ export function computeRemovedPlaceIds(
   if (!ids) return null
   ids.splice(idx, 1)
   return ids.length >= 1 ? ids : null
+}
+
+export type StopEditAction = 'up' | 'down' | 'remove'
+
+export interface StopEditBlockState {
+  converting: boolean
+  draftId: string
+  reorderingDay: number | null
+  dayLength: number
+  index: number
+  hasMissingPlace: boolean
+}
+
+const MISSING_PLACE_EDIT_ERROR = '当天有地点待核实，暂时不能调整'
+
+/** 返回按钮不可用的可读原因；空串表示可以编辑。 */
+export function stopEditBlockReason(state: StopEditBlockState, action: StopEditAction): string {
+  if (state.converting) return '正在转成草稿，暂时不能调整'
+  if (state.draftId !== '') return '已转成草稿，不能再调整行程'
+  if (state.reorderingDay !== null) return '正在保存修改，请稍候'
+  if (state.hasMissingPlace) return MISSING_PLACE_EDIT_ERROR
+  if (action === 'up' && state.index === 0) return '已经是第一站'
+  if (action === 'down' && state.index >= state.dayLength - 1) return '已经是最后一站'
+  if (action === 'remove' && state.dayLength <= 1) return '每天至少保留 1 站'
+  return ''
+}
+
+export function stopActionAriaLabel(actionLabel: string, placeName: string, disabledReason = ''): string {
+  return disabledReason ? `${actionLabel} ${placeName}（${disabledReason}）` : `${actionLabel} ${placeName}`
+}
+
+export interface UndoBlockState {
+  converting: boolean
+  draftId: string
+  reorderingDay: number | null
+  canUndo: boolean
+}
+
+export function undoBlockReason(state: UndoBlockState): string {
+  if (state.converting) return '正在转成草稿，暂时不能撤销'
+  if (state.draftId !== '') return '已转成草稿，不能再撤销修改'
+  if (state.reorderingDay !== null) return '正在保存修改，请稍候'
+  if (!state.canUndo) return '还没有可撤销的操作'
+  return ''
+}
+
+export function undoActionAriaLabel(state: UndoBlockState, undoLabel: string): string {
+  const reason = undoBlockReason(state)
+  if (reason) return `撤销上一步（${reason}）`
+  return undoLabel ? `撤销上一步：${undoLabel}` : '撤销上一步'
 }
 
 export interface PlanEditHistory {
@@ -95,6 +146,8 @@ export interface PlanDayEditorDeps {
   ) => Promise<PlanDetail>
   newKey?: () => string
   historyLimit?: number
+  /** 转草稿在途或已生成草稿后，编辑与撤销都必须停止。 */
+  canEdit?: () => boolean
 }
 
 export interface PlanDayEditor {
@@ -144,6 +197,7 @@ export function createPlanDayEditor(deps: PlanDayEditorDeps): PlanDayEditor {
   function editable(): PlanDetail | null {
     const plan = deps.getPlan()
     if (!plan || plan.state !== 'READY' || reorderingDay.value !== null) return null
+    if (deps.canEdit && !deps.canEdit()) return null
     return plan
   }
 
@@ -178,18 +232,26 @@ export function createPlanDayEditor(deps: PlanDayEditorDeps): PlanDayEditor {
   }
 
   async function moveStop(dayIndex: number, items: PlanDayItem[] | undefined, index: number, delta: number): Promise<void> {
-    if (!editable()) return
+    if (!editable() || !items) return
+    if (hasUnresolvedStops(items)) {
+      editError.value = MISSING_PLACE_EDIT_ERROR
+      return
+    }
     const nextIds = computeReorderedPlaceIds(items, index, delta)
-    if (!nextIds || !items) return
+    if (!nextIds) return
     const prevIds = items.map((item) => item.place?.id ?? '')
     const name = items[index]?.place?.name ?? '站点'
     await commit(dayIndex, nextIds, prevIds, `${delta < 0 ? '上移' : '下移'} ${name}`, true)
   }
 
   async function removeStop(dayIndex: number, items: PlanDayItem[] | undefined, index: number): Promise<void> {
-    if (!editable()) return
+    if (!editable() || !items) return
+    if (hasUnresolvedStops(items)) {
+      editError.value = MISSING_PLACE_EDIT_ERROR
+      return
+    }
     const nextIds = computeRemovedPlaceIds(items, index)
-    if (!nextIds || !items) return
+    if (!nextIds) return
     const prevIds = items.map((item) => item.place?.id ?? '')
     const name = items[index]?.place?.name ?? '站点'
     await commit(dayIndex, nextIds, prevIds, `删除 ${name}`, true)
