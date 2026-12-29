@@ -293,3 +293,26 @@ def test_d15_core_landmarks_have_exact_parseable_ticket_prices(
         if q.max_cents is not None and q.max_cents > 20000
     ]
     assert absurd == [], f"存在疑似量词误解析出的异常高票价：{absurd}"
+
+
+def test_calibrated_core_landmarks_match_gcj02_positions(places: list[SeedPlace]) -> None:
+    """防止种子坐标误填为 GCJ-02 导致二次偏移或粗估坐标漂移数百米～数公里（P-115）。"""
+    from app.adapters.geo import haversine_meters, wgs84_to_gcj02
+
+    by_slug = {p.slug: p for p in places}
+    # 经高德官方 POI 核验的代表性地标 GCJ-02 真值坐标
+    expected_gcj02 = {
+        "changsha-museum": (28.241937, 112.980747),
+        "changsha-library": (28.240302, 112.979094),
+        "taiping-street": (28.193572, 112.972074),
+        "dufu-pavilion": (28.184442, 112.968624),
+        "kaifu-temple": (28.224354, 112.978316),
+        "aiwan-pavilion": (28.180444, 112.937563),
+        "orange-isle": (28.196502, 112.963077),
+        "liushaoqi-residence": (28.037272, 112.649419),
+    }
+    for slug, (exp_lat, exp_lon) in expected_gcj02.items():
+        p = by_slug[slug]
+        got_lat, got_lon = wgs84_to_gcj02(float(p.lat), float(p.lon))
+        dist = haversine_meters(got_lat, got_lon, exp_lat, exp_lon)
+        assert dist < 50.0, f"{slug} 转换至 GCJ-02 后偏离高德真实位置 {dist:.1f}m"

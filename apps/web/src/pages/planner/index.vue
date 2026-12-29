@@ -27,6 +27,7 @@ import Icon, { type IconName } from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
 import PlannerForm from '@/modules/planner-form/index.vue'
+import { preloadAmap } from '@/modules/route-map/amap-loader'
 import RouteMap from '@/pages/route-detail/RouteMap.vue'
 import { buildPlanDayPins, extractDayPolylines } from '@/pages/route-detail/logic'
 import {
@@ -584,6 +585,8 @@ function backToForm(): void {
 }
 
 onMounted(() => {
+  // 填表或等待 AI 生成期间提前静默预热高德 SDK，出结果时直接零延迟渲染真地图
+  void preloadAmap()
   if (isLoggedIn.value) {
     void loadSavedPlans()
     const queryPlanId = typeof route.query.planId === 'string' ? route.query.planId : ''

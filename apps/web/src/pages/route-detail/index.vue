@@ -8,6 +8,7 @@ import { fetchRouteDetail, setRouteFavorite } from '@/api/endpoints'
 import CommentThread from '@/modules/comment-thread/index.vue'
 import PlaceQaDrawer from '@/modules/place-qa/PlaceQaDrawer.vue'
 import RouteCover from '@/modules/route-cover/index.vue'
+import { preloadAmap } from '@/modules/route-map/amap-loader'
 import ForkConfirmModal from '@/modules/route-fork/ForkConfirmModal.vue'
 import { forkActionLabel, useForkRoute } from '@/modules/route-fork/use-fork-route'
 import { ApiError } from '@/shared/api'
@@ -103,7 +104,11 @@ async function load(): Promise<void> {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  // 与路线详情请求并行预热高德 SDK，减少详情页首次地图等待
+  void preloadAmap()
+  void load()
+})
 watch(routeId, load)
 
 const days = computed(() =>

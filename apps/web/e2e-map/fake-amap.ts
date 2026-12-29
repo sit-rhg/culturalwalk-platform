@@ -6,6 +6,7 @@ export interface AmapLog {
   mapInits: {
     center: [number, number]
     zoom: number | null
+    scrollWheel: boolean | null
     viewMode: string | null
     containerClass: string
   }[]
@@ -29,6 +30,8 @@ export interface AmapLog {
     total: number
   }[]
   panTos: [number, number][]
+  panBys: [number, number, number | null][]
+  zooms: number[]
   destroyCount: number
   liveMarkers: {
     id: number
@@ -52,6 +55,7 @@ export async function installFakeAmap(page: Page): Promise<void> {
       mapInits: [] as {
         center: [number, number]
         zoom: number | null
+        scrollWheel: boolean | null
         viewMode: string | null
         containerClass: string
       }[],
@@ -71,6 +75,8 @@ export async function installFakeAmap(page: Page): Promise<void> {
       markerClicks: [] as string[],
       fitViews: [] as { markerCount: number; lineCount: number; total: number }[],
       panTos: [] as [number, number][],
+      panBys: [] as [number, number, number | null][],
+      zooms: [] as number[],
       destroyCount: 0,
       liveMarkers: [] as { id: number; title: string; lon: number; lat: number }[],
       livePolylines: [] as { id: number; path: [number, number][] }[],
@@ -237,18 +243,21 @@ export async function installFakeAmap(page: Page): Promise<void> {
     class FakeMap {
       container: HTMLElement
       options: any
+      currentZoom: number
       markers = new Set<FakeMarker>()
       lines = new Set<FakePolyline>()
 
       constructor(container: HTMLElement, options: any) {
         this.container = container
         this.options = options
+        this.currentZoom = typeof options?.zoom === 'number' ? options.zoom : 13
         container.style.position = 'relative'
         container.replaceChildren()
         const center = toPair(options?.center)
         log.mapInits.push({
           center: [center[0], center[1]],
           zoom: options?.zoom ?? null,
+          scrollWheel: typeof options?.scrollWheel === 'boolean' ? options.scrollWheel : null,
           viewMode: options?.viewMode ?? null,
           containerClass: typeof container.className === 'string' ? container.className : '',
         })
@@ -264,6 +273,19 @@ export async function installFakeAmap(page: Page): Promise<void> {
       panTo(target: any): void {
         const pair = toPair(target)
         log.panTos.push([pair[0], pair[1]])
+      }
+
+      panBy(x: number, y: number, duration?: number): void {
+        log.panBys.push([Number(x), Number(y), typeof duration === 'number' ? duration : null])
+      }
+
+      getZoom(): number {
+        return this.currentZoom
+      }
+
+      setZoom(next: number): void {
+        this.currentZoom = Number(next)
+        log.zooms.push(this.currentZoom)
       }
 
       destroy(): void {

@@ -35,6 +35,7 @@ test('注入假 AMap：初始化、点位/折线、激活 panTo、marker 点击�
   expect(log.mapInits[0]).toMatchObject({
     center: GCJ.yuelu,
     zoom: 13,
+    scrollWheel: false,
     viewMode: '2D',
     containerClass: 'amap-map',
   })
@@ -79,6 +80,19 @@ test('注入假 AMap：初始化、点位/折线、激活 panTo、marker 点击�
     .poll(async () => (await readAmapLog(page)).panTos.at(-1))
     .toEqual(GCJ.juzi)
   await expect(page.locator('.amap-map .route-pin.is-active')).toHaveText('3')
+
+  // 触控板双指滑动（无 ctrlKey）平移地图而非缩放；双指捏合（ctrlKey=true）缩放地图
+  await page.locator('.amap-map').evaluate((el) => {
+    el.dispatchEvent(
+      new WheelEvent('wheel', { deltaX: 18, deltaY: -24, ctrlKey: false, cancelable: true }),
+    )
+    el.dispatchEvent(
+      new WheelEvent('wheel', { deltaX: 0, deltaY: -50, ctrlKey: true, cancelable: true }),
+    )
+  })
+  const afterWheel = await readAmapLog(page)
+  expect(afterWheel.panBys).toEqual([[-18, 24, 0]])
+  expect(afterWheel.zooms).toEqual([13.5])
 
   // 站内跳到登录页使 RouteMap 卸载，验证 clearOverlays + map.destroy
   await page.locator('a.login-pill').click()

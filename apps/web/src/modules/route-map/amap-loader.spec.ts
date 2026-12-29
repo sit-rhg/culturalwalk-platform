@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AMAP_LOAD_TIMEOUT_MS,
   AMAP_SCRIPT_BASE,
+  getLoadedAmap,
   loadAmap,
+  preloadAmap,
   resetAmapLoaderForTest,
   type AmapNamespace,
   type AmapScriptCallbacks,
@@ -265,5 +267,25 @@ describe('amap-loader', () => {
     await expect(pending).resolves.toBeNull()
     expect(script.removed).toBe(true)
     expect(script.onload).toBeNull()
+  })
+
+  it('getLoadedAmap 与 preloadAmap：无 Key 零请求，有 Key 复用单例并同步可读', async () => {
+    const { scripts, inject } = makeInjector()
+    const win: { AMap?: AmapNamespace } = {}
+    const doc = {} as Document
+
+    expect(getLoadedAmap(win)).toBeNull()
+    await expect(preloadAmap({ key: '', inject, win, doc })).resolves.toBeNull()
+    expect(scripts).toHaveLength(0)
+
+    const pre = preloadAmap({ key: 'k', inject, win, doc, timeoutMs: 1000 })
+    const second = loadAmap({ key: 'k', inject, win, doc, timeoutMs: 1000 })
+    expect(scripts).toHaveLength(1)
+
+    win.AMap = fakeAMap
+    scripts[0].callbacks.onLoad()
+    await expect(pre).resolves.toBe(fakeAMap)
+    await expect(second).resolves.toBe(fakeAMap)
+    expect(getLoadedAmap(win)).toBe(fakeAMap)
   })
 })
