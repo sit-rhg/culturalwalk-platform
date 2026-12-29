@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from app.adapters.geo import FakeMapProvider
@@ -32,6 +32,7 @@ from app.modules.planner.pricing import (
     summarize,
 )
 from app.modules.planner.spatial import (
+    _order_cost_meters,
     build_spatial_skeleton,
     choose_leg_mode,
     path_distance_meters,
@@ -257,18 +258,51 @@ def _candidate_list_strategy(
     stops=_candidate_list_strategy(min_size=0, max_size=10, allow_missing_coords=False),
     anchor=st.one_of(st.none(), st.tuples(_CHANGSHA_LAT, _CHANGSHA_LON)),
 )
+@example(
+    stops=[
+        _make_geo_candidate(0, 28.2020, 112.9420),
+        _make_geo_candidate(1, 28.1920, 112.9760),
+        _make_geo_candidate(2, 28.1800, 112.9410),
+    ],
+    anchor=None,
+)
 def test_hypothesis_two_opt_never_worsens_and_is_idempotent(
     stops: list[Candidate],
     anchor: tuple[float, float] | None,
 ) -> None:
+    """对齐 #315：2-opt 优化含跨湘江惩罚的 `_order_cost_meters`，必须单调不劣化且幂等。"""
     optimized = two_opt_open_path(stops, anchor=anchor)
     assert len(optimized) == len(stops)
     assert {c.place_id for c in optimized} == {c.place_id for c in stops}
-    before_m = path_distance_meters(stops, anchor=anchor)
-    after_m = path_distance_meters(optimized, anchor=anchor)
-    assert after_m <= before_m + 1e-6
+    before_cost = _order_cost_meters(stops, anchor=anchor)
+    after_cost = _order_cost_meters(optimized, anchor=anchor)
+    assert after_cost <= before_cost + 1e-6
     second_pass = two_opt_open_path(optimized, anchor=anchor)
     assert [c.place_id for c in second_pass] == [c.place_id for c in optimized]
+
+
+_EAST_BANK_LON = st.floats(
+    min_value=112.985, max_value=113.20, allow_nan=False, allow_infinity=False
+)
+
+
+@settings(max_examples=80, deadline=None)
+@given(
+    coords=st.lists(st.tuples(_CHANGSHA_LAT, _EAST_BANK_LON), min_size=0, max_size=8),
+    anchor=st.one_of(st.none(), st.tuples(_CHANGSHA_LAT, _EAST_BANK_LON)),
+)
+def test_hypothesis_two_opt_same_bank_never_worsens_pure_distance(
+    coords: list[tuple[float, float]],
+    anchor: tuple[float, float] | None,
+) -> None:
+    """纯同岸点集（跨江次数恒为 0）下，2-opt 必须对纯球面距离 `path_distance_meters` 单调不劣化。"""
+    stops = [_make_geo_candidate(idx, lat, lon) for idx, (lat, lon) in enumerate(coords)]
+    optimized = two_opt_open_path(stops, anchor=anchor)
+    assert len(optimized) == len(stops)
+    assert {c.place_id for c in optimized} == {c.place_id for c in stops}
+    assert path_distance_meters(optimized, anchor=anchor) <= (
+        path_distance_meters(stops, anchor=anchor) + 1e-6
+    )
 
 
 @settings(max_examples=100, deadline=None)
