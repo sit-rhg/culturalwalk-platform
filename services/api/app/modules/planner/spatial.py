@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 from app.adapters.geo import (
     GeoPoint,
@@ -24,12 +24,36 @@ from app.adapters.geo import (
 )
 from app.modules.planner.agents.base import Candidate
 
+BankSide = Literal["west", "isle", "east"]
+
 _VALID_MODES: Final[tuple[RouteMode, ...]] = ("walk", "metro", "bus", "taxi", "bike")
 _LONG_DISTANCE_PRIORITY: Final[tuple[RouteMode, ...]] = ("metro", "bus", "taxi", "bike", "walk")
 _WALK_THRESHOLD_M: Final[float] = 1500.0
 _BIKE_THRESHOLD_M: Final[float] = 3000.0
 _MAX_CLUSTER_ITERATIONS: Final[int] = 12
 _EPSILON_M: Final[float] = 1e-6
+
+# 长沙湘江主航道近似中心线（WGS84，与评测器口径一致；仅在长沙地理包围盒内启用，保证多城零副作用）
+_CHANGSHA_LAT_BOUNDS: Final[tuple[float, float]] = (27.85, 28.65)
+_CHANGSHA_LON_BOUNDS: Final[tuple[float, float]] = (112.40, 113.60)
+_XIANGJIANG_CENTERLINE: Final[tuple[tuple[float, float], ...]] = (
+    (28.0000, 112.9650),
+    (28.1400, 112.9550),
+    (28.1850, 112.9600),
+    (28.2050, 112.9640),
+    (28.2450, 112.9680),
+    (28.2900, 112.9450),
+    (28.3600, 112.8700),
+    (28.4500, 112.7950),
+    (28.5500, 112.7600),
+)
+_ORANGE_ISLE_LAT_RANGE: Final[tuple[float, float]] = (28.1700, 28.2120)
+_ORANGE_ISLE_HALF_WIDTH_DEG: Final[float] = 0.0045
+
+# 聚类与单日排序的显式跨湘江等效惩罚（仅用于分天/排序决策，绝不污染真实 RouteLeg 距离展示）
+_CROSS_RIVER_PAIR_PENALTY_M: Final[float] = 10_000.0
+_CROSS_RIVER_MIXED_CLUSTER_PENALTY_M: Final[float] = 15_000.0
+_CROSS_RIVER_STEP_PENALTY_M: Final[float] = 4_000.0
 
 
 @dataclass(frozen=True)
@@ -54,6 +78,80 @@ def _coords(candidate: Candidate) -> tuple[float, float]:
 
 def _pair_dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return haversine_meters(a[0], a[1], b[0], b[1])
+
+
+def _xiangjiang_center_lon(lat: float) -> float:
+    pts = _XIANGJIANG_CENTERLINE
+    if lat <= pts[0][0]:
+        return pts[0][1]
+    if lat >= pts[-1][0]:
+        return pts[-1][1]
+    for (lat_a, lon_a), (lat_b, lon_b) in zip(pts, pts[1:], strict=False):
+        if lat_a <= lat <= lat_b:
+            ratio = (lat - lat_a) / (lat_b - lat_a) if lat_b != lat_a else 0.0
+            return lon_a + ratio * (lon_b - lon_a)
+    return pts[-1][1]
+
+
+def xiangjiang_bank(lat: float, lon: float) -> BankSide | None:
+    """判定长沙坐标位于湘江河西（west）、橘子洲（isle）还是河东（east）；非长沙返回 None。"""
+    if not (
+        _CHANGSHA_LAT_BOUNDS[0] <= lat <= _CHANGSHA_LAT_BOUNDS[1]
+        and _CHANGSHA_LON_BOUNDS[0] <= lon <= _CHANGSHA_LON_BOUNDS[1]
+    ):
+        return None
+    center_lon = _xiangjiang_center_lon(lat)
+    if (
+        _ORANGE_ISLE_LAT_RANGE[0] <= lat <= _ORANGE_ISLE_LAT_RANGE[1]
+        and abs(lon - center_lon) <= _ORANGE_ISLE_HALF_WIDTH_DEG
+    ):
+        return "isle"
+    return "west" if lon < center_lon else "east"
+
+
+def _crosses_river(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    ba = xiangjiang_bank(a[0], a[1])
+    bb = xiangjiang_bank(b[0], b[1])
+    return ba in ("west", "east") and bb in ("west", "east") and ba != bb
+
+
+def _penalized_pair_dist(a: tuple[float, float], b: tuple[float, float]) -> float:
+    base = _pair_dist(a, b)
+    return base + _CROSS_RIVER_PAIR_PENALTY_M if _crosses_river(a, b) else base
+
+
+def _count_path_river_crossings(
+    stops: Sequence[Candidate],
+    *,
+    anchor: tuple[float, float] | None = None,
+) -> int:
+    last_bank: Literal["west", "east"] | None = None
+    crossings = 0
+    if anchor is not None:
+        anchor_bank = xiangjiang_bank(anchor[0], anchor[1])
+        if anchor_bank in ("west", "east"):
+            last_bank = anchor_bank
+    for stop in stops:
+        if not _has_coords(stop):
+            continue
+        bank = xiangjiang_bank(*_coords(stop))
+        if bank not in ("west", "east"):
+            continue
+        if last_bank is not None and bank != last_bank:
+            crossings += 1
+        last_bank = bank
+    return crossings
+
+
+def _order_cost_meters(
+    stops: Sequence[Candidate],
+    *,
+    anchor: tuple[float, float] | None = None,
+) -> float:
+    return (
+        path_distance_meters(stops, anchor=anchor)
+        + _count_path_river_crossings(stops, anchor=anchor) * _CROSS_RIVER_STEP_PENALTY_M
+    )
 
 
 def path_distance_meters(
@@ -82,20 +180,20 @@ def two_opt_open_path(
     if n < 2 or (anchor is None and n < 3):
         return order
 
-    best_dist = path_distance_meters(order, anchor=anchor)
+    best_cost = _order_cost_meters(order, anchor=anchor)
     improved = True
     while improved:
         improved = False
         for i in range(n - 1):
             for j in range(i + 1, n):
                 if anchor is None and i == 0 and j == n - 1:
-                    # 无锚点时整条反转路径距离完全相同，跳过避免无意义抖动
+                    # 无锚点时整条反转路径距离与跨江次数完全相同，跳过避免无意义抖动
                     continue
                 candidate_order = order[:i] + list(reversed(order[i : j + 1])) + order[j + 1 :]
-                cand_dist = path_distance_meters(candidate_order, anchor=anchor)
-                if cand_dist + _EPSILON_M < best_dist:
+                cand_cost = _order_cost_meters(candidate_order, anchor=anchor)
+                if cand_cost + _EPSILON_M < best_cost:
                     order = candidate_order
-                    best_dist = cand_dist
+                    best_cost = cand_cost
                     improved = True
                     break
             if improved:
@@ -117,7 +215,10 @@ def _nearest_neighbor_order(
     if anchor is not None:
         first_idx = min(
             range(len(remaining)),
-            key=lambda idx: (_pair_dist(anchor, _coords(remaining[idx])), remaining[idx].place_id),
+            key=lambda idx: (
+                _penalized_pair_dist(anchor, _coords(remaining[idx])),
+                remaining[idx].place_id,
+            ),
         )
     else:
         assert start_index is not None
@@ -128,7 +229,10 @@ def _nearest_neighbor_order(
         cur = _coords(ordered[-1])
         next_idx = min(
             range(len(remaining)),
-            key=lambda idx: (_pair_dist(cur, _coords(remaining[idx])), remaining[idx].place_id),
+            key=lambda idx: (
+                _penalized_pair_dist(cur, _coords(remaining[idx])),
+                remaining[idx].place_id,
+            ),
         )
         ordered.append(remaining.pop(next_idx))
     return ordered
@@ -150,14 +254,14 @@ def optimize_day_order(
         optimized = two_opt_open_path(initial, anchor=anchor)
         return optimized + no_geo_stops
 
-    # 无起点锚点时，单日点数较少，确定性枚举每个起点跑最近邻 + 2-opt 取全局最短开路径
+    # 无起点锚点时，单日点数较少，确定性枚举每个起点跑最近邻 + 2-opt 取全局最优开路径
     best_path: list[Candidate] = []
     best_key: tuple[float, tuple[str, ...]] | None = None
     for idx in range(len(geo_stops)):
         initial = _nearest_neighbor_order(geo_stops, start_index=idx)
         candidate_path = two_opt_open_path(initial, anchor=None)
-        dist = path_distance_meters(candidate_path, anchor=None)
-        tie_key = (round(dist, 4), tuple(item.place_id for item in candidate_path))
+        cost = _order_cost_meters(candidate_path, anchor=None)
+        tie_key = (round(cost, 4), tuple(item.place_id for item in candidate_path))
         if best_key is None or tie_key < best_key:
             best_key = tie_key
             best_path = candidate_path
@@ -199,13 +303,13 @@ def _seed_centroids(points: list[Candidate], k: int) -> list[tuple[float, float]
         mean_lon = sum(c[1] for c in coords) / len(coords)
         return [(mean_lat, mean_lon)]
 
-    # 选全局球面距离最远的一对作为前两个种子
+    # 选全局（含跨湘江惩罚）距离最远的一对作为前两个种子，优先把东西两岸拉开到不同簇
     best_pair = (0, 1)
     best_dist = -1.0
     n = len(points)
     for i in range(n):
         for j in range(i + 1, n):
-            d = _pair_dist(coords[i], coords[j])
+            d = _penalized_pair_dist(coords[i], coords[j])
             if d > best_dist + _EPSILON_M or (
                 abs(d - best_dist) <= _EPSILON_M
                 and (points[i].place_id, points[j].place_id)
@@ -219,7 +323,7 @@ def _seed_centroids(points: list[Candidate], k: int) -> list[tuple[float, float]
         next_idx = max(
             (idx for idx in range(n) if idx not in chosen),
             key=lambda idx: (
-                min(_pair_dist(coords[idx], coords[s]) for s in chosen),
+                min(_penalized_pair_dist(coords[idx], coords[s]) for s in chosen),
                 -idx,
             ),
         )
@@ -238,12 +342,24 @@ def _cluster_centroid(cluster: list[Candidate]) -> tuple[float, float]:
 
 
 def _cluster_inertia(clusters: list[list[Candidate]]) -> float:
+    """簇内球面离散距离 + 东西岸混簇显式惩罚（避免均值质心落在江心掩盖跨江代价）。"""
     total = 0.0
     for cluster in clusters:
         if not cluster:
             continue
         center = _cluster_centroid(cluster)
-        total += sum(_pair_dist(_coords(p), center) for p in cluster)
+        west_count = 0
+        east_count = 0
+        for p in cluster:
+            pt = _coords(p)
+            total += _pair_dist(pt, center)
+            bank = xiangjiang_bank(pt[0], pt[1])
+            if bank == "west":
+                west_count += 1
+            elif bank == "east":
+                east_count += 1
+        if west_count > 0 and east_count > 0:
+            total += min(west_count, east_count) * _CROSS_RIVER_MIXED_CLUSTER_PENALTY_M
     return total
 
 
@@ -272,7 +388,7 @@ def _cluster_by_day(
         scored: list[tuple[float, float, str, int, list[tuple[float, int]]]] = []
         for idx, cand in enumerate(geo_candidates):
             pt = _coords(cand)
-            dists = sorted((_pair_dist(pt, centroids[c]), c) for c in range(k))
+            dists = sorted((_penalized_pair_dist(pt, centroids[c]), c) for c in range(k))
             regret = dists[1][0] - dists[0][0]
             scored.append((regret, dists[0][0], cand.place_id, idx, dists))
 
@@ -462,10 +578,12 @@ def build_spatial_skeleton(
 
 
 __all__ = [
+    "BankSide",
     "SpatialStop",
     "build_spatial_skeleton",
     "choose_leg_mode",
     "optimize_day_order",
     "path_distance_meters",
     "two_opt_open_path",
+    "xiangjiang_bank",
 ]

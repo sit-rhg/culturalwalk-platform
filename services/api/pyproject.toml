@@ -27,6 +27,8 @@ dev = [
     "mypy>=1.11",
     "types-python-jose",
     "pyyaml>=6.0",
+    "hypothesis>=6.115",
+    "schemathesis>=4.0",
 ]
 
 [build-system]

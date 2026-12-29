@@ -422,7 +422,7 @@ def run_etl(
     existing_items = _load_existing_output(output_file) if resume else []
     done_slugs = {str(item["slug"]) for item in existing_items}
 
-    active_llm = llm or build_llm()
+    active_llm = llm or build_llm(temperature=0.0, json_mode=True)
     active_map = map_provider or _default_map_provider()
 
     summary = EtlSummary(total_rows=len(rows))

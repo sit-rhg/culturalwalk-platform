@@ -20,7 +20,12 @@ class VerifierAgent:
     name = AgentName.VERIFIER
 
     def run(self, ctx: PlanContext) -> PlanContext:
-        sources = {candidate.place_id: list(candidate.source_ids) for candidate in ctx.candidates}
+        # Planner AI 与终局降价收敛均可能从全量 allowed_candidates 选入/换入合法点位，
+        # 必须合并 allowed_candidates 与 candidates 查出处，避免已核验点位误丢 source_ids。
+        sources = {
+            candidate.place_id: list(candidate.source_ids)
+            for candidate in (*ctx.allowed_candidates, *ctx.candidates)
+        }
         ctx.verified = [
             {
                 **item,

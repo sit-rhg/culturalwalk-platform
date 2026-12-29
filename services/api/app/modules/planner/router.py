@@ -16,6 +16,7 @@ from app.core.db import get_db
 from app.core.deps import CurrentUser, CurrentUserDep, IdempotencyKey
 from app.core.errors import Unauthorized
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
+from app.core.ratelimit import rate_limit_dep
 from app.modules.planner.schemas import (
     PlanDayReorderIn,
     PlanDetailOut,
@@ -52,6 +53,8 @@ def _request_id(request: Request) -> str | None:
     response_model=PlanOut,
     status_code=status.HTTP_202_ACCEPTED,
     summary="提交规划条件（异步生成）",
+    dependencies=[Depends(rate_limit_dep("ai_plan", "ai_plan_rpm"))],
+    responses={429: {"description": "请求过于频繁"}},
 )
 def create_plan(
     payload: PlanIn,

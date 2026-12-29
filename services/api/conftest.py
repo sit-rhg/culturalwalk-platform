@@ -7,8 +7,21 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Iterator
+
+# 必须在导入 app.core.config / app.main 之前锁死外部 Provider 为离线假桩，
+# 避免本机 services/api/.env 配了真实 DeepSeek/高德 Key 时跑 pytest 误烧额度或破坏确定性断言。
+# 如确需跑真外部联调单测，可显式设置环境变量 CW_TEST_ALLOW_LIVE_PROVIDERS=1 放行。
+if os.environ.get("CW_TEST_ALLOW_LIVE_PROVIDERS") != "1":
+    os.environ["LLM_PROVIDER"] = "fake"
+    os.environ["LLM_BASE_URL"] = ""
+    os.environ["LLM_API_KEY"] = ""
+    os.environ["LLM_MODEL"] = ""
+    os.environ["MAP_PROVIDER"] = "fake"
+    os.environ["MAP_API_KEY"] = ""
+    os.environ["MAP_DATUM_VERIFIED"] = "false"
 
 import pytest
 from fastapi import Request
@@ -17,8 +30,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.adapters.geo import clear_shared_map_cache
 from app.core.db import Base, get_db
 from app.core.deps import create_access_token
+from app.core.ratelimit import reset_rate_limiters
 from app.main import app
 
 # 触发所有模型 import，create_all 才看得见它们
@@ -56,6 +71,22 @@ def _seed_users(session: Session) -> None:
         ]
     )
     session.commit()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rate_limiters() -> Iterator[None]:
+    """每个用例独立重置内存令牌桶，避免跨用例触发 429 串扰。"""
+    reset_rate_limiters()
+    yield
+    reset_rate_limiters()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_map_cache() -> Iterator[None]:
+    """每个用例独立清空进程级共享地图 Provider 缓存，防止开启真高德时跨用例串缓存。"""
+    clear_shared_map_cache()
+    yield
+    clear_shared_map_cache()
 
 
 @pytest.fixture()

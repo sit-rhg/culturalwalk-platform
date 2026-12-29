@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
 from app.core.deps import register_session_guard, register_user_guard
@@ -19,6 +20,7 @@ from app.core.errors import (
     AppError,
     NotFound,
     app_error_handler,
+    http_exception_handler,
     request_validation_handler,
     unhandled_handler,
 )
@@ -98,8 +100,10 @@ def create_app() -> FastAPI:
     )
 
     app.add_exception_handler(AppError, app_error_handler)  # type: ignore[arg-type]
-    # 请求体/查询参数校验失败也走统一信封，契约要求所有非 2xx 都是 {"error": {...}}。
+    # 请求体/查询参数校验失败与 Starlette 内置 HTTPException（如损坏请求体 400、404、405）
+    # 全部走统一信封，契约要求所有非 2xx 都是 {"error": {...}}。
     app.add_exception_handler(RequestValidationError, request_validation_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, unhandled_handler)
 
     api = APIRouter(prefix=settings.api_prefix)
