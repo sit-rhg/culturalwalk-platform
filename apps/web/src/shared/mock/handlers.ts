@@ -145,6 +145,7 @@ const state = {
       new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
     ]),
   ),
+  planOwners: new Map<string, string>(),
   planPreferences: new Map<string, PlanPreferences>(),
   unpublishedRoutes: new Map<string, RouteSummary>(),
   forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
@@ -152,6 +153,7 @@ const state = {
   publications: new Map<string, MockPublicationRecord>(),
   currentPublications: new Map<string, string>(),
   rejectedFacts: [] as PendingPlaceFact[],
+  planDayIdempotency: new Map<string, { payload: string; response: string }>(),
 }
 
 const DEFAULT_FACT_UPDATED_AT = '2026-04-01T00:00:00Z'
@@ -608,8 +610,13 @@ function chooseLegMode(distanceMeters: number, modes: LegMode[]): LegMode {
   return LEG_MODE_PRIORITY.find((mode) => allowed.includes(mode)) ?? allowed[0]
 }
 
-/** mock 没有地图服务：按直线距离估算相邻站点路段，用 degraded 标明估算结果。 */
-function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): RouteLeg {
+/** mock 没有地图服务：按直线距离估算相邻站点路段；degraded 跟随行程整体样例标记。 */
+function approximateLeg(
+  from: RoutePoint,
+  to: RoutePoint,
+  modes: LegMode[],
+  degraded: boolean,
+): RouteLeg {
   const straight = haversineMeters(from.lat, from.lon, to.lat, to.lon)
   const mode = chooseLegMode(straight, modes)
   const distance = Math.max(1, Math.round(straight * 1.25))
@@ -626,7 +633,7 @@ function approximateLeg(from: RoutePoint, to: RoutePoint, modes: LegMode[]): Rou
       [from.lat, from.lon],
       [to.lat, to.lon],
     ],
-    degraded: true,
+    degraded,
   }
 }
 
@@ -768,7 +775,59 @@ interface Ctx {
   query: URLSearchParams
   body: Record<string, unknown>
   user: User | null
-  idempotencyKey?: string
+  idempotencyKey: string | null
+}
+
+function parsePlanDayPlaceIds(body: Record<string, unknown>): string[] {
+  if (Object.keys(body).some((key) => key !== 'place_ids')) {
+    throw new MockError(422, 'VALIDATION_FAILED', '请求体只能包含 place_ids 字段')
+  }
+  const rawIds = body.place_ids
+  if (!Array.isArray(rawIds)) throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是数组')
+  if (rawIds.length < 1) throw new MockError(422, 'VALIDATION_FAILED', '每天至少保留 1 站')
+  if (rawIds.length > 6) throw new MockError(422, 'VALIDATION_FAILED', '每天最多安排 6 站')
+  const placeIds: string[] = []
+  for (const id of rawIds) {
+    if (typeof id !== 'string' || id.trim().length === 0) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是非空的景点 ID 列表')
+    }
+    placeIds.push(id)
+  }
+  if (new Set(placeIds).size !== placeIds.length) {
+    throw new MockError(422, 'VALIDATION_FAILED', '同一天不能重复安排相同景点')
+  }
+  return placeIds
+}
+
+function canonicalPlanDayPayload(
+  planId: string,
+  dayIndex: number,
+  placeIds: string[],
+): string {
+  return JSON.stringify({ plan_id: planId, day_index: dayIndex, place_ids: placeIds })
+}
+
+function requireOwnedPlan(planId: string, user: User | null): MockPlanDetail {
+  if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+  const plan = state.plans.get(planId)
+  if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+  if (state.planOwners.get(planId) !== user.id) {
+    throw new MockError(403, 'FORBIDDEN', '这不是你的行程')
+  }
+  return plan
+}
+
+function requireDeletablePlan(planId: string, user: User | null): MockPlanDetail {
+  if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+  const plan = state.plans.get(planId)
+  if (!plan || state.planOwners.get(planId) !== user.id) {
+    throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+  }
+  return plan
+}
+
+function planDayIdempotencyScope(userId: string, key: string): string {
+  return JSON.stringify([userId, 'plan.day.reorder', key])
 }
 
 type Handler = (ctx: Ctx, params: Record<string, string>) => unknown | Promise<unknown>
@@ -1615,7 +1674,12 @@ const table: Array<[string, string, Handler]> = [
 
   ['GET', '/plans', ({ user }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    return { items: Array.from(state.plans.values()), next_cursor: null }
+    return {
+      items: Array.from(state.plans.values()).filter(
+        (plan) => state.planOwners.get(plan.id) === user.id,
+      ),
+      next_cursor: null,
+    }
   }],
 
   ['GET', '/plans/shared/:share_token', (_ctx, params) => {
@@ -1629,13 +1693,15 @@ const table: Array<[string, string, Handler]> = [
           cost: plan.cost ?? { min_total: 0, max_total: 0, currency: 'CNY', unknown_count: 0 },
           days_plan: plan.days_plan ?? [],
           created_at: plan.created_at ?? nowIso(),
+          degraded: Boolean(plan.degraded),
+          degraded_reason: plan.degraded_reason ?? null,
         }
       }
     }
     throw new MockError(404, 'NOT_FOUND', '分享链接无效或已失效')
   }],
 
-  ['POST', '/plans', async ({ body, user }) => {
+  ['POST', '/plans', async ({ body, user, query }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '登录后才能生成行程')
     const input = body as unknown as PlanInput
     if (!input.city) throw new MockError(422, 'VALIDATION_FAILED', '请选择城市')
@@ -1647,8 +1713,9 @@ const table: Array<[string, string, Handler]> = [
       throw new MockError(422, 'VALIDATION_FAILED', '偏好说明请控制在 200 字以内')
     }
     await sleep(900)
-    const plan = buildPlan(input)
+    const plan = buildPlan(input, { degraded: query.get('mock_degraded') === '1' })
     state.plans.set(plan.id, plan)
+    state.planOwners.set(plan.id, user.id)
     state.planPreferences.set(plan.id, {
       startPoint: parseStartPoint(input.start_point),
       transports: normalizeTransports(input.transport),
@@ -1656,21 +1723,43 @@ const table: Array<[string, string, Handler]> = [
     return plan
   }],
 
-  ['GET', '/plans/:plan_id', (_ctx, params) => {
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
-    return plan
-  }],
+  ['GET', '/plans/:plan_id', ({ user }, params) => requireOwnedPlan(params.plan_id, user)],
 
-  ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user }, params) => {
+  ['PATCH', '/plans/:plan_id/days/:day_index', ({ body, user, idempotencyKey }, params) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+
+    const requestKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : null
+    if (requestKey !== null) {
+      const keyLength = Array.from(requestKey).length
+      if (keyLength < 8 || keyLength > 64) {
+        throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 长度必须是 8-64 个字符')
+      }
+    }
+    const placeIds = parsePlanDayPlaceIds(body)
+    const dayIndex = Number(params.day_index)
+    const canonicalPayload = requestKey
+      ? canonicalPlanDayPayload(params.plan_id, dayIndex, placeIds)
+      : null
+    const cacheKey = requestKey ? planDayIdempotencyScope(user.id, requestKey) : null
+    if (cacheKey && canonicalPayload !== null) {
+      const cached = state.planDayIdempotency.get(cacheKey)
+      if (cached) {
+        if (cached.payload !== canonicalPayload) {
+          throw new MockError(
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            '同一个幂等键不能用于不同的调序或删除请求',
+          )
+        }
+        return JSON.parse(cached.response) as PlanDetail
+      }
+    }
+
+    const plan = requireOwnedPlan(params.plan_id, user)
     if (plan.state !== 'READY') {
       throw new MockError(409, 'PLAN_NOT_READY', '这份行程还没生成完，暂时不能微调')
     }
 
-    const dayIndex = Number(params.day_index)
     const daysPlan = plan.days_plan ?? []
     const totalDays = plan.days ?? daysPlan.length
     if (!Number.isInteger(dayIndex) || dayIndex < 1 || dayIndex > totalDays) {
@@ -1678,18 +1767,6 @@ const table: Array<[string, string, Handler]> = [
     }
     const targetDay = daysPlan.find((day) => day.day_index === dayIndex)
     if (!targetDay) throw new MockError(404, 'DAY_NOT_FOUND', '指定日期不存在')
-
-    const rawIds = body.place_ids
-    if (!Array.isArray(rawIds)) throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是数组')
-    if (rawIds.length < 1) throw new MockError(422, 'VALIDATION_FAILED', '每天至少保留 1 站')
-    if (rawIds.length > 6) throw new MockError(422, 'VALIDATION_FAILED', '每天最多安排 6 站')
-    if (!rawIds.every((id): id is string => typeof id === 'string' && id.length > 0)) {
-      throw new MockError(422, 'VALIDATION_FAILED', 'place_ids 必须是非空的景点 ID 列表')
-    }
-    const placeIds: string[] = rawIds
-    if (new Set(placeIds).size !== placeIds.length) {
-      throw new MockError(422, 'VALIDATION_FAILED', '同一天不能重复安排相同景点')
-    }
 
     const existingById = new Map<string, PlanDayItem>()
     for (const item of targetDay.items ?? []) {
@@ -1719,11 +1796,12 @@ const table: Array<[string, string, Handler]> = [
     const prefs = state.planPreferences.get(plan.id)
     const storedTransports = normalizeTransports(prefs?.transports ?? [])
     const transports: LegMode[] = storedTransports.length > 0 ? storedTransports : ['walk']
+    const degradedLegs = plan.degraded === true
     let previous: RoutePoint | null =
       dayIndex === 1 && prefs?.startPoint ? { ...prefs.startPoint } : null
     const items: PlanDayItem[] = resolved.map(({ item, place }, index) => {
       const current: RoutePoint = { name: place.name, lat: place.lat, lon: place.lon }
-      const legFromPrev = previous ? approximateLeg(previous, current, transports) : null
+      const legFromPrev = previous ? approximateLeg(previous, current, transports, degradedLegs) : null
       previous = current
       return {
         ...item,
@@ -1745,28 +1823,30 @@ const table: Array<[string, string, Handler]> = [
       ),
     }
     state.plans.set(plan.id, updated)
+    if (cacheKey && canonicalPayload !== null) {
+      const response = JSON.stringify(updated)
+      state.planDayIdempotency.set(cacheKey, { payload: canonicalPayload, response })
+      return JSON.parse(response) as PlanDetail
+    }
     return updated
   }],
 
   ['DELETE', '/plans/:plan_id', ({ user }, params) => {
-    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    if (!state.plans.delete(params.plan_id)) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
-    state.planPreferences.delete(params.plan_id)
+    const plan = requireDeletablePlan(params.plan_id, user)
+    state.plans.delete(plan.id)
+    state.planPreferences.delete(plan.id)
+    state.planOwners.delete(plan.id)
     return undefined
   }],
 
   ['POST', '/plans/:plan_id/share', ({ user }, params) => {
-    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    const plan = requireOwnedPlan(params.plan_id, user)
     if (!plan.share_token) plan.share_token = 'mocksharetoken' + makeId('s')
     return { share_token: plan.share_token, share_path: '/plans/shared/' + plan.share_token }
   }],
 
   ['POST', '/plans/:plan_id/to-draft', ({ user }, params) => {
-    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
-    const plan = state.plans.get(params.plan_id)
-    if (!plan) throw new MockError(404, 'PLAN_NOT_FOUND', '行程不存在')
+    const plan = requireOwnedPlan(params.plan_id, user)
     const allItems = (plan.days_plan ?? []).flatMap((day) => day.items ?? [])
     const draft: RouteDraft = {
       id: makeId('d'),
@@ -1825,8 +1905,8 @@ export async function handleMock<T>(
   query: URLSearchParams,
   body: unknown,
   token: string | null,
-  /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链 */
-  options: { demo?: boolean; idempotencyKey?: string } = {},
+  /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链；idempotencyKey 与真实请求头同源 */
+  options: { demo?: boolean; idempotencyKey?: string | null } = {},
 ): Promise<T> {
   // 大量顺序调用的单测不需要模拟网络延迟，否则会无谓累积到测试超时。
   if (import.meta.env.MODE !== 'test') await sleep(180 + Math.random() * 220)
@@ -1835,7 +1915,7 @@ export async function handleMock<T>(
     query,
     body: (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
     user,
-    idempotencyKey: options.idempotencyKey,
+    idempotencyKey: options.idempotencyKey ?? null,
   }
   for (const [verb, pattern, handler] of table) {
     if (verb !== method.toUpperCase()) continue

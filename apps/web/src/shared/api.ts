@@ -290,8 +290,7 @@ async function requestWithMeta<T>(
     const [pathname, search] = path.split('?')
     const query = new URLSearchParams(search ?? '')
     const body = init.body ? JSON.parse(String(init.body)) : undefined
-    const idempotencyKey =
-      init.idempotencyKey ?? ((init.idempotent ?? method !== 'GET') ? uuid() : undefined)
+    const idempotencyKey = buildHeaders(init, accessToken).get('Idempotency-Key')
     try {
       const data = await handleMock<T>(method, pathname, query, body, accessToken, {
         demo: Boolean(init.forceMock),
