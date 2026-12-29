@@ -25,6 +25,9 @@ export type AmapPolyline = AmapOverlay
 export interface AmapMap {
   setFitView(overlays?: AmapOverlay[]): void
   panTo(position: [number, number] | AmapLngLat): void
+  panBy?(x: number, y: number, duration?: number): void
+  getZoom?(): number
+  setZoom?(zoom: number, immediately?: boolean, duration?: number): void
   destroy(): void
 }
 
@@ -32,6 +35,7 @@ export interface AmapMapOptions {
   zoom?: number
   center?: [number, number] | AmapLngLat
   resizeEnable?: boolean
+  scrollWheel?: boolean
   viewMode?: string
 }
 

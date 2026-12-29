@@ -9,6 +9,7 @@ import {
   type AmapNamespace,
   type AmapPolyline,
 } from '@/modules/route-map/amap-loader'
+import { bindAmapTrackpadGestures } from '@/modules/route-map/wheel-gesture'
 import { toAmapCoord } from '@/shared/geo'
 
 import { findEntryByPinIndex, type MapPin } from './logic'
@@ -73,6 +74,7 @@ const modeLabel = computed(() => (mode.value === 'amap' ? '高德地图' : '点�
 
 let observer: IntersectionObserver | null = null
 let map: AmapMap | null = null
+let unbindGestures: (() => void) | null = null
 let amapCtor: AmapNamespace | null = null
 let markerEntries: { idx: number; pin: MapPin; coord: { lat: number; lon: number }; marker: AmapMarker }[] = []
 let routeLines: AmapPolyline[] = []
@@ -184,6 +186,8 @@ function scheduleRedraw(): void {
 }
 
 function destroyMap(): void {
+  unbindGestures?.()
+  unbindGestures = null
   clearOverlays()
   if (map) {
     map.destroy()
@@ -228,8 +232,10 @@ async function activateAmap(): Promise<void> {
       zoom: 13,
       center: [first.coord.lon, first.coord.lat],
       resizeEnable: true,
+      scrollWheel: false,
       viewMode: '2D',
     })
+    unbindGestures = bindAmapTrackpadGestures(mapEl.value, map)
     drawOverlays(true)
     refreshActive(false)
   } catch {
