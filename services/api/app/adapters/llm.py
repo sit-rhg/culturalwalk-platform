@@ -90,7 +90,15 @@ class FakeLLM:
         self._fixed_text = fixed_text
         self.calls: list[str] = []  # 测试用来确认提示词真的传下来了
 
-    def complete(self, prompt: str, *, system: str | None = None) -> LLMResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        temperature: float | None = None,
+        json_mode: bool | None = None,
+    ) -> LLMResult:
+        del system, temperature, json_mode
         self.calls.append(prompt)
         return LLMResult(text=self._fixed_text, provider=self.provider, model="fake")
 
@@ -107,6 +115,8 @@ class OpenAICompatibleLLM:
         api_key: str,
         model: str,
         timeout_seconds: float = LLM_TIMEOUT_SECONDS,
+        temperature: float | None = None,
+        json_mode: bool = False,
         fallback: LLMClient | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -114,14 +124,30 @@ class OpenAICompatibleLLM:
         self._api_key = api_key
         self.model = model
         self._timeout_seconds = timeout_seconds
+        self._temperature = temperature
+        self._json_mode = json_mode
         self._fallback = fallback or FakeLLM()
         # 测试注入 MockTransport，线上留 None 让 httpx 自己建连接池
         self._transport = transport
 
-    def complete(self, prompt: str, *, system: str | None = None) -> LLMResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        temperature: float | None = None,
+        json_mode: bool | None = None,
+    ) -> LLMResult:
         started = perf_counter()
+        effective_temp = self._temperature if temperature is None else temperature
+        effective_json_mode = self._json_mode if json_mode is None else json_mode
         try:
-            content = self._request(prompt, system)
+            content = self._request(
+                prompt,
+                system,
+                temperature=effective_temp,
+                json_mode=effective_json_mode,
+            )
         except Exception as exc:  # noqa: BLE001 - 网络与协议异常统一收口成降级
             return self._degraded(prompt, exc, started)
         cleaned = _strip_json_fence(content)
@@ -138,17 +164,30 @@ class OpenAICompatibleLLM:
             latency_ms=_elapsed_ms(started),
         )
 
-    def _request(self, prompt: str, system: str | None) -> str:
+    def _request(
+        self,
+        prompt: str,
+        system: str | None,
+        *,
+        temperature: float | None = None,
+        json_mode: bool = False,
+    ) -> str:
         messages: list[dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+        payload: dict[str, object] = {"model": self.model, "messages": messages}
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        headers = {"Authorization": f"Bearer {self._api_key}"}
         with httpx.Client(timeout=self._timeout_seconds, transport=self._transport) as client:
-            response = client.post(
-                self._url,
-                json={"model": self.model, "messages": messages},
-                headers={"Authorization": f"Bearer {self._api_key}"},
-            )
+            response = client.post(self._url, json=payload, headers=headers)
+            if json_mode and response.status_code in (400, 422):
+                # 部分旧版 OpenAI 兼容网关不支持 response_format，去掉后保留 temperature 重试一次
+                fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                response = client.post(self._url, json=fallback_payload, headers=headers)
             response.raise_for_status()
             body = response.json()
         content = body["choices"][0]["message"]["content"]
@@ -174,6 +213,8 @@ def build_llm(
     *,
     fallback: LLMClient | None = None,
     timeout_seconds: float | None = None,
+    temperature: float | None = None,
+    json_mode: bool = False,
 ) -> LLMClient:
     """按配置挑插头。provider 不认识、或配置只填了一半，一律退回 fake。
 
@@ -193,6 +234,8 @@ def build_llm(
         api_key=config.llm_api_key,
         model=config.llm_model,
         timeout_seconds=LLM_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds,
+        temperature=temperature,
+        json_mode=json_mode,
         fallback=fallback or FakeLLM(),
     )
 
