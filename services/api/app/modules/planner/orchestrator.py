@@ -29,7 +29,12 @@ from app.modules.planner.agents import (
     ResearcherAgent,
     VerifierAgent,
 )
-from app.modules.planner.agents.base import mark_degraded_reason, selected_transports
+from app.modules.planner.agents.base import (
+    effective_avoid_terms,
+    is_avoided_candidate,
+    mark_degraded_reason,
+    selected_transports,
+)
 from app.modules.planner.agents.critic import (
     budget_soft_cap,
     has_blocking_error,
@@ -339,9 +344,10 @@ def _deterministic_budget_converge(ctx: PlanContext) -> bool:
     by_id = {c.place_id: c for c in allowed}
     soft_cap = budget_soft_cap(ctx.budget_total)
     used_ids = {str(item["place_id"]) for item in ctx.schedule}
+    avoid_terms = effective_avoid_terms(ctx)
     unused = sorted(
         (c for c in allowed if c.place_id not in used_ids),
-        key=lambda c: (_price_of(c), c.name, c.place_id),
+        key=lambda c: (is_avoided_candidate(c, avoid_terms), _price_of(c), c.name, c.place_id),
     )
     if not unused:
         return False

@@ -30,6 +30,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.adapters.geo import clear_shared_map_cache
 from app.core.db import Base, get_db
 from app.core.deps import create_access_token
 from app.core.ratelimit import reset_rate_limiters
@@ -78,6 +79,14 @@ def _isolate_rate_limiters() -> Iterator[None]:
     reset_rate_limiters()
     yield
     reset_rate_limiters()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_map_cache() -> Iterator[None]:
+    """每个用例独立清空进程级共享地图 Provider 缓存，防止开启真高德时跨用例串缓存。"""
+    clear_shared_map_cache()
+    yield
+    clear_shared_map_cache()
 
 
 @pytest.fixture()

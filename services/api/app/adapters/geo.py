@@ -1000,6 +1000,36 @@ class FallbackMapProvider:
         return leg
 
 
+_SHARED_AMAP_LOCK = threading.Lock()
+_SHARED_AMAP_PROVIDERS: dict[tuple[str, bool, float], AmapProvider] = {}
+_SHARED_AMAP_CACHE_SIZE = 1024
+
+
+def clear_shared_map_cache() -> None:
+    """清空进程级共享地图 Provider 与其 LRU 缓存（供测试隔离或换 Key 后调用）。"""
+    with _SHARED_AMAP_LOCK:
+        for provider in _SHARED_AMAP_PROVIDERS.values():
+            provider.clear_cache()
+        _SHARED_AMAP_PROVIDERS.clear()
+
+
+def _get_shared_amap_provider(
+    *, api_key: str, datum_verified: bool, timeout: float
+) -> AmapProvider:
+    cache_key = (api_key, datum_verified, timeout)
+    with _SHARED_AMAP_LOCK:
+        provider = _SHARED_AMAP_PROVIDERS.get(cache_key)
+        if provider is None:
+            provider = AmapProvider(
+                api_key=api_key,
+                datum_verified=datum_verified,
+                timeout=timeout,
+                cache_size=_SHARED_AMAP_CACHE_SIZE,
+            )
+            _SHARED_AMAP_PROVIDERS[cache_key] = provider
+        return provider
+
+
 def get_map_provider(settings: Settings | None = None) -> MapProvider:
     """按配置装配 Provider。fake 是唯一开箱即用的；真实 Provider 核验前拒绝装配。"""
     resolved = settings or get_settings()
@@ -1016,7 +1046,7 @@ def get_map_provider(settings: Settings | None = None) -> MapProvider:
         if not resolved.map_api_key.strip():
             raise MapProviderUnavailable(f"{name} 未配置 MAP_API_KEY")
         if name == "amap":
-            return AmapProvider(
+            return _get_shared_amap_provider(
                 api_key=resolved.map_api_key,
                 datum_verified=True,
                 timeout=resolved.map_timeout_seconds,
@@ -1065,6 +1095,7 @@ __all__ = [
     "RouteLeg",
     "RouteMode",
     "TencentProvider",
+    "clear_shared_map_cache",
     "gcj02_to_wgs84",
     "get_map_provider",
     "get_resilient_map_provider",

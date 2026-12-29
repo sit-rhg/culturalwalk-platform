@@ -22,6 +22,8 @@ from app.modules.planner.agents.base import (
     Candidate,
     PlanContext,
     build_agent_llm,
+    effective_avoid_terms,
+    is_avoided_candidate,
     is_usable_llm_result,
     mark_step_degraded,
     parse_llm_json,
@@ -215,10 +217,19 @@ def _budget_issue(
         key=lambda item: _price_of(by_place.get(str(item["place_id"]))),
         default=None,
     )
+    avoid_terms = effective_avoid_terms(ctx)
     cheaper_alt = next(
         (
             cand
-            for cand in sorted(allowed_list, key=lambda c: (_price_of(c), c.name, c.place_id))
+            for cand in sorted(
+                allowed_list,
+                key=lambda c: (
+                    is_avoided_candidate(c, avoid_terms),
+                    _price_of(c),
+                    c.name,
+                    c.place_id,
+                ),
+            )
             if cand.place_id not in used_ids
         ),
         None,
