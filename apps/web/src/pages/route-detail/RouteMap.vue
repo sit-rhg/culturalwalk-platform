@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
+  getLoadedAmap,
   hasAmapKey,
   loadAmap,
   type AmapMap,
@@ -32,7 +33,16 @@ const emit = defineEmits<{
 const VIEW = 100
 const FALLBACK_NOTICE = '在线地图暂不可用，已切换为点位示意图'
 
-const mode = ref<'svg' | 'amap'>('svg')
+const isClient = typeof window !== 'undefined'
+const shouldUseAmapInitially =
+  isClient && !props.forceFallback && hasAmapKey() && props.pins.some(
+    (pin) => typeof pin.lat === 'number' && typeof pin.lon === 'number' && Number.isFinite(pin.lat) && Number.isFinite(pin.lon),
+  )
+
+// 客户端有 Key 时不再先闪一帧 SVG 示意图：预热就绪直接进 amap，仍在下载则展示柔和加载态
+const mode = ref<'svg' | 'loading' | 'amap'>(
+  shouldUseAmapInitially ? (getLoadedAmap() ? 'amap' : 'loading') : 'svg',
+)
 const fallbackNotice = ref('')
 const stageEl = ref<HTMLElement | null>(null)
 const mapEl = ref<HTMLElement | null>(null)
@@ -70,9 +80,12 @@ const validPins = computed<ResolvedPin[]>(() => {
   return result
 })
 
-const modeLabel = computed(() => (mode.value === 'amap' ? '高德地图' : '点位示意图'))
+const modeLabel = computed(() => {
+  if (mode.value === 'amap') return '高德地图'
+  if (mode.value === 'loading') return '地图加载中'
+  return '点位示意图'
+})
 
-let observer: IntersectionObserver | null = null
 let map: AmapMap | null = null
 let unbindGestures: (() => void) | null = null
 let amapCtor: AmapNamespace | null = null
@@ -202,29 +215,8 @@ function fallbackToSvg(showNotice: boolean): void {
   if (showNotice) fallbackNotice.value = FALLBACK_NOTICE
 }
 
-async function activateAmap(): Promise<void> {
-  if (loading || destroyed || mode.value === 'amap') return
-  if (props.forceFallback || !hasAmapKey() || !validPins.value.length) return
-  loading = true
-  let AMap: AmapNamespace | null = null
-  try {
-    AMap = await loadAmap()
-  } catch {
-    AMap = null
-  }
-  loading = false
-  if (destroyed) return
-  if (!AMap) {
-    fallbackNotice.value = FALLBACK_NOTICE
-    return
-  }
-  // mapEl 由 v-if="mode === 'amap'" 渲染，必须先把 mode 切过去才能在 nextTick 后拿到容器
-  if (props.forceFallback || !validPins.value.length) return
-
-  mode.value = 'amap'
-  await nextTick()
-  if (destroyed || !mapEl.value) return
-
+function mountMapInstance(AMap: AmapNamespace): void {
+  if (destroyed || !mapEl.value || !validPins.value.length) return
   try {
     amapCtor = AMap
     const first = validPins.value[0]
@@ -243,19 +235,52 @@ async function activateAmap(): Promise<void> {
   }
 }
 
+async function activateAmap(): Promise<void> {
+  if (loading || destroyed || map) return
+  if (props.forceFallback || !hasAmapKey() || !validPins.value.length) {
+    mode.value = 'svg'
+    return
+  }
+
+  // 预热已就绪：直接同步初始化高德地图，消除额外微任务与 SVG 闪切
+  const ready = getLoadedAmap()
+  if (ready) {
+    if (mode.value !== 'amap') {
+      mode.value = 'amap'
+      await nextTick()
+    }
+    mountMapInstance(ready)
+    return
+  }
+
+  loading = true
+  mode.value = 'loading'
+  let AMap: AmapNamespace | null = null
+  try {
+    AMap = await loadAmap()
+  } catch {
+    AMap = null
+  }
+  loading = false
+  if (destroyed) return
+  if (!AMap) {
+    fallbackToSvg(true)
+    return
+  }
+  // mapEl 由 v-if="mode === 'amap'" 渲染，必须先把 mode 切过去才能在 nextTick 后拿到容器
+  if (props.forceFallback || !validPins.value.length) {
+    mode.value = 'svg'
+    return
+  }
+
+  mode.value = 'amap'
+  await nextTick()
+  mountMapInstance(AMap)
+}
+
 onMounted(() => {
   if (props.forceFallback || !hasAmapKey() || !validPins.value.length) return
-  if (typeof IntersectionObserver === 'undefined' || !stageEl.value) return
-  observer = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return
-      observer?.disconnect()
-      observer = null
-      void activateAmap()
-    },
-    { rootMargin: '120px 0px' },
-  )
-  observer.observe(stageEl.value)
+  void activateAmap()
 })
 
 watch(
@@ -290,16 +315,12 @@ watch(
   () => props.forceFallback,
   (forced) => {
     if (!forced) return
-    observer?.disconnect()
-    observer = null
-    if (mode.value === 'amap') fallbackToSvg(false)
+    if (mode.value !== 'svg') fallbackToSvg(false)
   },
 )
 
 onBeforeUnmount(() => {
   destroyed = true
-  observer?.disconnect()
-  observer = null
   destroyMap()
 })
 </script>
@@ -314,6 +335,15 @@ onBeforeUnmount(() => {
         role="region"
         aria-label="路线高德地图"
       ></div>
+
+      <div
+        v-else-if="mode === 'loading'"
+        class="amap-map amap-loading"
+        role="status"
+        aria-label="正在加载高德地图"
+      >
+        <span class="amap-loading-text">正在加载高德地图…</span>
+      </div>
 
       <svg
         v-else
@@ -362,7 +392,7 @@ onBeforeUnmount(() => {
         </g>
       </svg>
 
-      <div v-if="activeLabel && mode !== 'amap'" class="active-pill">
+      <div v-if="activeLabel && mode === 'svg'" class="active-pill">
         <span class="active-num num">{{ activeLabel.index }}</span>
         <span>{{ activeLabel.name }}</span>
       </div>
@@ -371,7 +401,7 @@ onBeforeUnmount(() => {
 
     <p v-if="fallbackNotice" class="fallback-notice" role="status">{{ fallbackNotice }}</p>
 
-    <figcaption v-if="mode !== 'amap'" class="muted">
+    <figcaption v-if="mode === 'svg'" class="muted">
       仅展示点位，不代表最短路径或实时路况；需要导航请用每个节点的「在地图里打开」。
     </figcaption>
     <figcaption v-else class="muted">
@@ -407,6 +437,34 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   overflow: hidden;
   background: #eff6ff;
+  animation: amap-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes amap-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amap-map {
+    animation: none;
+  }
+}
+
+.amap-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, #f8fafc 0%, #eff6ff 100%);
+}
+
+.amap-loading-text {
+  font-size: 13px;
+  color: var(--muted, #64748b);
 }
 
 .map-bg {

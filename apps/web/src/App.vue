@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
+import { preloadAmap } from '@/modules/route-map/amap-loader'
 import { NAV_TABS, type NavKey } from '@/shared/nav'
 import { canModerate, currentUser, isLoggedIn } from '@/shared/session'
 import Icon, { type IconName } from '@/shared/ui/Icon.vue'
@@ -22,6 +23,11 @@ const TAB_ICONS: Record<NavKey, IconName> = {
   submit: 'layers',
   me: 'user',
 }
+
+onMounted(() => {
+  // 应用启动时若配置了高德 Key，后台静默预热高德 JS SDK，避免进详情/规划页时再等脚本下载
+  void preloadAmap()
+})
 </script>
 
 <template>
@@ -74,7 +80,13 @@ const TAB_ICONS: Record<NavKey, IconName> = {
 
     <main class="page">
       <div class="container page-inner">
-        <RouterView />
+        <RouterView v-slot="{ Component, route: viewRoute }">
+          <Transition name="page-fade" mode="out-in">
+            <div v-if="Component" :key="viewRoute.path" class="page-view">
+              <component :is="Component" />
+            </div>
+          </Transition>
+        </RouterView>
       </div>
     </main>
   </div>
@@ -262,6 +274,44 @@ const TAB_ICONS: Record<NavKey, IconName> = {
 .page-inner {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.page-view {
+  min-width: 0;
+}
+
+.page-fade-enter-active {
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-fade-leave-active {
+  transition:
+    opacity 110ms ease-in,
+    transform 110ms ease-in;
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-enter-active,
+  .page-fade-leave-active {
+    transition: none;
+  }
+
+  .page-fade-enter-from,
+  .page-fade-leave-to {
+    transform: none;
+  }
 }
 
 @media (max-width: 899px) {

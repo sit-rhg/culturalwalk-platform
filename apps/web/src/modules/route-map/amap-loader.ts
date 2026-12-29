@@ -102,6 +102,7 @@ export interface LoadAmapOptions {
 }
 
 let amapPromise: Promise<AmapNamespace | null> | null = null
+let pendingPreloadFailure = false
 
 function readEnvKey(): string {
   const env = (import.meta as ImportMeta & { env?: ImportMetaEnv }).env
@@ -115,9 +116,20 @@ function readEnvSecurityCode(): string {
   return typeof value === 'string' ? value : ''
 }
 
-/** RouteMap 用它决定要不要挂 IntersectionObserver：无 Key 时连观察都不做。 */
+/** RouteMap 用它决定是否走高德模式：无 Key 时不发起任何外部请求。 */
 export function hasAmapKey(): boolean {
   return readEnvKey().trim().length > 0
+}
+
+/** 同步读取已加载到 window 的高德命名空间，用于预热完成后零帧渲染。 */
+export function getLoadedAmap(win?: AmapWindow | null): AmapNamespace | null {
+  const target =
+    win !== undefined
+      ? win
+      : typeof window !== 'undefined'
+        ? (window as AmapWindow)
+        : null
+  return target?.AMap ?? null
 }
 
 function resolveWindow(options: LoadAmapOptions): AmapWindow | null {
@@ -201,6 +213,14 @@ function beginLoad(
 export function loadAmap(options: LoadAmapOptions = {}): Promise<AmapNamespace | null> {
   if (amapPromise) return amapPromise
 
+  const explicitOptions = 'key' in options || 'inject' in options || 'win' in options || 'doc' in options
+  if (!explicitOptions && pendingPreloadFailure) {
+    // 消费本轮预热刚产生的失败结果，避免同一次页面加载在 10ms 内重复发第二次脚本请求；
+    // 消费后立即清零，下次页面刷新或重新挂载仍会重试。
+    pendingPreloadFailure = false
+    return Promise.resolve(null)
+  }
+
   const key = (options.key ?? readEnvKey()).trim()
   if (!key) return Promise.resolve(null)
 
@@ -228,7 +248,30 @@ export function loadAmap(options: LoadAmapOptions = {}): Promise<AmapNamespace |
   return promise
 }
 
+/**
+ * 提前静默预热高德 JS SDK（例如进入规划页填表期间或详情页拉取数据时并行预加载）。
+ * 无 Key 或 SSR 环境下零副作用、零外部请求。
+ */
+export function preloadAmap(options: LoadAmapOptions = {}): Promise<AmapNamespace | null> {
+  const key = (options.key ?? readEnvKey()).trim()
+  if (!key) return Promise.resolve(null)
+  const already = getLoadedAmap('win' in options ? options.win : undefined)
+  if (already) return Promise.resolve(already)
+  if (amapPromise) return amapPromise
+
+  const explicitOptions = 'key' in options || 'inject' in options || 'win' in options || 'doc' in options
+  if (!explicitOptions && pendingPreloadFailure) return Promise.resolve(null)
+
+  return loadAmap(options).then((amap) => {
+    if (!amap && !explicitOptions) {
+      pendingPreloadFailure = true
+    }
+    return amap
+  })
+}
+
 /** 仅测试用：清掉模块级单例，避免用例之间互相影响。 */
 export function resetAmapLoaderForTest(): void {
   amapPromise = null
+  pendingPreloadFailure = false
 }
