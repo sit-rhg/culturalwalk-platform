@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "include": [
+    "playwright.authoring-media.config.ts",
+    "e2e-authoring-media/**/*.ts"
+  ]
+}

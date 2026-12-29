@@ -418,3 +418,72 @@ def test_orchestrator_failed_step_keeps_degraded_mark() -> None:
     assert result.failed_step.agent is AgentName.CRITIC
     assert result.failed_step.degraded is False
     assert result.steps[0].degraded is True
+
+
+# ---------------------------------------------------------------- temperature 与 json_mode（D-14）
+
+
+def test_openai_compatible_omits_optional_params_by_default() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return _chat_ok('{"ok": true}')
+
+    result = _client(handler).complete("排一天")
+    assert result.degraded is False
+    assert "temperature" not in payloads[0]
+    assert "response_format" not in payloads[0]
+
+
+def test_openai_compatible_forwards_temperature_and_json_mode() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return _chat_ok('{"ok": true}')
+
+    client = _client(handler, temperature=0.0, json_mode=True)
+    res1 = client.complete("严格摘录")
+    res2 = client.complete("略微放宽", temperature=0.3, json_mode=False)
+
+    assert res1.degraded is False and res2.degraded is False
+    assert payloads[0]["temperature"] == 0.0
+    assert payloads[0]["response_format"] == {"type": "json_object"}
+    assert payloads[1]["temperature"] == 0.3
+    assert "response_format" not in payloads[1]
+
+
+def test_openai_compatible_json_mode_retries_without_response_format_on_400() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        payloads.append(body)
+        if "response_format" in body:
+            return httpx.Response(400, json={"error": {"message": "response_format unsupported"}})
+        return _chat_ok('{"days": [{"day_index": 1, "items": ["岳麓书院"]}]}')
+
+    result = _client(handler, temperature=0.1, json_mode=True).complete("排一天")
+
+    assert result.degraded is False
+    assert len(payloads) == 2
+    assert payloads[0]["response_format"] == {"type": "json_object"}
+    assert payloads[0]["temperature"] == 0.1
+    assert "response_format" not in payloads[1]
+    assert payloads[1]["temperature"] == 0.1
+    assert result.data()["days"][0]["items"] == ["岳麓书院"]
+
+
+def test_build_llm_forwards_temperature_and_json_mode() -> None:
+    full = _settings(
+        llm_provider="openai-compatible",
+        llm_base_url=BASE_URL,
+        llm_api_key=API_KEY,
+        llm_model="deepseek-chat",
+    )
+    built = build_llm(full, timeout_seconds=8.0, temperature=0.0, json_mode=True)
+    assert isinstance(built, OpenAICompatibleLLM)
+    assert built._timeout_seconds == 8.0
+    assert built._temperature == 0.0
+    assert built._json_mode is True

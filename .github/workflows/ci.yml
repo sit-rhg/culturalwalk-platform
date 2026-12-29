@@ -160,6 +160,11 @@ jobs:
         env:
           E2E_CHANNEL: chromium
         run: pnpm test:e2e:map
+      - name: E2E（作者端媒体上传，独立配置）
+        working-directory: apps/web
+        env:
+          E2E_CHANNEL: chromium
+        run: pnpm test:e2e:authoring-media
       - name: 失败时留证据
         if: failure()
         uses: actions/upload-artifact@v4

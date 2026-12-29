@@ -5,8 +5,11 @@
 
 import type { Schemas } from '@/api/types'
 
+import type { MediaUploadState } from '@/modules/media-upload/media-client'
 import { moneyRange } from '@/shared/format'
 import { safeUuid } from '@/shared/uuid'
+
+import { nodeMediaPayloadIds, type NodeMediaUploadItem } from './node-media'
 
 /** 交通方式，与契约 RouteNodeInput.transport 的枚举一致 */
 export type Transport = NonNullable<Schemas['RouteNodeInput']['transport']>
@@ -55,6 +58,12 @@ export type EditableNode = {
   source_ids: string[]
   /** 保留既有媒体配图编号，避免整表替换 PUT /nodes 时静默清空 */
   media_asset_ids?: string[]
+  /** 载入时的媒体编号快照：区分服务端已有与本次刚上传，412 合并提示与脏状态都靠它 */
+  _orig_media_asset_ids?: string[]
+  /** 节点实拍图的上传/扫描状态；缺省编号视为历史数据或已通过扫描 */
+  _media_states?: Record<string, MediaUploadState>
+  /** 上传中的本地卡片；扫描通过前不写入 media_asset_ids，避免把未过审图片提交给接口 */
+  _media_pending?: NodeMediaUploadItem[]
   /** 记录载入时的区间价快照：未改价格框时原样回传区间，不把 price_max 抹平为 price_min */
   _orig_price_yuan?: string
   _orig_price_min?: number | null
@@ -71,6 +80,7 @@ export function normalizeTransport(value: string | null | undefined): Transport 
 
 export function toEditableNode(node: DraftNode): EditableNode {
   const priceYuan = fenToYuan(node.price_min ?? node.price_max)
+  const mediaAssetIds = [...(node.media_asset_ids ?? [])]
   return {
     uid: safeUuid(),
     place_id: node.place?.id ?? '',
@@ -81,7 +91,10 @@ export function toEditableNode(node: DraftNode): EditableNode {
     note: node.note ?? '',
     price_yuan: priceYuan,
     source_ids: [...(node.source_ids ?? [])],
-    media_asset_ids: [...(node.media_asset_ids ?? [])],
+    media_asset_ids: mediaAssetIds,
+    _orig_media_asset_ids: [...mediaAssetIds],
+    _media_states: {},
+    _media_pending: [],
     _orig_price_yuan: priceYuan,
     _orig_price_min: node.price_min ?? null,
     _orig_price_max: node.price_max ?? null,
@@ -156,7 +169,8 @@ export function validateNodes(nodes: readonly EditableNode[]): string | null {
  * 门票写回：
  * - 用户未改过价格框且原始为区间价（如行程规划转来的 0–40 元）→ 原样回传 (price_min, price_max)；
  * - 用户改过价格框 → price_min = price_max = 元 × 100；
- * - 始终保留既有 media_asset_ids，杜绝静默清空配图。
+ * - media_asset_ids 始终显式输出（包括空数组）：用户删光图片也要能保存清空，且纳入脏状态比较；
+ *   只提交已 clean 或原草稿已有的编号，扫描中/失败的新图不写入载荷。
  */
 export function buildNodePayload(nodes: readonly EditableNode[]): Schemas['RouteNodeInput'][] {
   return nodes.map((node) => {
@@ -177,9 +191,7 @@ export function buildNodePayload(nodes: readonly EditableNode[]): Schemas['Route
       price_min: priceMin,
       price_max: priceMax,
       source_ids: [...node.source_ids],
-    }
-    if (node.media_asset_ids && node.media_asset_ids.length > 0) {
-      payload.media_asset_ids = [...node.media_asset_ids]
+      media_asset_ids: nodeMediaPayloadIds(node),
     }
     return payload
   })
