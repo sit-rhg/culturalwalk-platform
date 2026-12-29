@@ -9,12 +9,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.modules.identity.models import STATUS_DISABLED
+from app.modules.media.models import MediaAsset, MediaZone, ScanState
 from app.modules.moderation.models import Publication, PublicationState
 from app.modules.routes.models import DraftState, RouteDraft, RouteVersion
 from app.modules.routes.service import RoutesService
@@ -24,6 +25,22 @@ ADMIN_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
 USER_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
 API = "/api/v1/users"
+
+
+def _cover_asset(db: Session, *, owner_id: uuid.UUID = USER_ID) -> uuid.UUID:
+    asset = MediaAsset(
+        owner_id=owner_id,
+        object_key=f"clean/{uuid.uuid4()}",
+        filename="cover.jpg",
+        mime="image/jpeg",
+        size=1024,
+        zone=MediaZone.CLEAN,
+        scan_state=ScanState.CLEAN,
+        upload_expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.add(asset)
+    db.flush()
+    return asset.id
 
 
 def _published_route(
@@ -36,6 +53,7 @@ def _published_route(
     created_at: datetime | None = None,
     publication_state: PublicationState | None = PublicationState.PUBLISHED,
     channel: str = "user",
+    cover_asset_id: uuid.UUID | None = None,
 ) -> RouteVersion:
     """造一条冻结过的路线；给了 route_id 就同时写一条发布记录。
 
@@ -46,6 +64,7 @@ def _published_route(
         owner_id=owner_id,
         title=title,
         summary=summary,
+        cover_asset_id=cover_asset_id,
         theme_tags=["老街"],
         duration_minutes=180,
         channel=channel,
@@ -60,6 +79,7 @@ def _published_route(
         snapshot={
             "title": title,
             "summary": summary,
+            "cover_asset_id": (str(cover_asset_id) if cover_asset_id is not None else None),
             "theme_tags": ["老街", "夜宵"],
             "duration_minutes": 180,
             "nodes": [],
@@ -285,3 +305,19 @@ def test_真实发布与下线接口实时同步到作者公开主页(
     profile_offline = client.get(f"{API}/{USER_ID}/profile")
     assert profile_offline.status_code == 200
     assert profile_offline.json()["published_routes"] == []
+
+
+def test_主页路线卡片透出已扫描通过的封面(client: TestClient, db_session: Session) -> None:
+    cover_id = _cover_asset(db_session)
+    with_cover = uuid.uuid4()
+    _published_route(db_session, owner_id=USER_ID, route_id=with_cover, cover_asset_id=cover_id)
+    without_cover = uuid.uuid4()
+    _published_route(db_session, owner_id=USER_ID, route_id=without_cover)
+    db_session.commit()
+
+    response = client.get(f"{API}/{USER_ID}/profile")
+    assert response.status_code == 200, response.text
+    cards = {item["id"]: item for item in response.json()["published_routes"]}
+    assert cards[str(with_cover)]["cover_url"] == f"/api/v1/media/{cover_id}/file"
+    # 主页接口沿用 response_model_exclude_none=True，无封面时不返回该键。
+    assert cards[str(without_cover)].get("cover_url") is None

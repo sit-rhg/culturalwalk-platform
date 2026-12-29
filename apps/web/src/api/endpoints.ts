@@ -3,7 +3,7 @@
  * 页面只拿视图模型，不再自己拼 URL 或读 snake_case。
  */
 import { api } from '@/shared/api'
-import type { Schemas } from '@/api/types'
+import type { paths, Schemas } from '@/api/types'
 
 import {
   type AuditLog,
@@ -42,8 +42,47 @@ export async function fetchRoutePage(query: string): Promise<Page<RouteSummary>>
   return toPage(await api.get<RawPage<RouteSummary>>(`/routes${suffix}`))
 }
 
+export interface FetchHomeOptions {
+  city?: string
+  ifNoneMatch?: string | null
+  signal?: AbortSignal
+}
+
+export interface HomeFetchResult {
+  /** 304 时没有响应体，由调用方复用自己缓存的 HomeResponse。 */
+  data: Schemas['HomeResponse'] | null
+  etag: string | null
+  notModified: boolean
+}
+
+/** 发现页 GET /home：只做条件请求适配，传输、超时、错误信封与 401 刷新统一由 shared/api 处理。 */
+export async function fetchHome(options: FetchHomeOptions = {}): Promise<HomeFetchResult> {
+  const params = new URLSearchParams()
+  const city = options.city?.trim()
+  if (city) params.set('city', city)
+  const query = params.toString()
+  const suffix = query ? `?${query}` : ''
+  const ifNoneMatch = options.ifNoneMatch?.trim()
+  const meta = await api.getWithMeta<Schemas['HomeResponse']>(`/home${suffix}`, {
+    headers: ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : undefined,
+    signal: options.signal,
+  })
+  if (meta.notModified) {
+    return { data: null, etag: meta.etag ?? ifNoneMatch ?? null, notModified: true }
+  }
+  return { data: meta.data, etag: meta.etag, notModified: false }
+}
+
 export async function fetchRouteDetail(routeId: string): Promise<RouteDetail> {
   return api.get<RouteDetail>(`/routes/${seg(routeId)}`)
+}
+
+/** Fork 已发布路线：无请求体，靠 Idempotency-Key 让同一确认操作的重试落到同一草稿。 */
+export async function forkRoute(
+  routeId: string,
+  idempotencyKey: string,
+): Promise<Schemas['RouteDraft']> {
+  return api.post<Schemas['RouteDraft']>(`/routes/${seg(routeId)}/fork`, undefined, { idempotencyKey })
 }
 
 /** 收藏 / 取消收藏：后端两个方向都返回 204，没有 body，状态只能在本地翻转。 */
@@ -228,6 +267,15 @@ export async function contributePlaceFact(
   return api.post<PlaceFact>(`/places/${seg(placeId)}/contributions`, input)
 }
 
+export async function askPlaceQa(
+  placeId: string,
+  question: string,
+): Promise<Schemas['PlaceQaOutput']> {
+  return api.post<Schemas['PlaceQaOutput']>(`/places/${seg(placeId)}/qa`, {
+    question: question.trim(),
+  })
+}
+
 /**
  * 整表替换草稿节点。契约把 If-Match 标成必填：不带就是 422，
  * 带了但落后于库里的 lock_version 是 412 STALE_DRAFT_VERSION。
@@ -289,4 +337,35 @@ export async function sharePlan(planId: string): Promise<PlanShare> {
 
 export async function fetchSharedPlan(shareToken: string): Promise<SharedPlanDetail> {
   return api.get<SharedPlanDetail>(`/plans/shared/${seg(shareToken)}`)
+}
+
+/** /media/intent 的请求体在契约里是内联类型，没有独立的 schema 名字。 */
+export type MediaIntentInput =
+  paths['/media/intent']['post']['requestBody']['content']['application/json']
+
+export async function createMediaIntent(
+  input: MediaIntentInput,
+  idempotencyKey?: string,
+): Promise<Schemas['MediaIntent']> {
+  return api.post<Schemas['MediaIntent']>(
+    '/media/intent',
+    input,
+    idempotencyKey ? { idempotencyKey } : undefined,
+  )
+}
+
+export async function completeMediaUpload(mediaId: string): Promise<Schemas['MediaAsset']> {
+  return api.post<Schemas['MediaAsset']>(`/media/${seg(mediaId)}/complete`)
+}
+
+export async function fetchMediaAsset(
+  mediaId: string,
+  signal?: AbortSignal,
+): Promise<Schemas['MediaAsset']> {
+  return api.get<Schemas['MediaAsset']>(`/media/${seg(mediaId)}`, signal ? { signal } : undefined)
+}
+
+/** 只供后台清理使用；解除封面绑定不能调用它。 */
+export async function deleteMediaAsset(mediaId: string): Promise<void> {
+  await api.del<void>(`/media/${seg(mediaId)}`)
 }

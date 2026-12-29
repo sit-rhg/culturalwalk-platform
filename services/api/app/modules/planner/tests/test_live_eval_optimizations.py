@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from app.adapters.geo import (
     FakeMapProvider,
@@ -121,7 +122,8 @@ def test_verifier_grounds_sources_from_allowed_candidates_and_keeps_missing_unve
 def test_deterministic_avoid_filter_blocks_avoided_spots_and_respects_themes_and_floor() -> None:
     """确定性避雷围栏覆盖降级与补位路径，且显式主题优先、池底保底防 PLAN_EMPTY。"""
     terms = extract_avoid_terms("希望专看书院和古建，避开宗教寺庙道观", themes=["历史"])
-    assert "宗教" in terms and "寺" in terms and "宫" in terms
+    assert "宗教" in terms and "寺" in terms and "寺庙" in terms and "道观" in terms
+    assert "宫" not in terms and "观" not in terms
 
     # 显式勾选主题受到保护，不被误删
     protected_terms = extract_avoid_terms("避开美食小吃", themes=["美食"])
@@ -310,3 +312,146 @@ def test_planner_skips_redundant_baseline_map_calls_and_geo_shares_amap_cache() 
         assert unverified._primary is not third._primary
     finally:
         clear_shared_map_cache()
+
+
+def test_avoid_terms_do_not_false_positive_yuelu_district_or_non_religious_spots() -> None:
+    """P-112 复审 P1-1：爬山避雷不误杀岳麓区平地地标，宗教避雷不误杀火宫殿/学宫/文庙。"""
+    seed_path = Path(__file__).resolve().parents[2] / "catalog" / "seed_data.json"
+    raw_places = json.loads(seed_path.read_text(encoding="utf-8"))["places"]
+    seed_cands = [
+        _cand(
+            item["slug"],
+            item["name"],
+            district=item.get("district") or "",
+            tags=tuple(item.get("culture_tags") or ()),
+        )
+        for item in raw_places
+    ]
+
+    # 1. 不想爬山：保留岳麓区平地/水岸核心地标，剔除岳麓山上点位；「不想错过」不得误提取
+    hike_terms = extract_avoid_terms("带老人小孩不想爬山")
+    assert "岳麓" not in hike_terms and "岳麓山" in hike_terms
+    assert extract_avoid_terms("不想错过岳麓书院") == ()
+    hike_kept = {c.name for c in filter_avoided_candidates(seed_cands, hike_terms)}
+    for must_keep in (
+        "岳麓书院",
+        "橘子洲",
+        "湖南大学",
+        "谢子龙影像艺术馆",
+        "李自健美术馆",
+    ):
+        assert must_keep in hike_kept
+    for must_drop in ("爱晚亭", "麓山寺", "云麓宫"):
+        assert must_drop not in hike_kept
+
+    # 2. 行政区避雷词仍准确匹配 district（避开河西 → 岳麓区）
+    west_terms = extract_avoid_terms("避开河西")
+    west_kept = filter_avoided_candidates(seed_cands, west_terms)
+    assert all(c.district != "岳麓区" for c in west_kept)
+
+    # 3. 避开宗教寺庙道观：保留火宫殿/学宫/詹王宫/万寿宫/西文庙坪，剔除寺庙道观教堂
+    rel_terms = extract_avoid_terms("避开宗教寺庙道观")
+    rel_kept = {c.name for c in filter_avoided_candidates(seed_cands, rel_terms)}
+    for must_keep in (
+        "火宫殿",
+        "高正街与善化县学宫旧址",
+        "詹王宫遗址",
+        "乔口渔都万寿宫与杜甫泊舟处",
+        "西文庙坪道冠古今牌坊",
+    ):
+        assert must_keep in rel_kept
+    for must_drop in ("开福寺", "麓山寺", "云麓宫", "北正街基督教堂"):
+        assert must_drop not in rel_kept
+
+    # 单字「观」不得误杀含观字的非宗教名称
+    viewpoint = _cand("p-view", "湘江观景台", tags=("自然", "江景"))
+    temple = _cand("p-t", "开福寺", tags=("宗教",))
+    kept_view = filter_avoided_candidates([viewpoint, temple], rel_terms)
+    assert [c.place_id for c in kept_view] == ["p-view"]
+
+
+def test_planner_baseline_and_repair_never_leak_avoided_spots() -> None:
+    """P-112 复审 P1-2：ctx.candidates 混入避雷点时，降级分支与局部补位均不得放回避雷点。"""
+    clean_a = _cand("p-a", "岳麓书院", district="岳麓区", tags=("历史", "教育"))
+    clean_b = _cand("p-b", "天心阁", district="天心区", tags=("历史", "建筑"))
+    avoid_temple = _cand("p-temple", "开福寺", district="开福区", tags=("宗教", "历史"))
+
+    # 1. AI 降级分支（ai_plan is None）
+    degraded_llm = _StubLLM(
+        LLMResult(text="{}", provider="fake", model="fake", degraded=True, error="timeout")
+    )
+    ctx_deg = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=50000,
+        preferences={"pace": "normal", "preference_text": "避开宗教寺庙"},
+        candidates=[avoid_temple, clean_a, clean_b],
+        allowed_candidates=[avoid_temple, clean_a, clean_b],
+    )
+    PlannerAgent(llm=degraded_llm, map_provider=FakeMapProvider()).run(ctx_deg)
+    deg_ids = {str(item["place_id"]) for item in ctx_deg.schedule}
+    assert "p-temple" not in deg_ids
+    assert deg_ids == {"p-a", "p-b"}
+
+    # 2. AI 仅选 1 个合法点触发局部补位，避雷点仍不得被补入日程
+    partial_llm = _StubLLM(
+        LLMResult(
+            text=json.dumps(
+                {
+                    "days": [
+                        {
+                            "day_index": 1,
+                            "intro": "人文线",
+                            "stops": [{"place_id": "p-a", "reason": "核心站"}],
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            provider="openai-compatible",
+            model="deepseek-chat",
+        )
+    )
+    ctx_rep = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=50000,
+        preferences={"pace": "normal", "preference_text": "避开宗教寺庙"},
+        candidates=[avoid_temple, clean_a, clean_b],
+        allowed_candidates=[avoid_temple, clean_a, clean_b],
+    )
+    PlannerAgent(llm=partial_llm, map_provider=FakeMapProvider()).run(ctx_rep)
+    rep_ids = {str(item["place_id"]) for item in ctx_rep.schedule}
+    assert "p-temple" not in rep_ids
+    assert rep_ids == {"p-a", "p-b"}
+
+
+def test_critic_budget_issue_prefers_non_avoided_cheaper_alt() -> None:
+    """P-112 复审 P2-1：Critic 超预算替换建议优先推荐非避雷免费点，而非免费寺庙。"""
+    expensive = _cand("p-exp", "收费大馆", price=9000)
+    free_temple = _cand("p-temple", "免费古寺", price=0, tags=("宗教",))
+    free_clean = _cand("p-clean", "白沙古井", price=0, tags=("历史", "民俗"))
+    ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=1000,
+        preferences={"preference_text": "避开宗教寺庙"},
+        candidates=[expensive],
+        allowed_candidates=[expensive, free_temple, free_clean],
+        schedule=[
+            {
+                "day_index": 1,
+                "order": 1,
+                "place_id": "p-exp",
+                "name": "收费大馆",
+                "stay_minutes": 90,
+            }
+        ],
+    )
+    out = CriticAgent().run(ctx)
+    over_budget = next(issue for issue in out.issues if issue.get("rule") == "over_budget")
+    assert "白沙古井" in str(over_budget.get("replace_hint"))
+    assert "免费古寺" not in str(over_budget.get("replace_hint"))

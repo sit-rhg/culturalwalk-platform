@@ -4,7 +4,8 @@ import { computed, onMounted, ref } from 'vue'
 
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError } from '@/api/adapters'
-import { fetchMyDrafts, submitDraft, withdrawDraft } from '@/api/endpoints'
+import { fetchMyDrafts, markNotificationRead, submitDraft, withdrawDraft } from '@/api/endpoints'
+import RouteCover from '@/modules/route-cover/index.vue'
 import { api } from '@/shared/api'
 import { draftStateLabel, shortDate } from '@/shared/format'
 import { isLoggedIn } from '@/shared/session'
@@ -16,10 +17,12 @@ import {
   canSubmit,
   canWithdraw,
   draftCostLabel,
-  latestReviewReason,
+  draftCoverUrl,
+  latestReviewNotice,
   markSubmitted,
   markWithdrawn,
   nodeCountLabel,
+  replaceNotification,
   stateTone,
   submitButtonLabel,
   type Draft,
@@ -32,7 +35,20 @@ const drafts = ref<Draft[]>([])
 const loading = ref(true)
 const listError = ref('')
 const successText = ref('')
-const reviewReason = ref<string | null>(null)
+const notifications = ref<Schemas['Notification'][]>([])
+const dismissedNoticeIds = ref<string[]>([])
+const dismissedAnonymousNotice = ref(false)
+const reviewNotice = computed(() => {
+  const visible = notifications.value.filter((item) => {
+    if (item.id) return !dismissedNoticeIds.value.includes(item.id)
+    return !dismissedAnonymousNotice.value
+  })
+  return latestReviewNotice(visible, drafts.value)
+})
+
+const draftCovers = computed<Record<string, string | null>>(() =>
+  Object.fromEntries(drafts.value.map((draft) => [draft.id, draftCoverUrl(draft)])),
+)
 
 const details = ref<Record<string, RouteDraftDetail>>({})
 const detailLoading = ref<Record<string, boolean>>({})
@@ -71,9 +87,36 @@ async function loadDrafts(quiet = false): Promise<void> {
 async function loadReviewReason(): Promise<void> {
   try {
     const data = await api.get<{ items: Schemas['Notification'][] }>('/notifications')
-    reviewReason.value = latestReviewReason(data.items ?? [])
+    notifications.value = data.items ?? []
+    dismissedNoticeIds.value = []
+    dismissedAnonymousNotice.value = false
   } catch {
-    reviewReason.value = null
+    notifications.value = []
+  }
+}
+
+/** 关闭顶部退回/拒绝横幅并持久化标已读，避免切页重进后反复弹出同一条提醒。 */
+async function dismissReviewNotice(): Promise<void> {
+  const notice = reviewNotice.value
+  if (!notice) return
+  const target = notice.notificationId
+    ? notifications.value.find((entry) => entry.id === notice.notificationId)
+    : undefined
+
+  if (notice.notificationId) {
+    if (!dismissedNoticeIds.value.includes(notice.notificationId)) {
+      dismissedNoticeIds.value = [...dismissedNoticeIds.value, notice.notificationId]
+    }
+  } else {
+    dismissedAnonymousNotice.value = true
+  }
+
+  if (!target?.id) return
+  try {
+    const updated = await markNotificationRead(target)
+    notifications.value = replaceNotification(notifications.value, { ...target, ...updated })
+  } catch {
+    // 标已读网络失败时不阻塞投稿操作；当前会话保持隐藏，下次进入若仍未读会再次提醒
   }
 }
 
@@ -177,12 +220,18 @@ onMounted(() => {
         <button class="btn ghost small" type="button" @click="successText = ''">知道了</button>
       </div>
 
-      <div v-if="reviewReason" class="card reason-card">
-        <div class="row">
-          <span class="badge state-changes">已退回</span>
-          <span class="muted">审核编辑的退回理由</span>
+      <div v-if="reviewNotice" class="card reason-card">
+        <div class="reason-head">
+          <div class="row">
+            <span class="badge state-changes">{{ reviewNotice.isRejected ? '已拒绝' : '已退回' }}</span>
+            <span class="muted">
+              <template v-if="reviewNotice.draftTitle">「{{ reviewNotice.draftTitle }}」</template>
+              审核编辑的{{ reviewNotice.isRejected ? '拒绝' : '退回' }}理由
+            </span>
+          </div>
+          <button class="btn ghost small" type="button" @click="dismissReviewNotice">知道了</button>
         </div>
-        <p class="reason-text">{{ reviewReason }}</p>
+        <p class="reason-text">{{ reviewNotice.reason }}</p>
       </div>
 
       <div v-if="loading" class="draft-grid">
@@ -206,6 +255,14 @@ onMounted(() => {
         <div class="draft-grid">
           <article v-for="draft in drafts" :key="draft.id" class="card draft-card">
             <div class="draft-head">
+              <RouteCover
+                v-if="draftCovers[draft.id]"
+                :id="draft.id"
+                :title="draft.title"
+                :tags="draft.theme_tags ?? []"
+                :cover-url="draftCovers[draft.id]"
+                class="draft-cover"
+              />
               <h3 class="draft-title">{{ draft.title }}</h3>
               <span class="badge" :class="stateTone(stateOf(draft))">
                 {{ draftStateLabel(draft.state) }}
@@ -325,6 +382,14 @@ onMounted(() => {
   background: var(--amber-soft);
 }
 
+.reason-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .reason-text {
   margin: 8px 0 0;
   font-size: 13.5px;
@@ -355,6 +420,13 @@ onMounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+}
+
+.draft-cover {
+  width: 64px;
+  height: 44px;
+  border-radius: 8px;
+  flex-shrink: 0;
 }
 
 .draft-title {

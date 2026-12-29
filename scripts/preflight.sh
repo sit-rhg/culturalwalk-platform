@@ -92,6 +92,7 @@ run() { # run <名字> <命令...>
 }
 
 if [[ "$SCOPE" == "all" || "$SCOPE" == "api" ]]; then
+  run "模块边界检查"   bash -c '"$PY_BIN" scripts/check_imports.py'
   run "后端 lint"      bash -c 'cd services/api && "$PY_BIN" -m ruff check . && "$PY_BIN" -m ruff format --check .'
   run "后端测试"       bash -c 'cd services/api && "$PY_BIN" -m pytest -q'
 fi

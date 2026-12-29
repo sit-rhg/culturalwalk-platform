@@ -61,6 +61,16 @@ def test_dataset_has_thirty_places(places: list[SeedPlace]) -> None:
     assert len({p.slug for p in places}) == len(places), "slug 是幂等主键的来源，必须唯一"
 
 
+def test_every_place_has_distinct_coordinates(places: list[SeedPlace]) -> None:
+    """同巷不同文化点位应具备各自独立门牌坐标，避免路线示意图上完全重合遮挡。"""
+    seen: dict[tuple[float, float], list[str]] = {}
+    for p in places:
+        key = (round(float(p.lat), 5), round(float(p.lon), 5))
+        seen.setdefault(key, []).append(p.slug)
+    duplicated = {k: v for k, v in seen.items() if len(v) > 1}
+    assert duplicated == {}, f"存在完全重合坐标的种子点位：{duplicated}"
+
+
 def test_cd05_coverage_and_audit_corrections(places: list[SeedPlace]) -> None:
     """CD-05：全覆盖长沙 9 区县市、合法来源 URL、并落实勘误（剔除湘乡东山书院与重复楠木厅6号）。"""
     by_slug = {p.slug: p for p in places}

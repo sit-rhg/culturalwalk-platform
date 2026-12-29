@@ -63,6 +63,71 @@ def _asset(session_factory, *, owner_id: uuid.UUID) -> MediaAsset:
         return asset
 
 
+def _cover_asset(
+    session_factory, *, owner_id: uuid.UUID, draft_owner_id: uuid.UUID
+) -> tuple[MediaAsset, uuid.UUID]:
+    asset = MediaAsset(
+        id=uuid.uuid4(),
+        owner_id=owner_id,
+        object_key=f"clean/{owner_id}/{uuid.uuid4()}/cover.jpg",
+        filename="cover.jpg",
+        mime="image/jpeg",
+        size=1024,
+        zone=MediaZone.CLEAN,
+        scan_state=ScanState.CLEAN,
+        upload_expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    draft_id = uuid.uuid4()
+    with session_factory() as db:
+        db.add(asset)
+        db.add(
+            RouteDraft(
+                id=draft_id,
+                owner_id=draft_owner_id,
+                title="封面草稿",
+                state=DraftState.EDITING,
+                lock_version=1,
+                cover_asset_id=asset.id,
+            )
+        )
+        db.commit()
+        db.refresh(asset)
+        return asset, draft_id
+
+
+def test_delete_asset_referenced_as_cover_returns_409(client: TestClient, session_factory) -> None:
+    me = uuid.uuid4()
+    asset, draft_id = _cover_asset(session_factory, owner_id=me, draft_owner_id=me)
+
+    response = client.delete(f"{BASE}/{asset.id}", headers=_headers(me))
+
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["code"] == "MEDIA_IN_USE"
+    assert error["details"] == [
+        {
+            "field": "media_asset_ids",
+            "reason": f"草稿 {draft_id}（封面草稿）引用了该媒体",
+        }
+    ]
+    with session_factory() as db:
+        assert db.get(MediaAsset, asset.id).deleted_at is None
+
+
+def test_delete_own_asset_not_blocked_by_others_cover_draft(
+    client: TestClient, session_factory
+) -> None:
+    me = uuid.uuid4()
+    other = uuid.uuid4()
+    asset, _draft_id = _cover_asset(session_factory, owner_id=me, draft_owner_id=other)
+
+    response = client.delete(f"{BASE}/{asset.id}", headers=_headers(me))
+
+    assert response.status_code == 204, response.text
+    with session_factory() as db:
+        assert db.get(MediaAsset, asset.id).deleted_at is not None
+
+
 def test_delete_own_unreferenced_asset_is_soft_delete(client: TestClient, session_factory) -> None:
     me = uuid.uuid4()
     asset = _asset(session_factory, owner_id=me)

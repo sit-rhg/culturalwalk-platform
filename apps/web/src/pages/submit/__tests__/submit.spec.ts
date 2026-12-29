@@ -6,6 +6,7 @@ import {
   canSubmit,
   canWithdraw,
   draftCostLabel,
+  draftCoverUrl,
   latestReviewReason,
   markSubmitted,
   markWithdrawn,
@@ -95,6 +96,20 @@ describe('FE-06 提交审核卡片', () => {
     expect(
       latestReviewReason([{ type: 'review_request_changes', payload: { reason: '   ' } }]),
     ).toBeNull()
+  })
+
+  it('草稿封面按需透传：无字段不占位，危险地址被过滤', () => {
+    const base = draft('d-001', 'EDITING')
+    expect(draftCoverUrl(base)).toBeNull()
+
+    const withCover = Object.assign({}, base, { cover_url: '  https://example.com/draft.webp  ' })
+    expect(draftCoverUrl(withCover)).toBe('https://example.com/draft.webp')
+
+    const unsafe = Object.assign({}, base, { cover_url: 'javascript:alert(1)' })
+    expect(draftCoverUrl(unsafe)).toBeNull()
+
+    const nonString = Object.assign({}, base, { cover_url: 123 })
+    expect(draftCoverUrl(nonString)).toBeNull()
   })
 
   it('费用按分换元展示，缺价节点单独标注', () => {

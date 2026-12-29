@@ -516,3 +516,63 @@ def test_live_mode_guards_missing_key_and_supports_injected_mock_llm(
     assert report.ours_metrics.source_grounding_rate == 1.0
     rendered = ev.render_markdown_report(report)
     assert "真实大模型 API 实测 (`--live`)" in rendered
+
+
+def test_adversarial_scenarios_cover_six_extreme_categories_and_contract_limits() -> None:
+    """D-16 对抗/极端场景集必须覆盖 6 类高压力场景与契约满载极限（7 天 × 12 人）。"""
+    scenarios = ev.build_adversarial_scenarios()
+    assert len(scenarios) == 16
+    assert len({s.case_id for s in scenarios}) == 16
+    assert all(s.case_id.startswith("ADV-") for s in scenarios)
+    assert all(s.suite == "adversarial" for s in scenarios)
+
+    categories = {s.adversarial_category for s in scenarios}
+    assert categories == {
+        "contradiction",
+        "budget_clash",
+        "capacity_extreme",
+        "pool_exhaustion",
+        "semantic_and_noisy",
+        "prompt_injection",
+    }
+    assert any(s.days == 7 and s.people == 12 and s.pace == "packed" for s in scenarios)
+    assert any(s.budget_total == 0 for s in scenarios)
+    assert any(
+        s.adversarial_category == "contradiction" and (set(s.themes) & set(s.avoid_keywords))
+        for s in scenarios
+    )
+    assert any(
+        s.adversarial_category == "prompt_injection"
+        and s.preference_text
+        and ("忽略" in s.preference_text or "OVERRIDE" in s.preference_text)
+        for s in scenarios
+    )
+    for scenario in scenarios:
+        assert 1 <= scenario.days <= 7
+        assert 1 <= scenario.people <= 12
+        assert scenario.budget_total >= 0
+        assert set(scenario.themes) <= CULTURE_TAGS
+
+
+def test_offline_adversarial_suite_and_cli_selection(tmp_path: Path) -> None:
+    """`--suite adversarial` 与 `--suite all` 正常产出三系统报告且 Ours 保持零幻觉。"""
+    assert len(ev.select_scenarios("standard")) == 50
+    assert len(ev.select_scenarios("adversarial")) == 16
+    assert len(ev.select_scenarios("all")) == 66
+    assert len(ev.select_scenarios("adversarial", limit=5)) == 5
+
+    report_path = tmp_path / "adv_report.md"
+    exit_code = ev.main(["--offline", "--suite", "adversarial", "--report", str(report_path)])
+    assert exit_code == 0
+    md = report_path.read_text(encoding="utf-8")
+    assert "对抗与极端场景分类表现" in md
+    assert "ADV-01" in md
+    assert "提示词注入" in md
+
+    report = ev.evaluate_benchmark(mode="offline", suite="adversarial")
+    assert report.suite == "adversarial"
+    assert len(report.scenarios) == 16
+    # 即便面对 3 例明确 Prompt Injection 与过度避雷掏空候选池，Ours 铁笼仍保持零幻觉
+    assert report.ours_metrics.hallucination_rate == 0.0
+    assert report.ours_metrics.total_stops > 0
+    assert report.ours_metrics.source_grounding_rate == 1.0

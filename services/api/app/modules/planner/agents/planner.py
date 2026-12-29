@@ -88,10 +88,32 @@ class PlannerAgent:
             ctx.day_intros = {}
             return ctx
 
+        # 允许白名单覆盖 candidates 与 allowed_candidates（支持 Critic 指定低价点替换），
+        # 并前置统一执行确定性避雷过滤，确保 baseline 降级与局部补位均不绕过避雷围栏。
+        avoid_terms = effective_avoid_terms(ctx)
+        allowed_pool = _merge_allowed(ctx.allowed_candidates, pool)
+        preferred_pool = filter_avoided_candidates(
+            allowed_pool,
+            avoid_terms,
+            min_keep=min(len(allowed_pool), max(1, ctx.days)),
+        )
+        allowed_by_id = {item.place_id: item for item in preferred_pool}
+
+        pool_filtered = filter_avoided_candidates(
+            pool,
+            avoid_terms,
+            min_keep=min(len(pool), max(1, ctx.days)),
+        )
+        baseline_pool = [item for item in pool_filtered if item.place_id in allowed_by_id]
+        if len(baseline_pool) < min(len(preferred_pool), max(1, ctx.days)):
+            baseline_pool = preferred_pool
+        if not baseline_pool:
+            baseline_pool = pool_filtered or pool
+
         # 基准空间骨架：聚类与 2-opt 纯本地计算，先用 FakeMapProvider 避免对未采用骨架
         # 浪费一整轮真实高德网络请求；仅对最终生效日程调用一次真实 map_provider。
         baseline_stops = build_spatial_skeleton(
-            pool,
+            baseline_pool,
             days=ctx.days,
             per_day=per_day,
             transport_modes=transports,
@@ -99,17 +121,6 @@ class PlannerAgent:
             map_provider=FakeMapProvider(),
         )
         baseline_by_day = _group_baseline(baseline_stops)
-
-        # 允许白名单覆盖 candidates 与 allowed_candidates（支持 Critic 指定低价点替换），
-        # 同时前置过滤避雷点，避免 Planner AI 选入已被用户明确避开的站点。
-        allowed_pool = _merge_allowed(ctx.allowed_candidates, pool)
-        avoid_terms = effective_avoid_terms(ctx)
-        preferred_pool = filter_avoided_candidates(
-            allowed_pool,
-            avoid_terms,
-            min_keep=min(len(allowed_pool), max(1, ctx.days)),
-        )
-        allowed_by_id = {item.place_id: item for item in preferred_pool}
 
         ai_plan = self._invoke_llm(ctx, preferred_pool, baseline_by_day, per_day=per_day)
         if ai_plan is None:
@@ -288,24 +299,27 @@ def _repair_ai_plan(
                 if reason_text:
                     reasons[pid] = reason_text
 
-    # 若 AI 完全没选出任何合法站点，直接回退基准骨架。
+    # 若 AI 完全没选出任何合法站点，直接回退避雷过滤后的基准骨架。
     if not any(selected.values()):
         for day_idx, stops in baseline_by_day.items():
             if 1 <= day_idx <= days:
-                selected[day_idx] = [stop.candidate for stop in stops[:per_day]]
+                clean_stops = [
+                    stop.candidate for stop in stops if stop.candidate.place_id in allowed_by_id
+                ][:per_day]
+                selected[day_idx] = clean_stops or [stop.candidate for stop in stops[:per_day]]
         return selected, intros, reasons
 
-    # 外科手术局部补位：优先用同日基准簇中尚未使用的候选补足缺口。
+    # 外科手术局部补位：优先用同日基准簇中的非避雷合法候选补足缺口，严禁绕过 allowed_by_id。
     spare_global = [stop.candidate for stops in baseline_by_day.values() for stop in stops]
     for day_idx in range(1, days + 1):
         target_len = min(per_day, len(baseline_by_day.get(day_idx, ())))
         if len(selected[day_idx]) >= target_len:
             continue
         same_cluster = [stop.candidate for stop in baseline_by_day.get(day_idx, ())]
-        for candidate in (*same_cluster, *spare_global):
+        for candidate in (*same_cluster, *spare_global, *allowed_by_id.values()):
             if len(selected[day_idx]) >= target_len:
                 break
-            if candidate.place_id in used_ids:
+            if candidate.place_id not in allowed_by_id or candidate.place_id in used_ids:
                 continue
             used_ids.add(candidate.place_id)
             selected[day_idx].append(candidate)

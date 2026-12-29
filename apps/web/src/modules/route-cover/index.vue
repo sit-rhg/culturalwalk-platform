@@ -11,16 +11,21 @@ const props = withDefaults(
     tags?: readonly string[]
     coverUrl?: string | null
     variant?: 'card' | 'hero'
+    eager?: boolean
+    alt?: string
   }>(),
   {
     title: null,
     tags: () => [],
     coverUrl: null,
     variant: 'card',
+    eager: false,
+    alt: '',
   },
 )
 
 const imgBroken = ref(false)
+const hasAlt = computed(() => props.alt.trim().length > 0)
 watch(
   () => [props.id, props.title, props.coverUrl],
   () => {
@@ -47,12 +52,17 @@ const glowId = computed(() => `${gradId.value}-glow`)
 </script>
 
 <template>
-  <div class="route-cover" :class="`variant-${variant}`" aria-hidden="true">
+  <div
+    class="route-cover"
+    :class="`variant-${variant}`"
+    :aria-hidden="hasAlt ? undefined : 'true'"
+  >
     <template v-if="effectiveCoverUrl">
       <img
         :src="effectiveCoverUrl"
-        alt=""
-        loading="lazy"
+        :alt="alt"
+        :loading="eager ? 'eager' : 'lazy'"
+        decoding="async"
         class="cover-img"
         @error="imgBroken = true"
       />

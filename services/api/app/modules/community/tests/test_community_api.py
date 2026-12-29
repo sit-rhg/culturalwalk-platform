@@ -14,13 +14,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.pagination import DEFAULT_LIMIT
 from app.modules.audit.models import AuditLog
 from app.modules.catalog.models import FactConfidence, Place, PlaceFact, PlaceSource, PlaceStatus
 from app.modules.community.models import Comment, CommunityIdempotencyResponse, Favorite
 from app.modules.community.repository import CommunityRepository
 from app.modules.community.service import CommunityService
+from app.modules.media.models import MediaAsset, MediaZone, ScanState
 from app.modules.moderation.models import Publication, PublicationState
 from app.modules.routes.models import RouteDraft, RouteVersion
+from app.modules.routes.service import RoutesService
 
 # 与 conftest 种的两个账号一致（conftest 里是字符串常量，这里用 UUID 方便落库）
 ADMIN_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -52,6 +55,28 @@ def _place(db: Session) -> uuid.UUID:
     return place.id
 
 
+def _cover_asset(
+    db: Session,
+    *,
+    owner_id: uuid.UUID = ADMIN_ID,
+    zone: MediaZone = MediaZone.CLEAN,
+    scan_state: ScanState = ScanState.CLEAN,
+) -> uuid.UUID:
+    asset = MediaAsset(
+        owner_id=owner_id,
+        object_key=f"clean/{uuid.uuid4()}",
+        filename="cover.jpg",
+        mime="image/jpeg",
+        size=1024,
+        zone=zone,
+        scan_state=scan_state,
+        upload_expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.add(asset)
+    db.flush()
+    return asset.id
+
+
 def _snapshot(
     *,
     title: str,
@@ -63,10 +88,12 @@ def _snapshot(
     audience: list[str] | None = None,
     note: str | None = None,
     source_ids: list[str] | None = None,
+    cover_asset_id: uuid.UUID | None = None,
 ) -> dict:
     return {
         "title": title,
         "summary": "从东方红广场上山",
+        "cover_asset_id": str(cover_asset_id) if cover_asset_id is not None else None,
         "theme_tags": theme_tags,
         "audience": audience or [],
         "duration_minutes": duration_minutes,
@@ -99,6 +126,7 @@ def _published_route(
     audience: list[str] | None = None,
     note: str | None = None,
     source_ids: list[str] | None = None,
+    cover_asset_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """造一条「已发布」路线：版本 + 一条 PUBLISHED 发布记录（真实发布流程的形状）。"""
     tags = theme_tags or ["历史"]
@@ -106,6 +134,7 @@ def _published_route(
         owner_id=author_id,
         title=title,
         summary="从东方红广场上山",
+        cover_asset_id=cover_asset_id,
         theme_tags=tags,
         duration_minutes=duration_minutes,
     )
@@ -126,6 +155,7 @@ def _published_route(
             audience=audience,
             note=note,
             source_ids=source_ids,
+            cover_asset_id=cover_asset_id,
         ),
         content_hash="a" * 64,
         created_by=author_id,
@@ -133,6 +163,8 @@ def _published_route(
     )
     db.add(version)
     db.flush()
+    # 公开读只认 routes 主表；造数据时必须把发布动作同步到主表。
+    RoutesService(db).sync_published_route(route_id=route_id, version=version)
     db.add(
         Publication(
             submission_id=uuid.uuid4(),
@@ -218,6 +250,7 @@ def test_unpublished_route_is_not_public(client: TestClient, db_session: Session
         select(Publication).where(Publication.route_id == gone)
     ).scalar_one()
     publication.state = PublicationState.UNPUBLISHED
+    RoutesService(db_session).mark_route_unpublished(route_id=gone)
     db_session.commit()
 
     body = client.get(ROUTES_API).json()
@@ -295,6 +328,136 @@ def test_list_default_sorts_by_favorites(client: TestClient, db_session: Session
     mismatched = client.get(ROUTES_API, params={"sort": "latest", "cursor": first["next_cursor"]})
     assert mismatched.status_code == 400
     assert mismatched.json()["error"]["code"] == "INVALID_CURSOR"
+
+
+def test_public_list_skips_full_loads_and_batches_sql(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """列表路径不能再全量拉路线/收藏 map，每批只走 SQL 游标分页。"""
+    _published_route(db_session, title="路线甲", published_at=datetime.now(UTC))
+    _published_route(db_session, title="路线乙", published_at=datetime.now(UTC))
+
+    calls: list[dict[str, object]] = []
+    original = RoutesService.list_public_route_batch
+
+    def spy(self: RoutesService, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    def forbid(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("公开列表不应再全量加载路线或收藏 map")
+
+    monkeypatch.setattr(RoutesService, "list_public_route_batch", spy)
+    monkeypatch.setattr(RoutesService, "list_public_route_rows", forbid)
+    monkeypatch.setattr(CommunityService, "favorite_counts_map", forbid)
+
+    hot = client.get(ROUTES_API)
+    assert hot.status_code == 200, hot.text
+    assert calls and calls[0]["sort"] == "hot"
+    assert calls[0]["favorite_counts_query"] is not None
+    assert calls[0]["limit"] == DEFAULT_LIMIT + 1
+
+    calls.clear()
+    latest = client.get(ROUTES_API, params={"sort": "latest"})
+    assert latest.status_code == 200, latest.text
+    assert calls and calls[0]["favorite_counts_query"] is None
+
+
+def test_public_list_scan_cap_still_returns_continuation_in_batches(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for index in range(5):
+        _published_route(
+            db_session,
+            title=f"历史路线 {index}",
+            theme_tags=["历史"],
+            published_at=datetime.now(UTC) - timedelta(minutes=index),
+        )
+    calls: list[dict[str, object]] = []
+    original = RoutesService.list_public_route_batch
+
+    def spy(self: RoutesService, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(RoutesService, "list_public_route_batch", spy)
+    monkeypatch.setattr("app.modules.discovery.service.DEFAULT_LIMIT", 2)
+    monkeypatch.setattr("app.modules.discovery.service._MAX_SCAN_BATCHES", 2)
+
+    first = client.get(ROUTES_API, params={"theme": "美食", "limit": 1})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["items"] == []
+    assert body["next_cursor"] is not None
+    assert len(calls) == 2
+    assert [call["limit"] for call in calls] == [2, 2]
+    assert calls[0]["after"] is None
+    assert calls[1]["after"] is not None
+
+
+def test_public_list_hot_paginates_equal_favorite_counts(
+    client: TestClient, db_session: Session
+) -> None:
+    base = datetime.now(UTC) - timedelta(hours=1)
+    route_ids = [
+        _published_route(
+            db_session,
+            title=f"同收藏路线{index}",
+            published_at=base + timedelta(minutes=index),
+        )
+        for index in range(3)
+    ]
+    for route_id in route_ids:
+        db_session.add(Favorite(user_id=uuid.uuid4(), route_id=route_id))
+    db_session.commit()
+
+    collected: list[str] = []
+    cursor: str | None = None
+    for _ in range(5):
+        params: dict[str, object] = {"limit": 1}
+        if cursor is not None:
+            params["cursor"] = cursor
+        body = client.get(ROUTES_API, params=params).json()
+        collected.extend(item["id"] for item in body["items"])
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+    assert collected == [str(route_id) for route_id in reversed(route_ids)]
+
+
+def test_public_list_latest_and_oldest_paginate_by_cursor(
+    client: TestClient, db_session: Session
+) -> None:
+    base = datetime.now(UTC) - timedelta(hours=1)
+    route_ids = [
+        _published_route(
+            db_session,
+            title=f"分页路线{index}",
+            published_at=base + timedelta(minutes=index),
+        )
+        for index in range(3)
+    ]
+
+    def collect(sort: str) -> list[str]:
+        result: list[str] = []
+        cursor: str | None = None
+        for _ in range(5):
+            params: dict[str, object] = {"sort": sort, "limit": 1}
+            if cursor is not None:
+                params["cursor"] = cursor
+            body = client.get(ROUTES_API, params=params).json()
+            result.extend(item["id"] for item in body["items"])
+            cursor = body["next_cursor"]
+            if cursor is None:
+                break
+        return result
+
+    assert collect("latest") == [str(route_id) for route_id in reversed(route_ids)]
+    assert collect("oldest") == [str(route_id) for route_id in route_ids]
 
 
 def test_route_detail_days_and_etag(client: TestClient, db_session: Session) -> None:
@@ -655,7 +818,7 @@ def test_scan_batch_cap_returns_continuation_cursor(
     """筛选极严、候选又多时，批次上限不能把剩余结果静默丢掉。"""
     for index in range(21):
         _published_route(db_session, title=f"历史路线 {index}", theme_tags=["历史"])
-    monkeypatch.setattr("app.modules.community.service._MAX_SCAN_BATCHES", 1)
+    monkeypatch.setattr("app.modules.discovery.service._MAX_SCAN_BATCHES", 1)
 
     first = client.get(ROUTES_API, params={"theme": "美食", "limit": 1})
     assert first.status_code == 200, first.text
@@ -971,3 +1134,32 @@ def test_community_idempotency_ttl_purge_and_whitespace_key_rejected(
     purged = CommunityService(db_session).purge_expired_idempotency_responses(ttl_hours=24)
     db_session.commit()
     assert purged == 1
+
+
+def test_public_routes_expose_clean_cover_url(client: TestClient, db_session: Session) -> None:
+    cover_id = _cover_asset(db_session)
+    with_cover = _published_route(db_session, cover_asset_id=cover_id)
+    without_cover = _published_route(db_session, title="没有封面的路线")
+
+    listing = client.get(ROUTES_API)
+    assert listing.status_code == 200, listing.text
+    items = {item["id"]: item for item in listing.json()["items"]}
+    assert items[str(with_cover)]["cover_url"] == f"/api/v1/media/{cover_id}/file"
+    assert items[str(without_cover)]["cover_url"] is None
+
+    detail = client.get(f"{ROUTES_API}/{with_cover}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["cover_url"] == f"/api/v1/media/{cover_id}/file"
+
+
+def test_public_route_hides_non_clean_or_missing_cover(
+    client: TestClient, db_session: Session
+) -> None:
+    quarantined = _cover_asset(db_session, zone=MediaZone.QUARANTINE, scan_state=ScanState.SCANNING)
+    not_clean = _published_route(db_session, cover_asset_id=quarantined)
+    missing = _published_route(db_session, title="封面资产不存在", cover_asset_id=uuid.uuid4())
+
+    for route_id in (not_clean, missing):
+        detail = client.get(f"{ROUTES_API}/{route_id}")
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["cover_url"] is None

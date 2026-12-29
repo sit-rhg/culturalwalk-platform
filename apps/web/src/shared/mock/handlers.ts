@@ -6,7 +6,17 @@
 
 import type { Schemas } from '@/api/types'
 
-import { PLACES, PLACE_MAP } from './places'
+import {
+  MockMediaError,
+  applyMockDraftCover,
+  completeMockMedia,
+  createMockMediaIntent,
+  deleteMockMedia,
+  getMockMediaAsset,
+  getMockMediaSnapshot,
+  writeMockDraftCover,
+} from './media'
+import { PLACES, PLACE_MAP, ROUTE_NODES, fallbackNodes } from './places'
 import { COMMENTS, ROUTES, buildRouteDetail } from './routes'
 import {
   DEMO_PASSWORD,
@@ -21,19 +31,34 @@ import {
   buildPlan,
   buildProfile,
   makeId,
+  type MockPlanDetail,
 } from './workspace'
 
 type Comment = Schemas['Comment']
 type Notification = Schemas['Notification']
 type Place = Schemas['Place']
+type PlaceDetail = Schemas['PlaceDetail']
 type PlanInput = Schemas['PlanInput']
 type ReviewTask = Schemas['ReviewTask']
 type RouteDraft = Schemas['RouteDraft']
 type RouteDraftDetail = Schemas['RouteDraftDetail']
+type DraftNode = NonNullable<RouteDraftDetail['nodes']>[number]
 type RouteSummary = Schemas['RouteSummary']
 type Submission = Schemas['Submission']
 type TokenPair = Schemas['TokenPair']
 type User = Schemas['User']
+type PublicationSummary = Schemas['PublicationSummary']
+type MockPublicationRecord = PublicationSummary & {
+  id: string
+  route_id: string
+  version_id: string
+  content_hash: string
+  state: NonNullable<PublicationSummary['state']>
+  published_at: string
+  unpublished_reason: string | null
+  detail?: Schemas['RouteDetail']
+  nodes?: DraftNode[]
+}
 
 export class MockError extends Error {
   constructor(
@@ -78,6 +103,8 @@ function tokenPair(user: User): TokenPair {
 
 /* ---------------- 内存状态（刷新即还原） ---------------- */
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const state = {
   routes: [...ROUTES],
   comments: [...COMMENTS],
@@ -88,7 +115,208 @@ const state = {
   reviewTasks: REVIEW_TASKS.map((task) => ({ ...task })),
   notifications: [...NOTIFICATIONS],
   favorites: new Set<string>(),
-  plans: new Map<string, Schemas['PlanDetail']>(),
+  plans: new Map<string, MockPlanDetail>(),
+  // 种子时间固定，首页排序测试才可复现；发布时由 publish 写成真实 nowIso。
+  routePublishedAt: new Map<string, string>(
+    ROUTES.map((route, index) => [
+      route.id,
+      new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    ]),
+  ),
+  unpublishedRoutes: new Map<string, RouteSummary>(),
+  forkReplays: new Map<string, { routeId: string; response: RouteDraft }>(),
+  draftPublishingMeta: new Map<string, { channel: RouteSummary['channel']; cover_url: string | null }>(),
+  publications: new Map<string, MockPublicationRecord>(),
+  currentPublications: new Map<string, string>(),
+}
+
+/** 清除路线的发布历史与当前发布指针；测试夹具还原要回到初始状态。 */
+export function clearMockRoutePublication(routeId: string): void {
+  for (const [publicationId, record] of state.publications) {
+    if (record.route_id === routeId) state.publications.delete(publicationId)
+  }
+  state.currentPublications.delete(routeId)
+  const archived = state.unpublishedRoutes.get(routeId)
+  if (!archived) return
+  state.unpublishedRoutes.delete(routeId)
+  if (state.routes.some((route) => route.id === routeId)) return
+  const seedIndex = ROUTES.findIndex((route) => route.id === routeId)
+  if (seedIndex >= 0) state.routes.splice(Math.min(seedIndex, state.routes.length), 0, archived)
+  else state.routes.unshift(archived)
+}
+
+/** 仅测试使用：清掉 fork 产生的草稿、投稿、审核任务和路线，避免污染其他用例。 */
+export function clearMockRouteForkState(options: {
+  routeIds?: readonly string[]
+  draftIds?: readonly string[]
+} = {}): void {
+  const routeIds = new Set(options.routeIds ?? [])
+  const draftIds = new Set(options.draftIds ?? [])
+  if (routeIds.size) {
+    state.routes = state.routes.filter((route) => !routeIds.has(route.id))
+    for (const routeId of routeIds) {
+      state.unpublishedRoutes.delete(routeId)
+      state.currentPublications.delete(routeId)
+    }
+    for (const [publicationId, record] of state.publications) {
+      if (routeIds.has(record.route_id)) state.publications.delete(publicationId)
+    }
+  }
+  const submissionIds = new Set<string>()
+  for (const [submissionId, draftId] of state.submissionDrafts) {
+    if (draftIds.has(draftId)) submissionIds.add(submissionId)
+  }
+  if (submissionIds.size) {
+    state.submissions = state.submissions.filter((submission) => !submissionIds.has(submission.id))
+    state.reviewTasks = state.reviewTasks.filter(
+      (task) => !(task.submission_id && submissionIds.has(task.submission_id)),
+    )
+    for (let index = REVIEW_QUEUE.length - 1; index >= 0; index -= 1) {
+      if (submissionIds.has(REVIEW_QUEUE[index]!.submission.id)) REVIEW_QUEUE.splice(index, 1)
+    }
+    for (const submissionId of submissionIds) state.submissionDrafts.delete(submissionId)
+  }
+  state.drafts = state.drafts.filter((draft) => !draftIds.has(draft.id))
+  for (const draftId of draftIds) {
+    delete state.draftNodes[draftId]
+    state.draftPublishingMeta.delete(draftId)
+  }
+  for (const [key, replay] of state.forkReplays) {
+    if (routeIds.has(replay.routeId) || draftIds.has(replay.response.id)) {
+      state.forkReplays.delete(key)
+    }
+  }
+}
+
+function authorOf(source?: { author?: { id?: string; username?: string } | null } | null) {
+  const author = source?.author
+  return author?.id && author.username ? { id: author.id, username: author.username } : null
+}
+
+function publicationResponse(record: MockPublicationRecord): Schemas['Publication'] {
+  return {
+    id: record.id,
+    route_id: record.route_id,
+    version_id: record.version_id,
+    content_hash: record.content_hash,
+    state: record.state,
+    published_at: record.published_at,
+    unpublished_reason: record.unpublished_reason,
+  }
+}
+
+function publicationSummary(record: MockPublicationRecord): PublicationSummary {
+  return {
+    id: record.id,
+    route_id: record.route_id,
+    version_id: record.version_id,
+    content_hash: record.content_hash,
+    state: record.state,
+    published_at: record.published_at,
+    unpublished_reason: record.unpublished_reason,
+    title: record.title,
+    channel: record.channel,
+    author: record.author,
+  }
+}
+
+function staticPublication(route: RouteSummary): MockPublicationRecord {
+  const detail = buildRouteDetail(route.id)
+  return {
+    id: 'pub-' + route.id,
+    route_id: route.id,
+    version_id: detail?.version_id ?? 'ver-' + route.id,
+    content_hash: detail?.content_hash ?? 'mock-' + route.id,
+    state: 'PUBLISHED',
+    published_at: detail?.published_at ?? nowIso(),
+    unpublished_reason: null,
+    title: route.title,
+    channel: route.channel,
+    author: authorOf(route),
+  }
+}
+
+function publishedDetail(
+  route: RouteSummary,
+  nodes: DraftNode[],
+  versionId: string,
+  contentHash: string,
+  publishedAt: string,
+): Schemas['RouteDetail'] {
+  return {
+    ...route,
+    version_id: versionId,
+    content_hash: contentHash,
+    published_at: publishedAt,
+    is_favorited: false,
+    days: [
+      {
+        day_index: 1,
+        items: nodes.map((node, index) => {
+          const place = node.place ?? null
+          const facts = place ? (PLACE_MAP[place.id]?.facts ?? []) : []
+          const confidence: 'verified' | 'likely' | 'unverified' = facts.some(
+            (fact) => fact.confidence === 'verified',
+          )
+            ? 'verified'
+            : facts.length
+              ? 'likely'
+              : 'unverified'
+          return {
+            position: node.position ?? index + 1,
+            start_time: null,
+            stay_minutes: node.stay_minutes ?? 60,
+            transport: node.transport ?? null,
+            place,
+            place_missing: node.place_missing ?? !place,
+            note: node.note ?? null,
+            source_ids: [...(node.source_ids ?? [])],
+            price_min: node.price_min ?? null,
+            price_max: node.price_max ?? null,
+            confidence,
+          }
+        }),
+      },
+    ],
+  }
+}
+
+function currentPublication(routeId: string): MockPublicationRecord | undefined {
+  const publicationId = state.currentPublications.get(routeId)
+  if (!publicationId) return undefined
+  const record = state.publications.get(publicationId)
+  return record?.state === 'PUBLISHED' ? record : undefined
+}
+
+function routeHasPublicationHistory(routeId: string): boolean {
+  for (const record of state.publications.values()) {
+    if (record.route_id === routeId) return true
+  }
+  return false
+}
+
+/** 静态种子路线尚未写入发布历史时，用稳定的 pub-<routeId> 作为当前发布指针。 */
+function currentPublicationIdForRoute(routeId: string): string | null {
+  const current = currentPublication(routeId)
+  if (current) return current.id
+  if (state.routes.some((route) => route.id === routeId) && !routeHasPublicationHistory(routeId)) {
+    return 'pub-' + routeId
+  }
+  return null
+}
+
+function nextPublicationId(): string {
+  let id = makeId('pub')
+  while (state.publications.has(id)) id = makeId('pub')
+  return id
+}
+
+function routeDetailFor(routeId: string, summary: RouteSummary): Schemas['RouteDetail'] {
+  const record = currentPublication(routeId)
+  if (record?.detail) return record.detail
+  const detail = buildRouteDetail(routeId)
+  if (detail) return detail
+  return { ...summary, days: [] }
 }
 
 function costOf(nodes: NonNullable<RouteDraftDetail['nodes']>) {
@@ -125,7 +353,23 @@ function editable(draft: RouteDraft): void {
 function draftWithNodes(id: string): RouteDraftDetail {
   const draft = requireDraft(id)
   const nodes = state.draftNodes[id] ?? []
-  return { ...draft, nodes: nodes.map((node) => ({ ...node })), cost: costOf(nodes) }
+  return applyMockDraftCover({
+    ...draft,
+    nodes: nodes.map((node) => ({
+      ...node,
+      // 每次回显都复制数组：调用方改本地草稿不能反向污染 mock 的持久化数据。
+      media_asset_ids: [...(node.media_asset_ids ?? [])],
+    })),
+    cost: costOf(nodes),
+  })
+}
+
+/** mock 媒体模块不直接依赖 handlers 的 MockError，统一在这里转成 api 层认识的错误。 */
+function mediaFail(error: unknown): never {
+  if (error instanceof MockMediaError) {
+    throw new MockError(error.status, error.code, error.message)
+  }
+  throw error
 }
 
 function nowIso(): string {
@@ -170,15 +414,143 @@ function filteredRoutes(query: URLSearchParams): RouteSummary[] {
   })
 }
 
+
+/* ---------------- 首页聚合（与 B-12 GET /home 同一口径） ---------------- */
+
+const MOCK_HOME_CITY_ALIASES = new Set(['changsha', '长沙', '长沙市'])
+
+interface MockTopicDefinition {
+  readonly id: string
+  readonly title: string
+  readonly tags: readonly string[]
+  readonly theme: string
+  readonly fallback?: string
+}
+
+const MOCK_HOME_TOPIC_DEFINITIONS: readonly MockTopicDefinition[] = [
+  { id: 'shuyuan', title: '书院与文脉', tags: ['书院', '历史', '教育'], theme: '书院', fallback: '历史' },
+  { id: 'jiangjing', title: '江景与傍晚', tags: ['江景', '散步', '夜景'], theme: '江景' },
+  { id: 'shijing', title: '市井与老街', tags: ['街巷', '市井', '古建'], theme: '街巷' },
+  { id: 'bowuguan', title: '室内半日', tags: ['博物馆', '历史'], theme: '博物馆' },
+  { id: 'qinzi', title: '亲子同行', tags: ['亲子', '博物馆', '教育'], theme: '亲子' },
+  { id: 'yeshi', title: '夜晚路线', tags: ['夜景', '市井', '街巷'], theme: '夜景' },
+]
+
+export function buildMockHome(
+  query: URLSearchParams,
+  routes: RouteSummary[] = state.routes,
+  publishedAt: ReadonlyMap<string, string> = state.routePublishedAt,
+): Schemas['HomeResponse'] {
+  const city = (query.get('city') ?? '').trim()
+  if (city && !MOCK_HOME_CITY_ALIASES.has(city.toLowerCase())) {
+    return { featured_official: [], trending_community: [], themes: [], topics: [] }
+  }
+
+  const publishedOf = (route: RouteSummary): string => publishedAt.get(route.id) ?? ''
+  const descending = (a: string, b: string): number => (a < b ? 1 : a > b ? -1 : 0)
+  const byRank = (a: RouteSummary, b: RouteSummary) =>
+    (b.favorite_count ?? 0) - (a.favorite_count ?? 0) ||
+    descending(publishedOf(a), publishedOf(b)) ||
+    descending(a.id, b.id)
+  const featuredOfficial = routes
+    .filter((route) => route.channel === 'official')
+    .sort(byRank)
+    .slice(0, 6)
+  const trendingCommunity = routes
+    .filter((route) => route.channel === 'user')
+    .sort(byRank)
+    .slice(0, 6)
+
+  const counts = new Map<string, number>()
+  const rowTags = new Map<RouteSummary, Set<string>>()
+  for (const route of routes) {
+    const tags = new Set(
+      (route.theme_tags ?? []).map((tag) => tag.trim()).filter((tag) => tag.length > 0),
+    )
+    rowTags.set(route, tags)
+    for (const tag of tags) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+  }
+  const themes: Schemas['HomeTheme'][] = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, 12)
+    .map(([tag, route_count]) => ({ tag, route_count }))
+
+  const topics: Schemas['HomeTopic'][] = []
+  for (const definition of MOCK_HOME_TOPIC_DEFINITIONS) {
+    const matching = new Set(definition.tags)
+    const route_count = [...rowTags.values()].filter((tags) =>
+      [...tags].some((tag) => matching.has(tag)),
+    ).length
+    if (route_count < 1) continue
+    let theme: string = definition.theme
+    if (!counts.has(theme)) {
+      if (definition.fallback && counts.has(definition.fallback)) {
+        theme = definition.fallback
+      } else {
+        theme = definition.tags.find((tag) => counts.has(tag)) ?? theme
+      }
+    }
+    topics.push({
+      id: definition.id,
+      title: definition.title,
+      subtitle: `${definition.tags.join(' · ')}　共 ${route_count} 条`,
+      theme,
+      route_count,
+    })
+  }
+  topics.sort((a, b) => b.route_count - a.route_count)
+
+  return {
+    featured_official: featuredOfficial,
+    trending_community: trendingCommunity,
+    themes,
+    topics: topics.slice(0, 5),
+  }
+}
+
 /* ---------------- 路由表 ---------------- */
 
 interface Ctx {
   query: URLSearchParams
   body: Record<string, unknown>
   user: User | null
+  idempotencyKey?: string
 }
 
 type Handler = (ctx: Ctx, params: Record<string, string>) => unknown | Promise<unknown>
+
+function qaKeywords(question: string): string[] {
+  const compact = question.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+  if (compact.length < 2) return []
+  const found = new Set<string>()
+  for (let index = 0; index < compact.length - 1; index += 1) {
+    found.add(compact.slice(index, index + 2))
+  }
+  return [...found]
+}
+
+function trustedQaFacts(place: PlaceDetail): Schemas['PlaceFact'][] {
+  return (place.facts ?? []).filter(
+    (fact) =>
+      (fact.confidence === 'verified' || fact.confidence === 'likely') &&
+      (fact.sources?.length ?? 0) > 0,
+  )
+}
+
+function matchQaFacts(place: PlaceDetail, question: string): Schemas['PlaceFact'][] {
+  const keywords = qaKeywords(question)
+  if (!keywords.length) return []
+  return trustedQaFacts(place)
+    .map((fact, index) => {
+      const claim = fact.claim.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+      const score = keywords.reduce((total, keyword) => total + Number(claim.includes(keyword)), 0)
+      return { fact, index, score }
+    })
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, 3)
+    .map((item) => item.fact)
+}
 
 const table: Array<[string, string, Handler]> = [
   ['POST', '/auth/register', ({ body }) => {
@@ -274,6 +646,30 @@ const table: Array<[string, string, Handler]> = [
     return fact
   }],
 
+  ['POST', '/places/:place_id/qa', ({ body }, params) => {
+    const place = Object.hasOwn(PLACE_MAP, params.place_id) ? PLACE_MAP[params.place_id] : undefined
+    if (!place) throw new MockError(404, 'PLACE_NOT_FOUND', '地点不存在')
+    const question = String(body.question ?? '').trim()
+    if (question.length < 2 || question.length > 120) {
+      throw new MockError(422, 'VALIDATION_FAILED', '问题需为 2–120 个字')
+    }
+    const citations = matchQaFacts(place, question)
+    if (!citations.length) {
+      return {
+        answer: '现有已核实文献暂未记载该问题相关史实。',
+        citations: [],
+        grounded: false,
+        degraded: false,
+      }
+    }
+    return {
+      answer: '根据本站已核实史料：' + citations.map((fact) => fact.claim).join('；'),
+      citations,
+      grounded: true,
+      degraded: false,
+    }
+  }],
+
   ['GET', '/routes', ({ query }) => {
     const limit = Math.max(1, Math.min(Number(query.get('limit') ?? 20), 50))
     const offset = Number(query.get('cursor') ?? 0) || 0
@@ -283,10 +679,99 @@ const table: Array<[string, string, Handler]> = [
     return { items, next_cursor: next }
   }],
 
+  ['GET', '/home', ({ query }) => buildMockHome(query)],
+
   ['GET', '/routes/:route_id', ({ user }, params) => {
-    const detail = buildRouteDetail(params.route_id)
-    if (!detail) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在')
-    return { ...detail, is_favorited: state.favorites.has(params.route_id), comment_count: state.comments.filter((c) => c.route_id === params.route_id).length || detail.comment_count, viewer: user ? user.username : null }
+    const summary = state.routes.find((route) => route.id === params.route_id)
+    if (!summary) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线')
+    const detail = routeDetailFor(summary.id, summary)
+    return {
+      ...detail,
+      is_favorited: state.favorites.has(params.route_id),
+      comment_count: state.comments.filter((c) => c.route_id === params.route_id).length || detail.comment_count,
+      viewer: user ? user.username : null,
+    }
+  }],
+
+  ['POST', '/routes/:route_id/fork', ({ user, idempotencyKey }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '登录已失效，请重新登录')
+    const key = idempotencyKey ?? ''
+    if (!UUID_RE.test(key)) {
+      throw new MockError(422, 'VALIDATION_FAILED', 'Idempotency-Key 必须是 UUID')
+    }
+    const source = state.routes.find((route) => route.id === params.route_id)
+    if (!source) throw new MockError(404, 'ROUTE_NOT_FOUND', '路线不存在或已下线')
+    const replayKey = user.id + ':' + key
+    const previous = state.forkReplays.get(replayKey)
+    if (previous) {
+      if (previous.routeId !== source.id) {
+        throw new MockError(409, 'IDEMPOTENCY_KEY_REUSED', '这个 Idempotency-Key 已用于另一条路线，请关闭后重新发起')
+      }
+      return { ...previous.response }
+    }
+    const detail = routeDetailFor(source.id, source)
+    const isAuthor = source.author?.id === user.id
+    const draft: RouteDraft = {
+      id: makeId('d'),
+      route_id: isAuthor ? source.id : null,
+      title: source.title,
+      summary: source.summary ?? null,
+      theme_tags: [...(source.theme_tags ?? [])],
+      duration_minutes: source.duration_minutes ?? null,
+      audience: [...(source.audience ?? [])],
+      state: 'EDITING',
+      lock_version: 1,
+      // 与后端一致：作者血缘和独立草稿都记录蓝本版本，便于追溯。
+      base_version_id: detail?.version_id ?? null,
+      updated_at: nowIso(),
+      cover_url: isAuthor ? (source.cover_url ?? null) : null,
+    }
+    const nodes: DraftNode[] = []
+    const publishedNodes = currentPublication(source.id)?.nodes
+    if (publishedNodes) {
+      for (const node of publishedNodes) {
+        nodes.push({
+          position: nodes.length + 1,
+          place_missing: node.place_missing ?? !node.place,
+          place: node.place ?? null,
+          stay_minutes: node.stay_minutes ?? 60,
+          transport: node.transport ?? null,
+          note: node.note ?? null,
+          price_min: node.price_min ?? null,
+          price_max: node.price_max ?? null,
+          source_ids: [...(node.source_ids ?? [])],
+          media_asset_ids: isAuthor ? [...(node.media_asset_ids ?? [])] : [],
+        })
+      }
+    } else {
+      const sourceNodes = ROUTE_NODES[source.id] ?? fallbackNodes()
+      for (const node of sourceNodes) {
+        const extra = node as typeof node & { media_asset_ids?: string[]; source_ids?: string[] }
+        const place = PLACE_MAP[node.placeId]
+        nodes.push({
+          position: nodes.length + 1,
+          place_missing: !place,
+          place: place ?? null,
+          stay_minutes: node.stayMinutes,
+          transport: node.transport,
+          note: node.note ?? null,
+          price_min: node.priceMin ?? null,
+          price_max: node.priceMax ?? null,
+          source_ids: [...(extra.source_ids ?? [])],
+          media_asset_ids: isAuthor ? [...(extra.media_asset_ids ?? [])] : [],
+        })
+      }
+    }
+    state.drafts.unshift(draft)
+    state.draftNodes[draft.id] = nodes
+    // 频道不在 RouteDraft 契约里，发布时从旁挂状态还原。
+    state.draftPublishingMeta.set(draft.id, {
+      channel: isAuthor ? source.channel : 'user',
+      cover_url: isAuthor ? source.cover_url ?? null : null,
+    })
+    const response = { ...draft }
+    state.forkReplays.set(replayKey, { routeId: source.id, response })
+    return { ...response }
   }],
 
   ['GET', '/routes/:route_id/comments', (_ctx, params) => {
@@ -335,10 +820,54 @@ const table: Array<[string, string, Handler]> = [
   ['GET', '/route-drafts', ({ query, user }) => {
     if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
     const wanted = query.get('state')
-    const items: RouteDraft[] = wanted
+    const matched = wanted
       ? state.drafts.filter((draft) => draft.state === wanted)
       : state.drafts
+    const items = matched.map((draft) => applyMockDraftCover(draft))
     return { items, next_cursor: null }
+  }],
+
+  ['POST', '/media/intent', ({ body, user }) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    try {
+      return createMockMediaIntent(
+        {
+          filename: String(body.filename ?? ''),
+          mime: String(body.mime ?? ''),
+          size: Number(body.size ?? 0),
+        },
+        user.id,
+      )
+    } catch (error) {
+      mediaFail(error)
+    }
+  }],
+
+  ['POST', '/media/:media_id/complete', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    try {
+      return completeMockMedia(params.media_id)
+    } catch (error) {
+      mediaFail(error)
+    }
+  }],
+
+  ['GET', '/media/:media_id', (_ctx, params) => {
+    try {
+      return getMockMediaAsset(params.media_id)
+    } catch (error) {
+      mediaFail(error)
+    }
+  }],
+
+  ['DELETE', '/media/:media_id', ({ user }, params) => {
+    if (!user) throw new MockError(401, 'UNAUTHORIZED', '请先登录')
+    try {
+      deleteMockMedia(params.media_id)
+      return undefined
+    } catch (error) {
+      mediaFail(error)
+    }
   }],
 
   ['POST', '/route-drafts', ({ body, user }) => {
@@ -367,6 +896,22 @@ const table: Array<[string, string, Handler]> = [
   ['PATCH', '/route-drafts/:draft_id', ({ body }, params) => {
     const draft = requireDraft(params.draft_id)
     editable(draft)
+    // B-05 字段在契约生成前只存在于 mock：body 没带它时不能动已有封面绑定。
+    if ('cover_asset_id' in body) {
+      const raw = body.cover_asset_id
+      if (raw === null) {
+        writeMockDraftCover(draft.id, null)
+      } else if (typeof raw === 'string' && raw.trim()) {
+        const asset = getMockMediaSnapshot(raw)
+        if (!asset) throw new MockError(422, 'VALIDATION_FAILED', '封面图片不存在或已失效')
+        if (asset.scan_state !== 'clean' || !asset.url) {
+          throw new MockError(422, 'VALIDATION_FAILED', '封面图片尚未通过安全检查')
+        }
+        writeMockDraftCover(draft.id, { cover_asset_id: raw, cover_url: asset.url })
+      } else {
+        throw new MockError(422, 'VALIDATION_FAILED', 'cover_asset_id 格式不正确')
+      }
+    }
     if (typeof body.title === 'string') draft.title = body.title
     if (body.summary === null || typeof body.summary === 'string') draft.summary = body.summary
     if (Array.isArray(body.theme_tags)) draft.theme_tags = body.theme_tags.map(String)
@@ -383,6 +928,7 @@ const table: Array<[string, string, Handler]> = [
     editable(draft)
     state.drafts = state.drafts.filter((item) => item.id !== draft.id)
     delete state.draftNodes[draft.id]
+    state.draftPublishingMeta.delete(draft.id)
     return undefined
   }],
 
@@ -403,6 +949,9 @@ const table: Array<[string, string, Handler]> = [
         price_min: node.price_min == null ? null : Number(node.price_min),
         price_max: node.price_max == null ? null : Number(node.price_max),
         source_ids: Array.isArray(node.source_ids) ? node.source_ids.map(String) : [],
+        media_asset_ids: Array.isArray(node.media_asset_ids)
+          ? node.media_asset_ids.map(String)
+          : [],
       }
     })
     bump(draft)
@@ -416,6 +965,7 @@ const table: Array<[string, string, Handler]> = [
     if (nodes.length < 2) throw new MockError(422, 'VALIDATION_FAILED', '至少要放 2 个节点才能提交')
     const submission: Submission = {
       id: makeId('s'),
+      route_id: draft.route_id ?? null,
       version_id: makeId('v'),
       content_hash: 'sha256:mock-' + draft.id,
       state: 'PENDING_REVIEW',
@@ -471,48 +1021,96 @@ const table: Array<[string, string, Handler]> = [
       throw new MockError(409, 'SUBMISSION_NOT_APPROVED', '投稿尚未通过审核，不能发布')
     }
     const routeId = submission.route_id ?? makeId('r')
+    if (state.routes.some((route) => route.id === routeId)) {
+      throw new MockError(409, 'ROUTE_ALREADY_PUBLISHED', '该路线已有处于发布状态的版本，请先下线')
+    }
+    const versionId = submission.version_id ?? makeId('v')
+    const contentHash = submission.content_hash ?? 'mock-hash'
+    const archivedRoute = state.unpublishedRoutes.get(routeId)
     submission.route_id = routeId
+    const publishedAt = nowIso()
+    state.routePublishedAt.set(routeId, publishedAt)
     const draftId = state.submissionDrafts.get(submission.id)
     const draft = draftId ? findDraft(draftId) : undefined
     if (draft) {
       draft.state = 'APPROVED_LOCKED'
       draft.route_id = routeId
     }
-    if (!state.routes.some((r) => r.id === routeId)) {
-      state.routes.unshift({
+    const publishingMeta = draftId ? state.draftPublishingMeta.get(draftId) : undefined
+    const nodes = draftId ? (state.draftNodes[draftId] ?? []) : []
+    const frozenNodes = JSON.parse(JSON.stringify(nodes)) as DraftNode[]
+    const content = {
+      ...(draft
+        ? {
+            title: draft.title,
+            summary: draft.summary ?? null,
+            theme_tags: [...(draft.theme_tags ?? [])],
+            audience: [...(draft.audience ?? [])],
+            duration_minutes: draft.duration_minutes ?? null,
+          }
+        : {}),
+      ...(publishingMeta
+        ? { channel: publishingMeta.channel, cover_url: publishingMeta.cover_url }
+        : {}),
+      ...(draftId ? { cost: costOf(nodes) } : {}),
+    }
+    let publishedRoute: RouteSummary
+    if (archivedRoute) {
+      Object.assign(archivedRoute, content)
+      state.unpublishedRoutes.delete(routeId)
+      state.routes.unshift(archivedRoute)
+      publishedRoute = archivedRoute
+    } else {
+      const created: RouteSummary = {
         id: routeId,
         title: draft?.title ?? '新发布路线',
         summary: draft?.summary ?? '',
-        channel: 'user',
+        channel: publishingMeta?.channel ?? 'user',
+        cover_url: publishingMeta?.cover_url ?? null,
         author: { id: user.id, username: user.username },
-        theme_tags: draft?.theme_tags ?? [],
-        audience: draft?.audience ?? [],
+        theme_tags: [...(draft?.theme_tags ?? [])],
+        audience: [...(draft?.audience ?? [])],
         duration_minutes: draft?.duration_minutes ?? 120,
-        cost: costOf(draftId ? (state.draftNodes[draftId] ?? []) : []),
+        cost: costOf(nodes),
         comment_count: 0,
         favorite_count: 0,
-      })
+      }
+      state.routes.unshift(created)
+      publishedRoute = created
     }
-    return {
-      id: 'pub-' + routeId,
+    const publicationId = nextPublicationId()
+    const record: MockPublicationRecord = {
+      id: publicationId,
       route_id: routeId,
-      version_id: submission.version_id ?? makeId('v'),
-      content_hash: submission.content_hash ?? 'mock-hash',
+      version_id: versionId,
+      content_hash: contentHash,
       state: 'PUBLISHED',
-      published_at: nowIso(),
+      published_at: publishedAt,
       unpublished_reason: null,
+      title: publishedRoute.title,
+      channel: publishedRoute.channel,
+      author: authorOf(publishedRoute),
+      detail: publishedDetail(publishedRoute, frozenNodes, versionId, contentHash, publishedAt),
+      nodes: frozenNodes,
     }
+    state.publications.set(publicationId, record)
+    state.currentPublications.set(routeId, publicationId)
+    return publicationResponse(record)
   }],
 
   ['GET', '/submissions/:submission_id', (_ctx, params) => {
     const submission = state.submissions.find((item) => item.id === params.submission_id)
     if (!submission) throw new MockError(404, 'SUBMISSION_NOT_FOUND', '提交不存在')
     const queue = REVIEW_QUEUE.find((item) => item.submission.id === params.submission_id)
+    const current_publication_id = submission.route_id
+      ? currentPublicationIdForRoute(submission.route_id)
+      : null
     return {
       ...submission,
       snapshot: { title: queue?.routeTitle ?? '未命名路线', content: queue?.after ?? '' },
       previous_snapshot: queue ? { content: queue.before } : null,
       author: { id: 'u-001', username: queue?.authorName ?? '文化漫步者' },
+      current_publication_id,
     }
   }],
 
@@ -577,20 +1175,29 @@ const table: Array<[string, string, Handler]> = [
 
   ['GET', '/publications', ({ query }) => {
     const wanted = query.get('state')
-    const items: Schemas['PublicationSummary'][] = state.routes.map((route) => ({
-      id: 'pub-' + route.id,
-      route_id: route.id,
-      version_id: 'ver-' + route.id,
-      content_hash: 'mock-' + route.id,
-      state: 'PUBLISHED',
-      published_at: nowIso(),
-      unpublished_reason: null,
-      title: route.title,
-      channel: route.channel,
-      author: route.author?.id && route.author?.username ? { id: route.author.id, username: route.author.username } : null,
-    }))
+    const items: PublicationSummary[] = []
+    const included = new Set<string>()
+    const routesWithHistory = new Set<string>()
+    for (const record of state.publications.values()) routesWithHistory.add(record.route_id)
+    for (const route of state.routes) {
+      const currentId = state.currentPublications.get(route.id)
+      const current = currentId ? state.publications.get(currentId) : undefined
+      if (current?.state === 'PUBLISHED') {
+        included.add(current.id)
+        items.push(publicationSummary(current))
+      } else if (!routesWithHistory.has(route.id)) {
+        const fallback = staticPublication(route)
+        included.add(fallback.id)
+        items.push(publicationSummary(fallback))
+      }
+    }
+    for (const record of state.publications.values()) {
+      if (included.has(record.id)) continue
+      included.add(record.id)
+      items.push(publicationSummary(record))
+    }
     return {
-      items: wanted ? items.filter((item) => item.state === wanted) : items,
+      items: wanted && wanted !== 'ALL' ? items.filter((item) => item.state === wanted) : items,
       next_cursor: null,
     }
   }],
@@ -598,14 +1205,36 @@ const table: Array<[string, string, Handler]> = [
   ['POST', '/publications/:publication_id/unpublish', ({ body }, params) => {
     const reason = String(body.reason ?? '').trim()
     if (reason.length < 5) throw new MockError(422, 'VALIDATION_FAILED', '下线原因至少 5 字')
-    const routeId = params.publication_id.replace(/^pub-/, '')
-    state.routes = state.routes.filter((route) => route.id !== routeId)
-    return {
-      id: params.publication_id,
-      route_id: routeId,
-      state: 'UNPUBLISHED',
-      unpublished_reason: reason,
+    let record = state.publications.get(params.publication_id)
+    let hadImplicitCurrent = false
+    if (!record) {
+      const routeId = params.publication_id.replace(/^pub-/, '')
+      const route = state.routes.find((item) => item.id === routeId)
+      if (route && params.publication_id === 'pub-' + routeId && !routeHasPublicationHistory(routeId)) {
+        record = { ...staticPublication(route), id: params.publication_id }
+        hadImplicitCurrent = true
+      } else {
+        throw new MockError(404, 'PUBLICATION_NOT_FOUND', '发布记录不存在')
+      }
     }
+    if (record.state !== 'PUBLISHED') {
+      throw new MockError(409, 'PUBLICATION_NOT_PUBLISHED', '该发布记录当前不在发布状态')
+    }
+    const mappedCurrent = state.currentPublications.get(record.route_id)
+    const isCurrent = hadImplicitCurrent || mappedCurrent === record.id
+    record.state = 'UNPUBLISHED'
+    record.unpublished_reason = reason
+    state.publications.set(record.id, record)
+    if (isCurrent) {
+      state.currentPublications.delete(record.route_id)
+      const route = state.routes.find((item) => item.id === record.route_id)
+      if (route) {
+        // 下线只移出在架集合；历史记录保留，血缘对象留待下一版恢复同一 route_id。
+        state.unpublishedRoutes.set(record.route_id, route)
+        state.routes = state.routes.filter((item) => item.id !== record.route_id)
+      }
+    }
+    return publicationResponse(record)
   }],
 
   ['GET', '/audit-logs', ({ user }) => {
@@ -647,7 +1276,12 @@ const table: Array<[string, string, Handler]> = [
     const input = body as unknown as PlanInput
     if (!input.city) throw new MockError(422, 'VALIDATION_FAILED', '请选择城市')
     if (!input.days || input.days < 1) throw new MockError(422, 'VALIDATION_FAILED', '天数至少 1 天')
-    if (!input.people || input.people < 1) throw new MockError(422, 'VALIDATION_FAILED', '人数至少 1 人')
+    if (!input.people || input.people < 1 || input.people > 12) {
+      throw new MockError(422, 'VALIDATION_FAILED', '人数需要在 1-12 之间')
+    }
+    if (typeof input.preference_text === 'string' && input.preference_text.length > 200) {
+      throw new MockError(422, 'VALIDATION_FAILED', '偏好说明请控制在 200 字以内')
+    }
     await sleep(900)
     const plan = buildPlan(input)
     state.plans.set(plan.id, plan)
@@ -703,6 +1337,7 @@ const table: Array<[string, string, Handler]> = [
         'source_ids' in item && Array.isArray(item.source_ids)
           ? item.source_ids.map(String)
           : [],
+      media_asset_ids: [],
     }))
     return { draft_id: draft.id }
   }],
@@ -725,6 +1360,10 @@ function match(pattern: string, pathname: string): Record<string, string> | null
   return params
 }
 
+export function mockRoutePublishedAt(routeId: string): string | undefined {
+  return state.routePublishedAt.get(routeId)
+}
+
 export async function handleMock<T>(
   method: string,
   pathname: string,
@@ -732,14 +1371,16 @@ export async function handleMock<T>(
   body: unknown,
   token: string | null,
   /** demo：来自 api.mock，真接口模式下也允许用演示身份走这条假数据链 */
-  options: { demo?: boolean } = {},
+  options: { demo?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
-  await sleep(180 + Math.random() * 220)
+  // 大量顺序调用的单测不需要模拟网络延迟，否则会无谓累积到测试超时。
+  if (import.meta.env.MODE !== 'test') await sleep(180 + Math.random() * 220)
   const user = userFromToken(token) ?? (options.demo ? DEMO_USER : null)
   const ctx: Ctx = {
     query,
     body: (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
     user,
+    idempotencyKey: options.idempotencyKey,
   }
   for (const [verb, pattern, handler] of table) {
     if (verb !== method.toUpperCase()) continue

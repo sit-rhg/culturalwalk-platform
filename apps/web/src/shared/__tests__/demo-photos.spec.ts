@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEMO_ROUTE_COVERS, resolvePlacePhotos, resolveRouteCover } from '../demo-photos'
+import { DEMO_ROUTE_COVERS, resolvePlacePhotos, resolveRouteCover, sanitizeCoverUrl } from '../demo-photos'
 
 describe('demo-photos 高德实景映射', () => {
   it('11 条演示路线各自映射到互不重复的专属封面图', () => {
@@ -20,6 +20,24 @@ describe('demo-photos 高德实景映射', () => {
         coverUrl: 'https://example.com/custom.webp',
       }),
     ).toBe('https://example.com/custom.webp')
+  })
+
+  it('coverUrl 先经协议白名单净化，危险地址回退到实景图', () => {
+    const title = '湘江夜：橘子洲头与太平街的灯'
+    expect(resolveRouteCover({ id: 'r1', title, coverUrl: '  https://example.com/custom.webp  ' })).toBe(
+      'https://example.com/custom.webp',
+    )
+    expect(resolveRouteCover({ id: 'r1', title, coverUrl: 'javascript:alert(1)' })).toBe(
+      DEMO_ROUTE_COVERS[title],
+    )
+    expect(
+      resolveRouteCover({ id: 'r1', title, coverUrl: 'data:text/html,<script>alert(1)</script>' }),
+    ).toBe(DEMO_ROUTE_COVERS[title])
+    expect(resolveRouteCover({ id: 'r1', title, coverUrl: '/' })).toBe('/')
+    expect(resolveRouteCover({ id: 'r1', title, coverUrl: 'data:image/png;base64,AAAA' })).toBe(
+      'data:image/png;base64,AAAA',
+    )
+    expect(sanitizeCoverUrl('blob:https://example.com/uuid')).toBe('blob:https://example.com/uuid')
   })
 
   it('新建自定义路线也能按景点关键词或主题稳定分配高德实景图', () => {

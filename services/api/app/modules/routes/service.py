@@ -10,12 +10,13 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
+from sqlalchemy import Select, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -121,8 +122,75 @@ class PublishedAuthorRoute:
     title: str
     summary: str | None
     channel: str
+    cover_url: str | None
     theme_tags: tuple[str, ...]
     duration_minutes: int | None
+
+
+@dataclass(frozen=True)
+class PublicRouteRow:
+    """公开读路线所需的稳定主表 + 当前版本投影（不暴露 ORM 模型）。"""
+
+    route_id: uuid.UUID
+    version_id: uuid.UUID
+    draft_id: uuid.UUID
+    author_id: uuid.UUID | None
+    title: str
+    summary: str | None
+    channel: str
+    cover_asset_id: uuid.UUID | None
+    theme_tags: tuple[str, ...]
+    audience: tuple[str, ...]
+    duration_minutes: int | None
+    snapshot: Mapping[str, Any]
+    content_hash: str
+    version_no: int
+    version_created_at: datetime
+    version_created_by: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class PublicRouteVersion:
+    """公开版本历史的只读投影。"""
+
+    id: uuid.UUID
+    version_no: int
+    content_hash: str
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class DraftSummary:
+    """审核/发布模块所需的草稿只读摘要（不暴露 ORM 模型与枚举类）。"""
+
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    route_id: uuid.UUID | None
+    title: str
+    summary: str | None
+    channel: str
+    cover_asset_id: uuid.UUID | None
+    theme_tags: tuple[str, ...]
+    duration_minutes: int | None
+    audience: tuple[str, ...]
+    state: str
+    lock_version: int
+    base_version_id: uuid.UUID | None
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class VersionSnapshot:
+    """版本行的只读投影；snapshot 做一份浅拷贝，调用方改了也不影响 ORM。"""
+
+    id: uuid.UUID
+    draft_id: uuid.UUID
+    route_id: uuid.UUID | None
+    version_no: int
+    snapshot: dict[str, Any]
+    content_hash: str
+    created_by: uuid.UUID | None
 
 
 class RoutesService:
@@ -145,14 +213,15 @@ class RoutesService:
         owner_id: uuid.UUID,
         cursor: str | None,
         limit: int,
-    ) -> tuple[list[RouteDraft], str | None]:
+    ) -> tuple[list[RouteDraftOut], str | None]:
         after = decode_cursor(cursor) if cursor else None
         # 多取一条判断还有没有下一页：比 count(*) 便宜，且不会因为并发插入错位。
         rows = self.repo.list_by_owner(owner_id=owner_id, after=after, limit=limit + 1)
         has_more = len(rows) > limit
         page = rows[:limit]
         next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_more and page else None
-        return page, next_cursor
+        cover_urls = self._cover_urls(page)
+        return [self._to_out(draft, cover_urls) for draft in page], next_cursor
 
     # ===== 新建草稿 =====
     def create(
@@ -161,14 +230,14 @@ class RoutesService:
         owner_id: uuid.UUID,
         payload: RouteDraftCreate,
         idempotency_key: str,
-    ) -> RouteDraft:
+    ) -> RouteDraftOut:
         request_hash = _input_hash(payload)
 
         existing = self.repo.get_by_owner_and_key(
             owner_id=owner_id, idempotency_key=idempotency_key
         )
         if existing is not None:
-            return self._replay_create(existing, request_hash)
+            return self._to_out(self._replay_create(existing, request_hash))
 
         title = payload.title.strip()
         # 和 PATCH 同一条规则：长度校验看的是原串，全空白能过 min_length=1，
@@ -177,11 +246,13 @@ class RoutesService:
             raise ValidationFailed(
                 "标题不能为空", details=[{"field": "title", "reason": "不能全为空白"}]
             )
+        self._check_cover_asset(payload.cover_asset_id, owner_id)
 
         draft = RouteDraft(
             owner_id=owner_id,
             title=title,
             summary=payload.summary,
+            cover_asset_id=payload.cover_asset_id,
             theme_tags=_clean_tags(payload.theme_tags),
             duration_minutes=payload.duration_minutes,
             audience=[member.value for member in payload.audience],
@@ -202,10 +273,10 @@ class RoutesService:
             )
             if winner is None:  # 撞的是别的约束，不是幂等键
                 raise
-            return self._replay_create(winner, request_hash)
+            return self._to_out(self._replay_create(winner, request_hash))
 
         self.db.refresh(draft)  # created_at/updated_at 由数据库默认值生成
-        return draft
+        return self._to_out(draft)
 
     def _replay_create(self, draft: RouteDraft, request_hash: str) -> RouteDraft:
         """同一个 key 的重复创建：内容一致就还原来那份，不一致报 409。
@@ -234,7 +305,7 @@ class RoutesService:
         idempotency_key: str,
         actor_username: str | None = None,
         request_id: str | None = None,
-    ) -> RouteDraft:
+    ) -> RouteDraftOut:
         """以一条已发布路线的线上版本为蓝本，复制出一份属于操作者的新草稿。
 
         作者 fork 自己的路线：新草稿挂同一个 route_id，发布后是这条路线的新版本；
@@ -247,7 +318,7 @@ class RoutesService:
             owner_id=owner_id, idempotency_key=idempotency_key
         )
         if existing is not None:
-            return self._replay_create(existing, request_hash)
+            return self._to_out(self._replay_create(existing, request_hash))
 
         route = self.get_public_route(route_id=route_id)
         version_id = route.current_version_id
@@ -258,6 +329,13 @@ class RoutesService:
 
         snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
         is_author = route.author_id is not None and route.author_id == owner_id
+        cover_asset_id: uuid.UUID | None = None
+        if is_author:
+            # 与发现页/公开详情保持同一解析顺序：主表列优先，历史快照回退。
+            # fork 会把封面引用带回可编辑草稿，必须先确认它仍属于作者且可引用，
+            # 否则后续发布校验或页面展示会与线上封面不一致。
+            cover_asset_id = _cover_id(route, snapshot)
+            self._check_cover_asset(cover_asset_id, owner_id)
         if is_author:
             channel = (
                 route.channel
@@ -273,6 +351,9 @@ class RoutesService:
             route_id=route.id if is_author else None,
             title=_route_title(snapshot.get("title"), None),
             summary=_route_summary(snapshot.get("summary"), None),
+            # 只有原作者 fork 才保留封面；非作者 fork 复制的是自己的新路线，
+            # 不能把别人上传的媒体编号带进自己的路线（发布时无法通过归属校验）。
+            cover_asset_id=cover_asset_id,
             theme_tags=_route_tags(snapshot.get("theme_tags"), None),
             duration_minutes=_snapshot_duration(snapshot.get("duration_minutes")),
             audience=_snapshot_audience(snapshot.get("audience")),
@@ -298,7 +379,7 @@ class RoutesService:
             )
             if winner is None:
                 raise
-            return self._replay_create(winner, request_hash)
+            return self._to_out(self._replay_create(winner, request_hash))
 
         self.db.refresh(draft)
         AuditService(self.db).write(
@@ -310,7 +391,7 @@ class RoutesService:
             after_hash=version.content_hash,
             request_id=request_id,
         )
-        return draft
+        return self._to_out(draft)
 
     # ===== PATCH / PUT 幂等（docs/03 §1.2） =====
     def _start_idempotent(
@@ -436,7 +517,7 @@ class RoutesService:
         updated = self.repo.patch_cas(
             draft_id=draft_id,
             expected_version=if_match,
-            values=self._patch_values(payload),
+            values=self._patch_values(payload, owner_id=owner_id),
         )
         if updated == 0:
             # 检查之后、写入之前被别人抢先改了：同样是版本冲突，不是 500。
@@ -447,7 +528,7 @@ class RoutesService:
             )
 
         self.db.refresh(draft)
-        response = RouteDraftOut.model_validate(draft)
+        response = self._to_out(draft)
         self._finish_idempotent(record, response=response)
         return response
 
@@ -573,6 +654,25 @@ class RoutesService:
             resolved[node.place_id] = place
         return resolved
 
+    def _check_cover_asset(self, cover_asset_id: uuid.UUID | None, owner_id: uuid.UUID) -> None:
+        """封面必须是本人名下、已扫描通过的 CLEAN 媒体；否则 422。"""
+        if cover_asset_id is None:
+            return
+        try:
+            asset = MediaService(self.db).require_referenceable(cover_asset_id)
+        except (NotFound, Conflict):
+            asset = None
+        if asset is None or asset.owner_id != owner_id:
+            raise ValidationFailed(
+                "封面引用的媒体不可用",
+                details=[
+                    {
+                        "field": "cover_asset_id",
+                        "reason": "媒体不存在、尚未通过扫描，或无权引用",
+                    }
+                ],
+            )
+
     def _check_media_assets(self, nodes: list[RouteNodeInput], owner_id: uuid.UUID) -> None:
         """核验节点引用的媒体：存在、属于本人、且已扫描通过。
 
@@ -598,9 +698,13 @@ class RoutesService:
         if details:
             raise ValidationFailed("节点引用的媒体不可用", details=details)
 
-    def _patch_values(self, payload: RouteDraftPatch) -> dict[str, Any]:
+    def _patch_values(self, payload: RouteDraftPatch, *, owner_id: uuid.UUID) -> dict[str, Any]:
         """只把请求里真正出现的字段转成列更新；没出现的保持原值。"""
         values: dict[str, Any] = {}
+        if "cover_asset_id" in payload.model_fields_set:
+            if payload.cover_asset_id is not None:
+                self._check_cover_asset(payload.cover_asset_id, owner_id)
+            values["cover_asset_id"] = payload.cover_asset_id
         if "title" in payload.model_fields_set:
             title = (payload.title or "").strip()
             if not title:
@@ -631,6 +735,9 @@ class RoutesService:
         draft = self.repo.get(draft_id)
         if draft is None:
             raise NotFound("草稿不存在", code="DRAFT_NOT_FOUND")
+        # 冻结是提交审核/发布的最后一道内容闸门：封面必须在冻结时就仍可引用，
+        # 不能把一个已失效的引用写进不可变版本里，等到发布或读取时才暴露。
+        self._check_cover_asset(draft.cover_asset_id, draft.owner_id)
         snapshot = self._snapshot(draft)
         content_hash = _content_hash(snapshot)
         for _ in range(_FREEZE_ATTEMPTS):
@@ -663,6 +770,10 @@ class RoutesService:
             "channel": draft.channel,
             "title": draft.title,
             "summary": draft.summary,
+            # 封面也属于路线内容：换封面必须产生新的 content_hash，审核授权才不会错位。
+            "cover_asset_id": (
+                str(draft.cover_asset_id) if draft.cover_asset_id is not None else None
+            ),
             "theme_tags": list(draft.theme_tags or []),
             # 适合人群进快照：它影响发现页筛选，也就影响「这条路线是什么」，
             # 不进 hash 的话审核通过后再改受众不会产生新版本。
@@ -699,6 +810,187 @@ class RoutesService:
             for draft in self.repo.list_drafts_referencing_media(asset_id, owner_id=owner_id)
         ]
 
+    # ===== 审核/发布模块只读接口（不暴露 ORM） =====
+    def get_draft_for_owner(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> DraftSummary:
+        """按归属权取草稿摘要；不存在 404，非本人 403（与 routes 接口语义一致）。"""
+        draft = self.repo.get(draft_id)
+        if draft is None:
+            raise NotFound("草稿不存在", code="DRAFT_NOT_FOUND")
+        if draft.owner_id != owner_id:
+            raise Forbidden("只能操作自己的草稿", code="DRAFT_FORBIDDEN")
+        return self._draft_summary(draft)
+
+    def get_draft_summary(self, *, draft_id: uuid.UUID) -> DraftSummary | None:
+        draft = self.repo.get(draft_id)
+        return self._draft_summary(draft) if draft is not None else None
+
+    def batch_draft_summaries(
+        self, draft_ids: Iterable[uuid.UUID]
+    ) -> dict[uuid.UUID, DraftSummary]:
+        """按草稿 id 批量取只读摘要，避免发布列表逐条查询。"""
+        ids = list(dict.fromkeys(draft_ids))
+        if not ids:
+            return {}
+        drafts = self.db.scalars(select(RouteDraft).where(RouteDraft.id.in_(ids)))
+        return {draft.id: self._draft_summary(draft) for draft in drafts}
+
+    def transition_draft_state(
+        self,
+        *,
+        draft_id: uuid.UUID,
+        from_state: str,
+        to_state: str,
+        expected_lock_version: int | None = None,
+    ) -> DraftSummary:
+        """条件 UPDATE 推草稿状态（CAS），返回更新后的只读摘要。
+
+        审核/发布模块不再持有 RouteDraft ORM：并发下只有一个请求能改成功，
+        后到者按是否带 If-Match 分别得到 412 或 409。
+        """
+        try:
+            from_value = DraftState(from_state)
+            to_value = DraftState(to_state)
+        except ValueError as exc:
+            raise ValidationFailed("非法的草稿状态流转", code="INVALID_DRAFT_STATE") from exc
+        stmt = update(RouteDraft).where(
+            RouteDraft.id == draft_id,
+            RouteDraft.state == from_value,
+        )
+        if expected_lock_version is not None:
+            stmt = stmt.where(RouteDraft.lock_version == expected_lock_version)
+        result = self.db.execute(
+            stmt.values(
+                state=to_value,
+                lock_version=RouteDraft.lock_version + 1,
+                updated_at=_now(),
+            )
+        )
+        if (result.rowcount or 0) == 0:
+            if expected_lock_version is not None:
+                raise PreconditionFailed("草稿已被修改，请刷新后重试", code="STALE_DRAFT_VERSION")
+            raise Conflict("草稿状态已变化，请刷新后重试", code="DRAFT_STATE_CHANGED")
+        draft = self.repo.get(draft_id)
+        if draft is None:
+            raise NotFound("草稿不存在", code="DRAFT_NOT_FOUND")
+        self.db.refresh(draft)
+        return self._draft_summary(draft)
+
+    def get_version_snapshot(self, *, version_id: uuid.UUID) -> VersionSnapshot | None:
+        version = self.repo.get_version(version_id)
+        return self._version_snapshot(version) if version is not None else None
+
+    def get_previous_snapshot(self, *, version_id: uuid.UUID) -> dict[str, Any] | None:
+        """返回该版本之前一版的快照；首投版本必须回退草稿的 base_version_id。
+
+        Fork 出来的草稿继承父路线快照（base_version_id），但自己的版本号从 1
+        开始，不回溯 base_version_id 的话审核页看不到 diff（PR #266）。
+        """
+        version = self.repo.get_version(version_id)
+        if version is None:
+            return None
+        previous = self.db.scalars(
+            select(RouteVersion)
+            .where(
+                RouteVersion.draft_id == version.draft_id,
+                RouteVersion.version_no < version.version_no,
+            )
+            .order_by(RouteVersion.version_no.desc())
+            .limit(1)
+        ).first()
+        if previous is None:
+            draft = self.repo.get(version.draft_id)
+            if draft is not None and draft.base_version_id is not None:
+                previous = self.repo.get_version(draft.base_version_id)
+        if previous is None:
+            return None
+        snapshot = previous.snapshot if isinstance(previous.snapshot, dict) else {}
+        return dict(snapshot)
+
+    def batch_version_meta(
+        self, version_ids: Iterable[uuid.UUID]
+    ) -> dict[uuid.UUID, VersionSnapshot]:
+        """按版本 id 批量取只读元数据，供管理端发布列表补齐标题/渠道/作者。"""
+        ids = list(dict.fromkeys(version_ids))
+        if not ids:
+            return {}
+        versions = self.db.scalars(select(RouteVersion).where(RouteVersion.id.in_(ids)))
+        return {version.id: self._version_snapshot(version) for version in versions}
+
+    def freeze_version_summary(
+        self, *, draft_id: uuid.UUID, actor_id: uuid.UUID | None = None
+    ) -> VersionSnapshot:
+        """冻结版本并返回只读视图（moderation 提交审核用）。"""
+        return self._version_snapshot(self.freeze_version(draft_id=draft_id, actor_id=actor_id))
+
+    def bind_route_id(self, *, draft_id: uuid.UUID, version_id: uuid.UUID) -> uuid.UUID:
+        """首次发布时确定性分配 route_id，并回填草稿与该草稿尚未绑定 route 的版本行。"""
+        version = self.repo.get_version(version_id)
+        if version is None:
+            raise NotFound("版本不存在", code="VERSION_NOT_FOUND")
+        draft = self.repo.get(draft_id)
+        route_id = (draft.route_id if draft is not None else None) or version.route_id
+        if route_id is not None:
+            return route_id
+        route_id = uuid.uuid5(uuid.NAMESPACE_URL, f"culturalwalk:route-draft:{version.draft_id}")
+        if draft is not None:
+            draft.route_id = route_id
+        self.db.execute(
+            update(RouteVersion)
+            .where(RouteVersion.draft_id == version.draft_id, RouteVersion.route_id.is_(None))
+            .values(route_id=route_id)
+        )
+        return route_id
+
+    def sync_published_route_by_ids(
+        self,
+        *,
+        route_id: uuid.UUID,
+        version_id: uuid.UUID,
+        draft_id: uuid.UUID | None = None,
+        published_by: uuid.UUID | None = None,
+    ) -> None:
+        """按 id 同步稳定路线主表；moderation 不直接拿 ORM 版本/草稿对象。"""
+        version = self.repo.get_version(version_id)
+        if version is None:
+            raise NotFound("版本不存在", code="VERSION_NOT_FOUND")
+        draft = self.repo.get(draft_id if draft_id is not None else version.draft_id)
+        self.sync_published_route(
+            route_id=route_id,
+            version=version,
+            draft=draft,
+            published_by=published_by,
+        )
+
+    def _draft_summary(self, draft: RouteDraft) -> DraftSummary:
+        return DraftSummary(
+            id=draft.id,
+            owner_id=draft.owner_id,
+            route_id=draft.route_id,
+            title=draft.title,
+            summary=draft.summary,
+            channel=draft.channel,
+            cover_asset_id=draft.cover_asset_id,
+            theme_tags=tuple(draft.theme_tags or []),
+            duration_minutes=draft.duration_minutes,
+            audience=tuple(draft.audience or []),
+            state=draft.state.value,
+            lock_version=draft.lock_version,
+            base_version_id=draft.base_version_id,
+            updated_at=_as_utc(draft.updated_at),
+        )
+
+    def _version_snapshot(self, version: RouteVersion) -> VersionSnapshot:
+        snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+        return VersionSnapshot(
+            id=version.id,
+            draft_id=version.draft_id,
+            route_id=version.route_id,
+            version_no=version.version_no,
+            snapshot=dict(snapshot),
+            content_hash=version.content_hash,
+            created_by=version.created_by,
+        )
+
     # ===== 稳定路线（发布主表） =====
     def sync_published_route(
         self,
@@ -721,6 +1013,11 @@ class RoutesService:
         duration = snapshot.get("duration_minutes")
         if not isinstance(duration, int) or isinstance(duration, bool):
             duration = draft.duration_minutes if draft is not None else None
+        if "cover_asset_id" in snapshot:
+            cover_asset_id = _snapshot_uuid(snapshot.get("cover_asset_id"))
+        else:
+            # 历史快照没有封面键时只能回退草稿当前列，保持旧发布链路可用。
+            cover_asset_id = draft.cover_asset_id if draft is not None else None
         author_id = _route_author(draft, version, published_by)
         now = _now()
         route = self.repo.get_route(route_id)
@@ -732,6 +1029,7 @@ class RoutesService:
                 channel=channel,
                 title=title,
                 summary=summary,
+                cover_asset_id=cover_asset_id,
                 theme_tags=tags,
                 duration_minutes=duration,
                 status=RouteStatus.PUBLISHED,
@@ -743,6 +1041,7 @@ class RoutesService:
         route.channel = channel
         route.title = title
         route.summary = summary
+        route.cover_asset_id = cover_asset_id
         route.theme_tags = tags
         route.duration_minutes = duration
         if route.author_id is None and author_id is not None:
@@ -791,9 +1090,21 @@ class RoutesService:
         供 identity 公开主页等外部模块通过服务边界只读消费，避免跨模块直查
         routes / moderation 表。
         """
-        items: list[PublishedAuthorRoute] = []
-        for route, version in self.repo.list_published_routes_by_author(author_id=author_id):
+        rows = self.repo.list_published_routes_by_author(author_id=author_id)
+        cover_ids: list[uuid.UUID] = []
+        cover_by_route: dict[uuid.UUID, uuid.UUID | None] = {}
+        for route, version in rows:
             snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+            cover_id = _cover_id(route, snapshot)
+            cover_by_route[route.id] = cover_id
+            if cover_id is not None:
+                cover_ids.append(cover_id)
+        cover_urls = MediaService(self.db).get_public_urls(cover_ids)
+
+        items: list[PublishedAuthorRoute] = []
+        for route, version in rows:
+            snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+            cover_id = cover_by_route.get(route.id)
             raw_title = snapshot.get("title")
             title = (
                 raw_title.strip()
@@ -823,11 +1134,124 @@ class RoutesService:
                     title=title,
                     summary=summary,
                     channel=route.channel,
+                    cover_url=cover_urls.get(cover_id) if cover_id is not None else None,
                     theme_tags=tags,
                     duration_minutes=duration,
                 )
             )
         return items
+
+    # ===== 公开读路线（给 discovery 只读消费，不暴露 ORM） =====
+    def list_public_route_rows(self) -> list[PublicRouteRow]:
+        """返回全部已发布且有当前版本的路线摘要原料。"""
+        rows = self.repo.list_public_route_rows()
+        return [
+            self._public_route_row(route, version, owner_id) for route, version, owner_id in rows
+        ]
+
+    def list_public_route_batch(
+        self,
+        *,
+        sort: str,
+        after: tuple[int, datetime, uuid.UUID] | None,
+        limit: int,
+        favorite_counts_query: Select[Any] | None = None,
+    ) -> list[tuple[PublicRouteRow, int | None]]:
+        """按排序游标分批返回已发布路线投影；hot 时附带 SQL 聚合的收藏数。"""
+        rows = self.repo.list_public_route_batch(
+            sort=sort,
+            after=after,
+            limit=limit,
+            favorite_counts_query=favorite_counts_query,
+        )
+        return [
+            (self._public_route_row(route, version, owner_id), favorite_count)
+            for route, version, owner_id, favorite_count in rows
+        ]
+
+    def get_public_route_with_version(self, *, route_id: uuid.UUID) -> PublicRouteRow:
+        """取一条已发布路线当前版本的公开投影；未发布/下线统一 404。"""
+        route = self.get_public_route(route_id=route_id)
+        version = (
+            self.repo.get_version(route.current_version_id)
+            if route.current_version_id is not None
+            else None
+        )
+        if version is None:
+            raise NotFound("路线不存在或尚未发布", code="ROUTE_NOT_FOUND")
+        owner_id: uuid.UUID | None = None
+        if route.author_id is None:
+            draft = self.repo.get(version.draft_id)
+            owner_id = draft.owner_id if draft is not None else None
+        return self._public_route_row(route, version, owner_id)
+
+    def list_versions_by_ids(
+        self, *, route_id: uuid.UUID, version_ids: Iterable[uuid.UUID]
+    ) -> list[PublicRouteVersion]:
+        """按外部给出的版本 id 集合取公开版本历史（已过滤为曾正式发布过的版本）。"""
+        ids = list(dict.fromkeys(version_ids))
+        return [
+            PublicRouteVersion(
+                id=version.id,
+                version_no=version.version_no,
+                content_hash=version.content_hash,
+                created_at=_as_utc(version.created_at),
+                created_by=version.created_by,
+            )
+            for version in self.repo.list_versions_for_route(route_id, ids)
+        ]
+
+    def _public_route_row(
+        self,
+        route: Route,
+        version: RouteVersion,
+        owner_id: uuid.UUID | None,
+    ) -> PublicRouteRow:
+        snapshot = version.snapshot if isinstance(version.snapshot, dict) else {}
+        raw_title = snapshot.get("title")
+        title = (
+            raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else route.title
+        )
+        raw_summary = snapshot.get("summary")
+        summary_candidate = raw_summary if isinstance(raw_summary, str) else route.summary
+        summary = (
+            summary_candidate if isinstance(summary_candidate, str) and summary_candidate else None
+        )
+        raw_tags = snapshot.get("theme_tags")
+        if isinstance(raw_tags, list):
+            tags = tuple(tag for tag in raw_tags if isinstance(tag, str))
+        else:
+            tags = tuple(tag for tag in (route.theme_tags or []) if isinstance(tag, str))
+        raw_audience = snapshot.get("audience")
+        audience = (
+            tuple(value for value in raw_audience if isinstance(value, str))
+            if isinstance(raw_audience, list)
+            else ()
+        )
+        raw_duration = snapshot.get("duration_minutes")
+        if isinstance(raw_duration, int) and not isinstance(raw_duration, bool):
+            duration: int | None = raw_duration
+        else:
+            duration = route.duration_minutes
+        cover_id = _cover_id(route, snapshot)
+        return PublicRouteRow(
+            route_id=route.id,
+            version_id=version.id,
+            draft_id=version.draft_id,
+            author_id=route.author_id or owner_id or version.created_by,
+            title=title,
+            summary=summary,
+            channel=route.channel,
+            cover_asset_id=cover_id,
+            theme_tags=tags,
+            audience=audience,
+            duration_minutes=duration,
+            snapshot=dict(snapshot),
+            content_hash=version.content_hash,
+            version_no=version.version_no,
+            version_created_at=_as_utc(version.created_at),
+            version_created_by=version.created_by,
+        )
 
     # ===== 删除草稿 =====
     def delete(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> None:
@@ -886,8 +1310,33 @@ class RoutesService:
                     source_ids=[uuid.UUID(raw) for raw in (node.source_ids or [])],
                 )
             )
-        base = RouteDraftOut.model_validate(draft)
+        base = self._to_out(draft)
         return RouteDraftDetailOut(**base.model_dump(), nodes=nodes, cost=_cost_of(nodes))
+
+    def _cover_urls(self, drafts: Iterable[RouteDraft]) -> dict[uuid.UUID, str]:
+        """批量取封面公开 URL，供列表页避免逐条查媒体造成 N+1。"""
+        cover_ids = [draft.cover_asset_id for draft in drafts if draft.cover_asset_id is not None]
+        if not cover_ids:
+            return {}
+        return MediaService(self.db).get_public_urls(cover_ids)
+
+    def _to_out(
+        self,
+        draft: RouteDraft,
+        cover_urls: Mapping[uuid.UUID, str] | None = None,
+    ) -> RouteDraftOut:
+        out = RouteDraftOut.model_validate(draft)
+        cover_id = draft.cover_asset_id
+        if cover_id is None:
+            return out
+        url = (
+            cover_urls.get(cover_id)
+            if cover_urls is not None
+            else MediaService(self.db).get_public_url(cover_id)
+        )
+        if url is None:
+            return out
+        return out.model_copy(update={"cover_url": url})
 
     def _load_owned(self, *, draft_id: uuid.UUID, owner_id: uuid.UUID) -> RouteDraft:
         draft = self.repo.get(draft_id)
@@ -897,6 +1346,23 @@ class RoutesService:
             # 不是 404：草稿 ID 可能是别人分享出来的，明确告诉他无权访问更安全。
             raise Forbidden("只能操作自己的草稿", code="DRAFT_FORBIDDEN")
         return draft
+
+
+def _cover_id(route: Route, snapshot: dict[str, Any]) -> uuid.UUID | None:
+    """线上封面解析的唯一顺序：主表当前列优先，历史快照缺列时才回退。"""
+    return route.cover_asset_id or _snapshot_uuid(snapshot.get("cover_asset_id"))
+
+
+def _snapshot_uuid(raw: Any) -> uuid.UUID | None:
+    """快照里的单个 UUID 字段：非法值返回 None，不让坏数据把页面变成 500。"""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if not isinstance(raw, str | uuid.UUID):
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        return None
 
 
 def _snapshot_int(raw: Any) -> int | None:

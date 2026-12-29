@@ -45,12 +45,53 @@ _FREE_WORDS: Final[tuple[str, ...]] = (
     "不收门票",
 )
 
+# 非入园门票类的“免费”配套（如免费停车、免费讲解、免费开放日），不应覆盖真实成人票价。
+_NON_ADMISSION_FREE_RE: Final[re.Pattern[str]] = re.compile(
+    r"免费(?:开放日|停车|泊车|讲解|导览|语音|寄存|存包|租借|借用|轮椅|婴儿车|"
+    r"饮水|热水|茶水|WiFi|wifi|无线|网络|接驳|摆渡|班车|提供|领取|赠送|品尝|体验|拍照|打印|盖章)"
+)
+
+# 仅面向特定人群的优待免票条款（如「65岁以上老人免费」「儿童免票」），
+# 不代表普通成人免费，需在判定全场免费前剔除，防止把收费景点误判成 0 元。
+_CONDITIONAL_FREE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:老人|老年人|长者|儿童|小孩|幼童|学生|未成年人|军人|现役军人|退役军人|消防|"
+    r"残疾人|残障人士|离休干部|烈属|医护|记者|导游|教师|会员|本地市民|"
+    r"[0-9]+(?:\.[0-9]+)?\s*(?:周?岁以[上下]|米以下|厘米以下|cm以下)|"
+    r"免票人群|优待人群|特定人群|凭优待证)"
+    r"[^，。；;\n()（）]{0,16}"
+    r"(?:免费开放|免费参观|免费游览|免费进入|免费|免门票|免票)"
+)
+
+# 历史工程造价/投资额（如「修缮耗资500000元」），不是门票价格。
+_NON_TICKET_COST_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:投资|耗资|造价|拨款|捐资|斥资|募资|修建费|修缮费|总投资|共耗资|共投资)"
+    r"\s*(?:约|达|人民币)?\s*[0-9]+(?:\.[0-9]+)?\s*(?:万|亿)?\s*元"
+)
+
+# 货币单位：
+# - 「元」排除年代/构词（元代、元朝、元旦、元素等）；
+# - 「块钱」明确为人民币；
+# - 裸「块」必须后接边界/价格尾词（排除「2932块麻石」），且上下文须出现票价提示词
+#   （排除「石碑50块」「青砖120块」这类纯量词计数）。
+_CURRENCY_UNIT_PATTERN: Final[str] = (
+    r"(?P<unit>"
+    r"元(?!代|朝|年|旦|宵|月|素|件|器|老|勋|帅|首|凶|音|气|宇宙)"
+    r"|块钱"
+    r"|块(?=$|[\s，。；、,.;:!！?？)）\]】/／\-–—~～]|起|左右|上下|以内|以下|以上|封顶|每|一[人张位个])"
+    r")"
+)
+_PRICE_CUE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:门票|票价|全票|成人票|套票|联票|入场费|票|收费|人均|消费|费用|价格|单价|售价|预算|约需)"
+)
+
 # 区间：30-60 元 / 30~60 元 / 30 至 60 元 / 30–60 元（全角半角横线都认）。
 _PRICE_RANGE_RE: Final[re.Pattern[str]] = re.compile(
-    r"(\d+(?:\.\d+)?)\s*[-–—~～至到]\s*(\d+(?:\.\d+)?)\s*(?:元|块)"
+    rf"(?<![\-\d.])([0-9]+(?:\.[0-9]+)?)\s*[-–—~～至到]\s*([0-9]+(?:\.[0-9]+)?)\s*{_CURRENCY_UNIT_PATTERN}"
 )
-# 单价：60 元 / 60元/人 / 门票 60 元
-_PRICE_SINGLE_RE: Final[re.Pattern[str]] = re.compile(r"(\d+(?:\.\d+)?)\s*(?:元|块)")
+# 单价：60 元 / 60元/人 / 门票 60 元 / 门票 45 块 / 35 块钱
+_PRICE_SINGLE_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\-\d.])([0-9]+(?:\.[0-9]+)?)\s*{_CURRENCY_UNIT_PATTERN}"
+)
 
 # 展示文案（中文，直接进接口的 reason 字段，前端原样显示）。
 REASON_VERIFIED: Final[str] = "门票价格来自已核实来源"
@@ -116,25 +157,38 @@ class CostTotal:
     unknown_count: int = 0
 
 
+def _normalize_for_pricing(text: str) -> str:
+    """清理非入园免费配套、特定人群免票条款与工程造价，保留真实普通票价语义。"""
+    cleaned = _NON_ADMISSION_FREE_RE.sub("", text)
+    cleaned = _CONDITIONAL_FREE_RE.sub("", cleaned)
+    cleaned = _NON_TICKET_COST_RE.sub("", cleaned)
+    return cleaned
+
+
 def parse_price_cents(text: str) -> tuple[int, int] | None:
     """从一段中文文案里抠出价格区间（单位：分）。认不出就返回 None。
 
-    先认「免费」再认数字：`免费开放（原价 60 元）`这种写法如果先认数字，
-    就会得出 60 元，与事实相反。
+    先剔除特定人群免票（如老人/儿童免票）与非入园免费服务（如免费停车/讲解），
+    再先认全场「免费」后认数字：`免费开放（原价 60 元）`仍判 0，而
+    `成人门票 30 元，65岁以上老人免费` 能正确抽出 30 元。
     """
     if not text:
         return None
-    if any(word in text for word in _FREE_WORDS):
+    normalized = _normalize_for_pricing(text)
+    if any(word in normalized for word in _FREE_WORDS):
         return (0, 0)
-    range_match = _PRICE_RANGE_RE.search(text)
-    if range_match is not None:
+    has_price_cue = _PRICE_CUE_RE.search(normalized) is not None
+    for range_match in _PRICE_RANGE_RE.finditer(normalized):
+        if range_match.group("unit") == "块" and not has_price_cue:
+            continue
         low = _to_cents(range_match.group(1))
         high = _to_cents(range_match.group(2))
         if low is not None and high is not None:
             # 写成「60–30 元」时按小到大摆正，别原样输出一个不可能的反向区间。
             return (min(low, high), max(low, high))
-    single_match = _PRICE_SINGLE_RE.search(text)
-    if single_match is not None:
+    for single_match in _PRICE_SINGLE_RE.finditer(normalized):
+        if single_match.group("unit") == "块" and not has_price_cue:
+            continue
         value = _to_cents(single_match.group(1))
         if value is not None:
             return (value, value)

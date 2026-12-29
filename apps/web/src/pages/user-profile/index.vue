@@ -6,8 +6,8 @@ import { RouterLink, useRoute } from 'vue-router'
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError } from '@/api/adapters'
 import { fetchUserProfile } from '@/api/endpoints'
+import RouteCover from '@/modules/route-cover/index.vue'
 import { ApiError } from '@/shared/api'
-import { resolveRouteCover } from '@/shared/demo-photos'
 import { shortDate } from '@/shared/format'
 import EmptyState from '@/shared/ui/EmptyState.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
@@ -34,14 +34,7 @@ const loading = ref(true)
 const errorText = ref('')
 const notFound = ref(false)
 const profile = ref<UserProfile | null>(null)
-const brokenCovers = ref<Record<string, boolean>>({})
 let loadSeq = 0
-
-function markCoverBroken(routeId: string): void {
-  if (!brokenCovers.value[routeId]) {
-    brokenCovers.value = { ...brokenCovers.value, [routeId]: true }
-  }
-}
 
 const stats = computed(() => profileStats(profile.value))
 const routeCards = computed(() =>
@@ -134,13 +127,12 @@ watch(userId, load)
       <ul v-else class="list route-list-grid">
         <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
           <RouterLink class="route-link route-media-row" :to="`/routes/${card.route.id}`">
-            <img
-              v-if="!brokenCovers[card.route.id]"
-              :src="resolveRouteCover({ id: card.route.id, title: card.route.title, coverUrl: card.route.cover_url, tags: card.route.theme_tags ?? [] })"
-              alt=""
+            <RouteCover
+              :id="card.route.id"
+              :title="card.route.title"
+              :tags="card.route.theme_tags ?? []"
+              :cover-url="card.route.cover_url"
               class="mini-route-cover"
-              loading="lazy"
-              @error="markCoverBroken(card.route.id)"
             />
             <div class="route-copy">
               <strong>{{ card.route.title }}</strong>
@@ -292,7 +284,6 @@ watch(userId, load)
   width: 96px;
   height: 68px;
   border-radius: 9px;
-  object-fit: cover;
   flex-shrink: 0;
 }
 

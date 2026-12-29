@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { coverPattern, hashString, themePalette } from './cover'
+import { coverPattern, hashString, sanitizeCoverUrl, themePalette } from './cover'
+
+describe('sanitizeCoverUrl 协议白名单', () => {
+  it('放行 http(s)、站内路径、data:image 与 blob，并去掉首尾空白', () => {
+    expect(sanitizeCoverUrl('  https://example.com/a.webp  ')).toBe('https://example.com/a.webp')
+    expect(sanitizeCoverUrl('http://example.com/a.webp')).toBe('http://example.com/a.webp')
+    expect(sanitizeCoverUrl('HTTPS://example.com/a.webp')).toBe('HTTPS://example.com/a.webp')
+    expect(sanitizeCoverUrl('/demo-photos/routes/route-01.webp')).toBe(
+      '/demo-photos/routes/route-01.webp',
+    )
+    expect(sanitizeCoverUrl('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA')
+    expect(sanitizeCoverUrl('blob:https://example.com/uuid')).toBe('blob:https://example.com/uuid')
+  })
+
+  it('拒绝空值与危险协议', () => {
+    const blocked: (string | null | undefined)[] = [
+      undefined,
+      null,
+      '',
+      '   ',
+      'javascript:alert(1)',
+      '  javascript:alert(1)  ',
+      'JaVaScRiPt:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+      'ftp://example.com/a.png',
+      'file:///etc/passwd',
+      '//evil.example/a.png',
+      '/\\evil.example/a.png',
+      '/\t/evil.com/x.png',
+      '/\n/evil.com/x.png',
+      '/\r\\evil.com/x.png',
+      'https://example.com/a\tb.webp',
+    ]
+    for (const url of blocked) {
+      expect(sanitizeCoverUrl(url)).toBeNull()
+    }
+  })
+})
 
 describe('route-cover 生成逻辑', () => {
   it('同一路线 id 与标签产出完全确定性的图案', () => {

@@ -172,7 +172,7 @@ def is_usable_llm_result(result: LLMResult) -> bool:
 # ------------------------------------------------------------ 确定性避雷过滤围栏
 
 _AVOID_CLAUSE_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?:避开|避免|不要|不去|不想去|不想看|不看|别去|别排|远离|排除|不含|少去|拒绝)"
+    r"(?:避开|避免|不要|不去|不想去|不想看|不想(?=爬|登|吃|逛|走)|不看|别去|别排|远离|排除|不含|少去|拒绝)"
     r"([^，,。；;！!\n]+)"
 )
 _AVOID_PIVOT_RE: Final[re.Pattern[str]] = re.compile(
@@ -187,15 +187,22 @@ _AVOID_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 # 常见文化旅行避雷词簇的通用语义展开（与具体评测样例解耦，覆盖城市导览高频口语表达）
+# 仅放明确无歧义的展开词：避免单字「宫/观/庙」误杀火宫殿/学宫/文庙/观景台，
+# 也避免「岳麓」误杀岳麓区平地地标。
 _AVOID_EXPANSIONS: Final[tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]] = (
-    (("宗教", "寺庙", "道观", "寺", "庙", "道教", "佛教"), ("宗教", "寺", "宫", "庙", "观")),
-    (("爬山", "登山", "山亭", "岳麓山"), ("岳麓", "爱晚亭", "麓山", "云麓", "山亭")),
+    (
+        ("宗教", "寺庙", "道观", "寺", "庙", "道教", "佛教"),
+        ("宗教", "寺", "寺庙", "道观", "道教", "佛教", "教堂", "云麓宫"),
+    ),
+    (("爬山", "登山", "山亭", "岳麓山"), ("岳麓山", "爱晚亭", "麓山", "云麓", "山亭")),
     (("美食", "小吃", "夜市", "宵夜"), ("美食", "小吃", "火宫殿")),
     (("远郊", "郊区", "郊县"), ("望城区", "浏阳市", "宁乡市", "长沙县")),
     (("红色", "革命", "烈士"), ("红色", "烈士", "革命", "毛泽东", "刘少奇")),
     (("河西",), ("岳麓区",)),
     (("河东",), ("芙蓉区", "天心区", "开福区", "雨花区")),
 )
+_DISTRICT_TERM_SUFFIXES: Final[tuple[str, ...]] = ("区", "县", "市")
+_SAFE_SINGLE_CHAR_AVOID_TERMS: Final[frozenset[str]] = frozenset({"寺"})
 
 
 def _themes_set(preferences: dict[str, object]) -> set[str]:
@@ -242,7 +249,7 @@ def extract_avoid_terms(
         for triggers, expanded in _AVOID_EXPANSIONS:
             if any(trigger in clause for trigger in triggers):
                 for item in expanded:
-                    _add(item, allow_single_char=True)
+                    _add(item, allow_single_char=item in _SAFE_SINGLE_CHAR_AVOID_TERMS)
         for seg in _AVOID_SPLIT_RE.split(clause):
             part = seg.strip()
             if not part:
@@ -254,7 +261,7 @@ def extract_avoid_terms(
             for triggers, expanded in _AVOID_EXPANSIONS:
                 if any(trigger in part for trigger in triggers):
                     for item in expanded:
-                        _add(item, allow_single_char=True)
+                        _add(item, allow_single_char=item in _SAFE_SINGLE_CHAR_AVOID_TERMS)
 
     return tuple(terms)
 
@@ -269,20 +276,28 @@ def effective_avoid_terms(ctx: PlanContext) -> tuple[str, ...]:
 
 
 def is_avoided_candidate(candidate: Candidate, avoid_terms: Sequence[str]) -> bool:
-    """判定候选点位的名称、区县或文化标签是否命中任一避雷词。"""
+    """判定候选点位是否命中任一避雷词（仅行政区词匹配 `district`，防内容词误杀整区）。"""
     if not avoid_terms:
         return False
-    haystack = " ".join(
+    content_haystack = " ".join(
         part
         for part in (
             candidate.name,
-            candidate.district or "",
             candidate.category or "",
             *candidate.tags,
         )
         if part
     ).lower()
-    return any(term.lower() in haystack for term in avoid_terms if term)
+    district_haystack = (candidate.district or "").lower()
+    for term in avoid_terms:
+        cleaned = term.strip().lower()
+        if not cleaned:
+            continue
+        if cleaned.endswith(_DISTRICT_TERM_SUFFIXES) and cleaned in district_haystack:
+            return True
+        if cleaned in content_haystack:
+            return True
+    return False
 
 
 def filter_avoided_candidates(

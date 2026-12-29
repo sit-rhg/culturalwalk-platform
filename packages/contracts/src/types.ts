@@ -1434,6 +1434,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 首页聚合 */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description 城市筛选（当前仅收录长沙） */
+                    city?: string;
+                };
+                header?: {
+                    "If-None-Match"?: string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 首页聚合内容（只含已发布路线） */
+                200: {
+                    headers: {
+                        ETag?: string;
+                        "Cache-Control"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HomeResponse"];
+                    };
+                };
+                /** @description 未变更（If-None-Match 命中） */
+                304: {
+                    headers: {
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/routes": {
         parameters: {
             query?: never;
@@ -2163,6 +2214,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/media/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 本地直传文件接收
+         * @description 仅 `storage_backend=local` 时提供，不需要登录，也不要求 Idempotency-Key：
+         *     上传资格由 `/media/intent` 返回的签名票据约束。校验票据、资产状态、
+         *     流式大小与文件头魔数后，把文件原子写入隔离区；重复上传返回 409。
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "multipart/form-data": {
+                        key: string;
+                        "Content-Type": string;
+                        size: string;
+                        expires: string;
+                        signature: string;
+                        /** Format: binary */
+                        file: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description 已写入隔离区 */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                413: components["responses"]["PayloadTooLarge"];
+                422: components["responses"]["Validation"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media/intent": {
         parameters: {
             query?: never;
@@ -2247,6 +2354,63 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media/{media_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取已扫描通过的公开媒体文件
+         * @description 公开端点（`security: []`），只放行已扫描通过、仍在 clean/ 下的媒体；
+         *     隔离区、已删除、不存在或对象缺失统一返回 404，避免探测资产存在性。
+         *     对象存储暂时不可用时返回 503 MEDIA_STORAGE_UNAVAILABLE，方便客户端稍后重试。
+         *     `variant=thumb` 读取扫描生成的 WebP 缩略图，默认返回原图。
+         */
+        get: {
+            parameters: {
+                query?: {
+                    variant?: "original" | "thumb";
+                };
+                header?: never;
+                path: {
+                    media_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 图片二进制内容 */
+                200: {
+                    headers: {
+                        /** @description public, max-age=300 */
+                        "Cache-Control"?: string;
+                        /** @description nosniff */
+                        "X-Content-Type-Options"?: string;
+                        /** @description inline */
+                        "Content-Disposition"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/jpeg": string;
+                        "image/png": string;
+                        "image/webp": string;
+                    };
+                };
+                404: components["responses"]["NotFound"];
+                422: components["responses"]["Validation"];
+                503: components["responses"]["ServiceUnavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2635,6 +2799,11 @@ export interface components {
         RouteDraftCreate: {
             title: string;
             summary?: string | null;
+            /**
+             * Format: uuid
+             * @description 可选封面媒体编号，必须是本人名下已扫描通过的 CLEAN 资产
+             */
+            cover_asset_id?: string | null;
             theme_tags?: string[];
             duration_minutes?: number | null;
             /** @description 适合人群（多选），发现页可作为筛选条件 */
@@ -2643,6 +2812,11 @@ export interface components {
         RouteDraftPatch: {
             title?: string;
             summary?: string | null;
+            /**
+             * Format: uuid
+             * @description 显式传 null 表示清空封面；未传则保持原值
+             */
+            cover_asset_id?: string | null;
             theme_tags?: string[];
             duration_minutes?: number | null;
             audience?: components["schemas"]["Audience"][];
@@ -2654,6 +2828,10 @@ export interface components {
             route_id?: string | null;
             title: string;
             summary?: string | null;
+            /** Format: uuid */
+            cover_asset_id?: string | null;
+            /** @description 封面公开读取地址；仅在封面已扫描通过且未删除时返回 */
+            cover_url?: string | null;
             theme_tags?: string[];
             duration_minutes?: number | null;
             audience?: components["schemas"]["Audience"][];
@@ -2691,6 +2869,27 @@ export interface components {
             currency: string;
             /** @description 缺价格的节点数 */
             unknown_count?: number;
+        };
+        HomeTheme: {
+            tag: string;
+            route_count: number;
+        };
+        HomeTopic: {
+            id: string;
+            title: string;
+            subtitle: string;
+            theme: string;
+            route_count: number;
+        };
+        HomeResponse: {
+            /** @description 官方路线，按收藏数降序再按发布时间降序，最多 6 条 */
+            featured_official: components["schemas"]["RouteSummary"][];
+            /** @description 用户投稿，按收藏数降序再按发布时间降序，最多 6 条 */
+            trending_community: components["schemas"]["RouteSummary"][];
+            /** @description 已发布路线 theme_tags 聚合，按路线数降序，最多 12 项 */
+            themes: components["schemas"]["HomeTheme"][];
+            /** @description 基于 theme_tags 确定性聚合的文化专题，最多 5 项 */
+            topics: components["schemas"]["HomeTopic"][];
         };
         RouteSummary: {
             /** Format: uuid */
@@ -3073,8 +3272,26 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description 依赖服务暂时不可用，可稍后重试 */
+        ServiceUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description 校验失败 */
         Validation: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description 请求体超过声明大小或系统上限 */
+        PayloadTooLarge: {
             headers: {
                 [name: string]: unknown;
             };

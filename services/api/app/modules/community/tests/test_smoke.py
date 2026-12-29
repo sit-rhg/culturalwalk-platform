@@ -12,12 +12,12 @@ def test_router_importable() -> None:
 
 
 def test_prefix_configured() -> None:
-    # 顶层 router 只做挂载，前缀落在 /routes 与 /comments 两个子 router 上；
-    # 没有前缀端点就会跑到根路径，故按真实挂载结果（openapi 路径）检查。
+    # 公开路线读端点已迁到 discovery；community 只保留评论/收藏/置顶。
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     paths = set(app.openapi()["paths"])
-    assert "/api/v1/routes" in paths
-    assert "/api/v1/routes/{route_id}" in paths
     assert "/api/v1/routes/{route_id}/comments" in paths
+    assert "/api/v1/routes/{route_id}/favorite" in paths
     assert "/api/v1/comments/{comment_id}/pin" in paths
+    assert "/api/v1/routes" not in paths
+    assert "/api/v1/routes/{route_id}" not in paths

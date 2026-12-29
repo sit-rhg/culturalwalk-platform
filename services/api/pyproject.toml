@@ -16,6 +16,7 @@ dependencies = [
     "python-jose[cryptography]>=3.3",
     "httpx>=0.27",
     "pillow>=10.4",
+    "python-multipart>=0.0.12",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +27,8 @@ dev = [
     "mypy>=1.11",
     "types-python-jose",
     "pyyaml>=6.0",
+    "hypothesis>=6.115",
+    "schemathesis>=4.0",
 ]
 
 [build-system]

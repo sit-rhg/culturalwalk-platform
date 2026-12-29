@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,13 @@ class ValidationFailed(AppError):
     code = "VALIDATION_FAILED"
 
 
+class PayloadTooLarge(AppError):
+    """请求体超过声明大小或系统上限（本地上传文件超限时使用）。"""
+
+    http_status = 413
+    code = "MEDIA_TOO_LARGE"
+
+
 class RateLimited(AppError):
     """触发限流保护：返回 HTTP 429 与 Retry-After 提示客户端稍后重试。"""
 
@@ -119,6 +127,35 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
         status_code=exc.http_status,
         content=_payload(exc.code, exc.message, exc.details, request_id),
         headers=exc.headers,
+    )
+
+
+_HTTP_STATUS_CODES: dict[int, tuple[str, str]] = {
+    400: ("BAD_REQUEST", "请求格式无法解析"),
+    401: ("UNAUTHORIZED", "未登录或令牌无效"),
+    403: ("FORBIDDEN", "没有操作权限"),
+    404: ("NOT_FOUND", "请求的资源不存在"),
+    405: ("METHOD_NOT_ALLOWED", "不支持该请求方法"),
+    409: ("CONFLICT", "资源状态冲突"),
+    413: ("MEDIA_TOO_LARGE", "请求体超过大小限制"),
+    415: ("UNSUPPORTED_MEDIA_TYPE", "不支持的媒体类型"),
+    422: ("VALIDATION_FAILED", "参数校验未通过"),
+    429: ("RATE_LIMITED", "请求过于频繁，请稍后再试"),
+}
+
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """兜底 FastAPI/Starlette 内置 HTTPException（如损坏请求体 400、404、405），
+    防止泄漏裸 {"detail": "..."} 破坏全站统一错误信封（docs/03 §1.4）。"""
+    request_id = getattr(request.state, "request_id", None) or f"req_{uuid.uuid4().hex[:16]}"
+    code, default_message = _HTTP_STATUS_CODES.get(
+        exc.status_code, (f"HTTP_{exc.status_code}", "请求无法处理")
+    )
+    message = exc.detail if isinstance(exc.detail, str) and exc.detail.strip() else default_message
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=_payload(code, message, [], request_id),
+        headers=dict(exc.headers) if exc.headers else None,
     )
 
 

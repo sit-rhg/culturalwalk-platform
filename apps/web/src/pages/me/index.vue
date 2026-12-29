@@ -14,8 +14,10 @@ import {
   updateMyBio,
 } from '@/api/endpoints'
 import { CITY_OPTIONS } from '@/modules/planner-form/plan-form'
+import RouteCover from '@/modules/route-cover/index.vue'
+import ForkConfirmModal from '@/modules/route-fork/ForkConfirmModal.vue'
+import { useForkRoute } from '@/modules/route-fork/use-fork-route'
 import { ApiError, api } from '@/shared/api'
-import { resolveRouteCover } from '@/shared/demo-photos'
 import { relativeTime, shortDate } from '@/shared/format'
 import { canModerate, isLoggedIn, logout, updateCachedUser } from '@/shared/session'
 import EmptyState from '@/shared/ui/EmptyState.vue'
@@ -40,6 +42,17 @@ type Plan = Schemas['Plan']
 
 const router = useRouter()
 
+const {
+  isOpen: forkOpen,
+  submitting: forkSubmitting,
+  errorText: forkError,
+  isKeyReused: forkKeyReused,
+  activeIsAuthor: forkIsAuthor,
+  open: openForkDialog,
+  close: closeForkDialog,
+  confirm: confirmFork,
+} = useForkRoute()
+
 const loading = ref(false)
 const needsLogin = ref(!isLoggedIn.value)
 const errorText = ref('')
@@ -58,12 +71,9 @@ const bioDraft = ref('')
 const savingBio = ref(false)
 const bioError = ref('')
 const bioNotice = ref('')
-const brokenCovers = ref<Record<string, boolean>>({})
 
-function markCoverBroken(routeId: string): void {
-  if (!brokenCovers.value[routeId]) {
-    brokenCovers.value = { ...brokenCovers.value, [routeId]: true }
-  }
+function openRevision(routeId: string): void {
+  openForkDialog({ routeId, isAuthor: true })
 }
 
 const routeCards = computed(() =>
@@ -387,13 +397,12 @@ watch(isLoggedIn, (logged) => {
           <ul v-else class="list">
             <li v-for="card in routeCards" :key="card.route.id" class="card route-card">
               <RouterLink class="route-link route-media-row" :to="`/routes/${card.route.id}`">
-                <img
-                  v-if="!brokenCovers[card.route.id]"
-                  :src="resolveRouteCover({ id: card.route.id, title: card.route.title, coverUrl: card.route.cover_url, tags: card.route.theme_tags ?? [] })"
-                  alt=""
+                <RouteCover
+                  :id="card.route.id"
+                  :title="card.route.title"
+                  :tags="card.route.theme_tags ?? []"
+                  :cover-url="card.route.cover_url"
                   class="mini-route-cover"
-                  loading="lazy"
-                  @error="markCoverBroken(card.route.id)"
                 />
                 <div class="route-copy">
                   <strong>{{ card.route.title }}</strong>
@@ -408,6 +417,16 @@ watch(isLoggedIn, (logged) => {
                   </p>
                 </div>
               </RouterLink>
+              <div class="route-actions">
+                <button
+                  class="btn ghost small"
+                  type="button"
+                  :aria-label="`修订新版：${card.route.title}`"
+                  @click="openRevision(card.route.id)"
+                >
+                  修订新版
+                </button>
+              </div>
             </li>
           </ul>
         </div>
@@ -420,6 +439,16 @@ watch(isLoggedIn, (logged) => {
         </button>
       </div>
     </template>
+
+    <ForkConfirmModal
+      :open="forkOpen"
+      :is-author="forkIsAuthor"
+      :submitting="forkSubmitting"
+      :error="forkError"
+      :key-reused="forkKeyReused"
+      @close="closeForkDialog"
+      @confirm="confirmFork"
+    />
   </div>
 </template>
 
@@ -625,6 +654,12 @@ watch(isLoggedIn, (logged) => {
   margin-top: 10px;
 }
 
+.route-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
 .route-link {
   display: block;
 }
@@ -639,7 +674,6 @@ watch(isLoggedIn, (logged) => {
   width: 92px;
   height: 64px;
   border-radius: 9px;
-  object-fit: cover;
   flex-shrink: 0;
 }
 

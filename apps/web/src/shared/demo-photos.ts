@@ -1,4 +1,6 @@
-import { hashString } from '@/modules/route-cover/cover'
+import { hashString, sanitizeCoverUrl } from '@/modules/route-cover/cover'
+
+export { sanitizeCoverUrl }
 
 /** 11 条演示种子路线 → 11 张互不重复的高德专属高清封面大图 */
 export const DEMO_ROUTE_COVERS: Record<string, string> = {
@@ -165,7 +167,7 @@ export function resolvePlacePrimaryPhoto(placeName?: string | null): string | nu
 
 /**
  * 解析路线封面实景图：
- * 1. 后端已有 coverUrl 时原样优先；
+ * 1. 后端已有 coverUrl 且通过协议白名单时优先；
  * 2. 命中 11 条演示路线标题时返回各自专属不重样的高德大图；
  * 3. 新建路线若标题提及某个长沙景点，返回该景点实景图；
  * 4. 其余按主题与路线 id 哈希确定性分配一张高德长沙实景图。
@@ -176,7 +178,8 @@ export function resolveRouteCover(input: {
   coverUrl?: string | null
   tags?: readonly string[]
 }): string {
-  if (input.coverUrl) return input.coverUrl
+  const safeCoverUrl = sanitizeCoverUrl(input.coverUrl)
+  if (safeCoverUrl) return safeCoverUrl
   const title = input.title?.trim() ?? ''
   if (title && DEMO_ROUTE_COVERS[title]) {
     return DEMO_ROUTE_COVERS[title]

@@ -158,7 +158,7 @@ def _publish_draft(
 def test_media_scan_pending_handles_unexpected_exception_without_type_error(
     db_session: Session,
 ) -> None:
-    """P0-1：scan_pending 遇非 AppError 异常应标记 rejected，绝不抛 TypeError 崩队。"""
+    """P0-1：scan_pending 遇非 AppError 异常只计 skipped，保留 SCANNING 等待重试。"""
     owner, _ = _mk_user(db_session, "media_scan_err_user", ROLE_USER)
     asset = MediaAsset(
         id=uuid.uuid4(),
@@ -190,9 +190,10 @@ def test_media_scan_pending_handles_unexpected_exception_without_type_error(
 
     counts = MediaService(db_session).scan_pending(store=_BoomStore(), limit=10)  # type: ignore[arg-type]
     assert counts["scanned"] == 1
-    assert counts["rejected"] == 1
+    assert counts["rejected"] == 0
+    assert counts["skipped"] == 1
     db_session.refresh(asset)
-    assert asset.scan_state == ScanState.REJECTED
+    assert asset.scan_state == ScanState.SCANNING
 
 
 def test_sqlite_cursor_pagination_places_plans_and_facts_no_dup_no_skip(
@@ -648,3 +649,99 @@ def test_etl_html_ignores_svg_title_and_dedupes_slug_when_no_resume(tmp_path: Pa
     assert title == "长沙市文物局公告"
     assert "关闭图标" not in title
     assert "岳麓书院" in text_body
+
+
+def test_planner_candidates_theme_zero_hit_soft_and_full_fallback(db_session: Session) -> None:
+    """Batch 3 尾项（P-111）：主题 0 命中时走软匹配与全池兜底并标 theme_fallback；空库仍返空。"""
+    from app.modules.planner.agents.base import PlanContext
+    from app.modules.planner.candidates import catalog_candidate_source
+
+    source = catalog_candidate_source(db_session)
+
+    # 1. 空库场景仍返回 []，保证 PLAN_EMPTY 行为不被掩盖
+    empty_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": ["夜景"]},
+    )
+    assert source(empty_ctx) == []
+    assert empty_ctx.degraded_reasons == []
+
+    # 造两个已核验点位（culture_tags 为真实分类，不含「博物馆」「夜景」）
+    museum = _mk_place(db_session, "长沙博物馆", with_verified_fact=True)
+    museum.culture_tags = ["历史", "建筑"]
+    park = _mk_place(db_session, "橘子洲", with_verified_fact=True)
+    park.culture_tags = ["自然", "红色"]
+    db_session.commit()
+
+    # 2. 严格标签命中：仅返回对应点位且不触发降级标记
+    exact_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": ["红色"]},
+    )
+    exact_hits = source(exact_ctx)
+    assert [c.name for c in exact_hits] == ["橘子洲"]
+    assert exact_ctx.degraded_reasons == []
+
+    # 3. 严格标签 0 命中但名称/区县软命中（如旧版标签「博物馆」）
+    soft_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": ["博物馆"]},
+    )
+    soft_hits = source(soft_ctx)
+    assert [c.name for c in soft_hits] == ["长沙博物馆"]
+    assert "theme_fallback" in soft_ctx.degraded_reasons
+
+    # 4. 名称与标签均 0 命中（如旧版「夜景」「亲子」）：回退全池并诚实标记 theme_fallback
+    fallback_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": ["夜景", "亲子"]},
+    )
+    fallback_hits = source(fallback_ctx)
+    assert {c.name for c in fallback_hits} == {"长沙博物馆", "橘子洲"}
+    assert "theme_fallback" in fallback_ctx.degraded_reasons
+
+    # 5. 带首尾空格的主题应先 strip 严格命中，纯空白主题应视作未指定主题，均不得误标 theme_fallback
+    padded_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": [" 红色 ", "   "]},
+    )
+    padded_hits = source(padded_ctx)
+    assert [c.name for c in padded_hits] == ["橘子洲"]
+    assert padded_ctx.degraded_reasons == []
+
+    blank_list_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"themes": ["   ", ""]},
+    )
+    blank_list_hits = source(blank_list_ctx)
+    assert {c.name for c in blank_list_hits} == {"长沙博物馆", "橘子洲"}
+    assert blank_list_ctx.degraded_reasons == []
+
+    blank_str_ctx = PlanContext(
+        city="长沙",
+        days=1,
+        people=1,
+        budget_total=5000,
+        preferences={"theme": "   "},
+    )
+    blank_str_hits = source(blank_str_ctx)
+    assert {c.name for c in blank_str_hits} == {"长沙博物馆", "橘子洲"}
+    assert blank_str_ctx.degraded_reasons == []

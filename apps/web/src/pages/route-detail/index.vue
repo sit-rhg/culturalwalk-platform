@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError, favoriteState } from '@/api/adapters'
 import { fetchRouteDetail, setRouteFavorite } from '@/api/endpoints'
 import CommentThread from '@/modules/comment-thread/index.vue'
+import PlaceQaDrawer from '@/modules/place-qa/PlaceQaDrawer.vue'
+import RouteCover from '@/modules/route-cover/index.vue'
+import ForkConfirmModal from '@/modules/route-fork/ForkConfirmModal.vue'
+import { forkActionLabel, useForkRoute } from '@/modules/route-fork/use-fork-route'
 import { ApiError } from '@/shared/api'
 import { audienceLabel } from '@/shared/audience'
-import {
-  resolvePlacePhotos,
-  resolvePlacePrimaryPhoto,
-  resolveRouteCover,
-} from '@/shared/demo-photos'
+import { resolvePlacePhotos, resolvePlacePrimaryPhoto } from '@/shared/demo-photos'
 import {
   channelLabel,
   confidenceLabel,
@@ -46,6 +46,17 @@ const routeId = computed(() => {
   return Array.isArray(raw) ? (raw[0] ?? '') : String(raw ?? '')
 })
 
+const {
+  isOpen: forkOpen,
+  submitting: forkSubmitting,
+  errorText: forkError,
+  isKeyReused: forkKeyReused,
+  activeIsAuthor: forkIsAuthor,
+  open: openForkDialog,
+  close: closeForkDialog,
+  confirm: confirmFork,
+} = useForkRoute()
+
 const detail = ref<RouteDetail | null>(null)
 // 没核价的节点按“待核实”说，别显示成 ¥0（看上去像免费）。
 const priceText = computed(() => costText(detail.value?.cost))
@@ -56,6 +67,9 @@ const favoriteBusy = ref(false)
 const favoriteHint = ref('')
 const favoriteOk = ref(false)
 const activeOffset = ref<number | null>(null)
+const mapDockEl = ref<HTMLElement | null>(null)
+const qaPlace = ref<Schemas['PlaceDetail'] | null>(null)
+const qaTrigger = shallowRef<HTMLElement | null>(null)
 const photoIndexByOffset = ref<Record<number, number>>({})
 const brokenPhotos = ref<Record<string, boolean>>({})
 let loadSeq = 0
@@ -146,17 +160,6 @@ const stopOverview = computed(() =>
   }),
 )
 
-const heroPhoto = computed(() => {
-  if (!detail.value) return ''
-  const url = resolveRouteCover({
-    id: detail.value.id ?? routeId.value,
-    title: detail.value.title,
-    coverUrl: detail.value.cover_url,
-    tags: detail.value.theme_tags ?? [],
-  })
-  return url && !brokenPhotos.value[url] ? url : ''
-})
-
 function photosForPlace(name?: string | null): readonly string[] {
   return resolvePlacePhotos(name).filter((url) => !brokenPhotos.value[url])
 }
@@ -174,17 +177,51 @@ function pickPlacePhoto(offset: number, idx: number): void {
 
 const errorTitle = computed(() => (notFound.value ? '这条路线不存在或已下架' : '路线加载失败'))
 /** 后端只允许路线作者置顶评论，管理员也不行 */
-const canPin = computed(
+const isAuthor = computed(
   () => Boolean(detail.value?.author?.id) && detail.value?.author?.id === currentUser.value?.id,
 )
+const canPin = computed(() => isAuthor.value)
+const forkLabel = computed(() => forkActionLabel(isAuthor.value))
+
+function handleFork(): void {
+  if (!detail.value) return
+  openForkDialog({ routeId: routeId.value, isAuthor: isAuthor.value })
+}
+
+function scrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 'auto'
+  }
+  return 'smooth'
+}
 
 function focusStop(offset: number | undefined): void {
   if (offset == null) return
   activeOffset.value = offset
   if (typeof document !== 'undefined') {
     const el = document.getElementById(`stop-${offset}`)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
   }
+}
+
+/** 从时间线节点跳回侧栏/顶部地图，并高亮对应点位。 */
+function locateOnMap(offset: number): void {
+  activeOffset.value = offset
+  mapDockEl.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
+}
+
+function openPlaceQa(place: Schemas['PlaceDetail'], trigger?: EventTarget | null): void {
+  qaTrigger.value = trigger instanceof HTMLElement ? trigger : null
+  qaPlace.value = place
+}
+
+function closePlaceQa(): void {
+  qaPlace.value = null
+  qaTrigger.value = null
 }
 
 function onCommentCreated(): void {
@@ -284,15 +321,18 @@ async function toggleFavorite(): Promise<void> {
           </div>
 
           <div class="hero-visual">
-            <div v-if="heroPhoto" class="hero-photo-frame">
-              <img
-                :src="heroPhoto"
-                alt=""
+            <div class="hero-photo-frame">
+              <RouteCover
+                :id="detail.id ?? routeId"
+                :title="detail.title"
+                :tags="detail.theme_tags ?? []"
+                :cover-url="detail.cover_url"
+                variant="hero"
+                eager
+                :alt="detail.title || '路线封面'"
                 class="hero-photo"
-                loading="eager"
-                @error="markPhotoBroken(heroPhoto)"
               />
-              <span class="hero-photo-tag">高德实景导览</span>
+              <span class="hero-photo-tag">路线封面</span>
             </div>
             <div class="hero-actions">
               <button
@@ -304,6 +344,14 @@ async function toggleFavorite(): Promise<void> {
               >
                 <Icon name="heart" :size="14" />
                 {{ detail.is_favorited ? '已收藏' : '收藏' }}
+              </button>
+              <button
+                class="btn ghost small"
+                type="button"
+                :aria-label="`${forkLabel}：${detail.title}`"
+                @click="handleFork"
+              >
+                {{ forkLabel }}
               </button>
               <RouterLink v-if="!isLoggedIn" class="muted login-tip" to="/login">登录后收藏</RouterLink>
               <span v-if="favoriteHint" :class="favoriteOk ? 'ok-text' : 'error-text'">
@@ -446,16 +494,35 @@ async function toggleFavorite(): Promise<void> {
                       <p v-else class="muted no-source">暂无来源</p>
                     </details>
 
-                    <a
-                      v-if="item.place"
-                      class="btn ghost small nav"
-                      :href="amapMarkerUrl(item.place.name, item.place.lat, item.place.lon, item.place.crs)"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <Icon name="map" :size="13" />
-                      在地图里打开
-                    </a>
+                    <div v-if="item.place" class="node-actions">
+                      <button
+                        v-if="item.place && Number.isFinite(item.place.lat) && Number.isFinite(item.place.lon)"
+                        type="button"
+                        class="btn ghost small nav"
+                        @click="locateOnMap(dayOffsets[dIdx] + index)"
+                      >
+                        <Icon name="map" :size="13" />
+                        定位到地图
+                      </button>
+                      <button
+                        type="button"
+                        class="btn ghost small"
+                        :aria-label="'问问这站的历史：' + item.place.name"
+                        @click.stop="openPlaceQa(item.place, $event.currentTarget)"
+                      >
+                        <Icon name="chat" :size="13" />
+                        问问这站的历史
+                      </button>
+                      <a
+                        class="btn ghost small nav"
+                        :href="amapMarkerUrl(item.place.name, item.place.lat, item.place.lon, item.place.crs)"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Icon name="map" :size="13" />
+                        在地图里打开
+                      </a>
+                    </div>
                   </div>
                 </div>
               </li>
@@ -464,7 +531,7 @@ async function toggleFavorite(): Promise<void> {
         </div>
 
         <aside class="map-col">
-          <div class="sticky-dock">
+          <div ref="mapDockEl" class="sticky-dock">
             <div class="card map-card">
               <div class="dock-head">
                 <h3 class="section-title flush">点位示意</h3>
@@ -513,6 +580,23 @@ async function toggleFavorite(): Promise<void> {
         <CommentThread :route-id="routeId" :can-pin="canPin" @created="onCommentCreated" />
       </section>
     </template>
+
+    <PlaceQaDrawer
+      :open="qaPlace !== null"
+      :place="qaPlace"
+      :trigger="qaTrigger"
+      @close="closePlaceQa"
+    />
+
+    <ForkConfirmModal
+      :open="forkOpen"
+      :is-author="forkIsAuthor"
+      :submitting="forkSubmitting"
+      :error="forkError"
+      :key-reused="forkKeyReused"
+      @close="closeForkDialog"
+      @confirm="confirmFork"
+    />
   </div>
 </template>
 
@@ -776,6 +860,7 @@ async function toggleFavorite(): Promise<void> {
 .sticky-dock {
   position: sticky;
   top: 76px;
+  scroll-margin-top: 84px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1021,6 +1106,13 @@ async function toggleFavorite(): Promise<void> {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+
+.node-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .sources {

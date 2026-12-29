@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -32,6 +35,10 @@ class ObjectNotFound(Exception):
 
 class ObjectStoreRejected(Exception):
     """key 非法（越界、绝对路径等）；属于编程错误，不该静默兜底。"""
+
+
+class ObjectAlreadyExists(ObjectStoreRejected):
+    """目标 key 已有对象；上传接口据此拒绝覆盖并返回 409。"""
 
 
 class ObjectStore(Protocol):
@@ -65,9 +72,35 @@ class LocalObjectStore:
         return path.read_bytes()
 
     def put(self, key: str, data: bytes) -> None:
+        # 扫描会用同一份原件重试写入 clean/ 与缩略图；必须允许原子覆盖，
+        # 否则一次半途失败会把合法图片在下一轮误判为 REJECTED。
+        self.put_stream(key, (data,), overwrite=True)
+
+    def put_stream(self, key: str, chunks: Iterable[bytes], *, overwrite: bool = False) -> None:
+        """流式落盘：先写同目录临时文件，再原子改名为目标 key。
+
+        默认只允许新建，不允许覆盖已有对象——上传接口必须显式保持这个策略，
+        否则可以被用来替换已经扫描通过的 clean 文件。put() 供扫描幂等重放，
+        会传 overwrite=True。任何异常都在 finally 里清掉临时文件，避免半截
+        上传留在对象存储里。
+        """
         path = self._path(key)
+        if not overwrite and path.exists():
+            raise ObjectAlreadyExists(f"对象已存在，拒绝覆盖：{key}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        fd, temp_name = tempfile.mkstemp(prefix=".upload-", dir=path.parent)
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                for chunk in chunks:
+                    handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if not overwrite and path.exists():
+                raise ObjectAlreadyExists(f"对象已存在，拒绝覆盖：{key}")
+            os.replace(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
 
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)

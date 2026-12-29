@@ -18,20 +18,36 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
 import uuid
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import BinaryIO
 
+from sqlalchemy import event, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.deps import CurrentUser
-from app.core.errors import AppError, Conflict, Forbidden, NotFound, Unauthorized
+from app.core.errors import (
+    AppError,
+    Conflict,
+    Forbidden,
+    NotFound,
+    PayloadTooLarge,
+    ServiceUnavailable,
+    Unauthorized,
+    ValidationFailed,
+)
 from app.modules.audit import service as audit
 from app.modules.media.adapters.objects import (
+    LocalObjectStore,
+    ObjectAlreadyExists,
     ObjectNotFound,
     ObjectStore,
     ObjectStoreRejected,
@@ -39,20 +55,85 @@ from app.modules.media.adapters.objects import (
 )
 from app.modules.media.adapters.storage import (
     StorageSigner,
+    UploadSignatureError,
+    UploadTicketExpired,
     default_upload_expiry,
     get_storage_signer,
+    verify_upload_ticket,
 )
 from app.modules.media.models import MediaAsset, MediaZone, ScanState, utcnow
 from app.modules.media.repository import MediaRepository
 from app.modules.media.scan import ScanRejected, scan_image, suffix_for
-from app.modules.media.schemas import MediaAssetOut, MediaIntentIn, MediaIntentOut
+from app.modules.media.schemas import (
+    ALLOWED_MIME,
+    MediaAssetOut,
+    MediaIntentIn,
+    MediaIntentOut,
+)
 
 # 能看别人媒体的角色（编辑端排障）；普通用户只能看自己上传的。
 _REVIEWER_ROLES = frozenset({"admin", "editor"})
 
 logger = logging.getLogger(__name__)
 
+# 扫描完成/拒绝后的对象清理不能早于数据库提交：提交回滚时不能丢原件。
+# 清理队列挂在 Session.info 上，由 SQLAlchemy 事件在真实 commit/rollback 后执行。
+_AFTER_COMMIT_DELETIONS = "media_after_commit_deletions"
+_AFTER_ROLLBACK_DELETIONS = "media_after_rollback_deletions"
+
+
+def _delete_stored_object(store: ObjectStore, key: str, *, reason: str) -> None:
+    try:
+        store.delete(key)
+    except ObjectNotFound:
+        return
+    except Exception:  # noqa: BLE001 - 清理尽力而为，不能把主流程成功改成失败
+        logger.warning("媒体对象清理失败（%s）：%s", reason, key, exc_info=True)
+
+
+@event.listens_for(Session, "after_commit")
+def _cleanup_media_objects_after_commit(session: Session) -> None:
+    # scan_pending 每条资产包在 savepoint 中；退出 savepoint 也会触发 after_commit，
+    # 但外层事务尚未提交，不能提前删除原件或丢弃回滚补偿队列。
+    if session.in_nested_transaction():
+        return
+    actions = session.info.pop(_AFTER_COMMIT_DELETIONS, [])
+    # 数据库已提交，本轮写入的 clean 产物不再是孤儿，取消回滚补偿。
+    session.info.pop(_AFTER_ROLLBACK_DELETIONS, None)
+    for store, key in actions:
+        _delete_stored_object(store, key, reason="提交后清理")
+
+
+@event.listens_for(Session, "after_rollback")
+def _cleanup_media_objects_after_rollback(session: Session) -> None:
+    # 同上：单条资产的 savepoint 回滚不能清掉同批前面已通过资产的清理队列。
+    if session.in_nested_transaction():
+        return
+    actions = session.info.pop(_AFTER_ROLLBACK_DELETIONS, [])
+    # 回滚后隔离区原件未删，清理本轮新写入的 clean/thumb，避免孤儿挡重试。
+    session.info.pop(_AFTER_COMMIT_DELETIONS, None)
+    for store, key in actions:
+        _delete_stored_object(store, key, reason="回滚后清理")
+
+
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+# 上传流式读取的块大小：足以摊薄系统调用，又不会把大图整块读进内存。
+_UPLOAD_CHUNK_SIZE = 64 * 1024
+# 文件头魔数最多需要 12 字节（WebP 的 RIFF....WEBP）。
+_UPLOAD_MAGIC_BYTES = 12
+# Content-Length 包含 multipart 边界和字段头；留一点余量给这些固定开销。
+_MULTIPART_OVERHEAD_LIMIT = 64 * 1024
+
+
+def _magic_matches(prefix: bytes, mime: str) -> bool:
+    if mime == "image/jpeg":
+        return prefix.startswith(b"\xff\xd8\xff")
+    if mime == "image/png":
+        return prefix.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/webp":
+        return len(prefix) >= 12 and prefix[:4] == b"RIFF" and prefix[8:12] == b"WEBP"
+    return False
 
 
 def _actor_id(actor: CurrentUser) -> uuid.UUID:
@@ -71,6 +152,14 @@ def _safe_object_name(filename: str) -> str:
     """对象 key 里只留安全字符；文件名已经过 schema 的 basename 清洗。"""
     cleaned = _UNSAFE_NAME.sub("_", filename).strip("._") or "upload"
     return cleaned[:120]
+
+
+@dataclass(frozen=True, slots=True)
+class PublicMediaFile:
+    """公开读图接口拿到的字节与 Content-Type。"""
+
+    content: bytes
+    media_type: str
 
 
 class MediaService:
@@ -194,6 +283,82 @@ class MediaService:
         )
         return self._intent_out(asset)
 
+    def accept_local_upload(
+        self,
+        *,
+        fields: Mapping[str, str],
+        stream: BinaryIO,
+        content_length: int | None = None,
+        store: LocalObjectStore | None = None,
+    ) -> None:
+        """本地上传接口：验票、查资产、流式计数并原子写入隔离区。
+
+        上传资格完全由签名票据约束，接口本身不要求登录；文件字节先落到
+        临时文件，全部校验通过后才原子改名，避免残留半截文件或覆盖已有对象。
+        """
+        if settings.storage_backend != "local":
+            raise NotFound("本地上传接口未启用", code="NOT_FOUND")
+
+        try:
+            ticket = verify_upload_ticket(fields)
+        except UploadTicketExpired as exc:
+            raise Forbidden(str(exc), code="MEDIA_UPLOAD_EXPIRED") from exc
+        except UploadSignatureError as exc:
+            raise Forbidden(str(exc), code="MEDIA_INVALID_SIGNATURE") from exc
+
+        object_key = ticket.fields["key"]
+        mime = ticket.fields["Content-Type"]
+        signed_size = int(ticket.fields["size"])
+        if mime not in ALLOWED_MIME:
+            raise ValidationFailed("上传文件类型不受支持", code="MEDIA_MIME_MISMATCH")
+
+        asset = self.repo.get_by_object_key(object_key)
+        if asset is None or asset.deleted_at is not None:
+            raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND")
+        if asset.scan_state is not ScanState.PENDING or asset.zone is not MediaZone.QUARANTINE:
+            raise Conflict(
+                "该文件已上传或已进入扫描流程，不能重复上传", code="MEDIA_ALREADY_UPLOADED"
+            )
+        if asset.mime != mime or asset.size != signed_size:
+            raise Conflict("上传票据与登记的文件信息不一致", code="MEDIA_ALREADY_UPLOADED")
+
+        object_store = store or get_object_store()
+        if not isinstance(object_store, LocalObjectStore):
+            raise NotFound("本地上传接口未启用", code="NOT_FOUND")
+        if (
+            content_length is not None
+            and content_length
+            > min(signed_size, settings.media_max_bytes) + _MULTIPART_OVERHEAD_LIMIT
+        ):
+            raise PayloadTooLarge("上传文件超过声明大小或大小上限")
+        if object_store.exists(object_key):
+            raise Conflict("该文件已经上传，不能重复覆盖", code="MEDIA_ALREADY_UPLOADED")
+
+        def _chunks() -> Iterator[bytes]:
+            total = 0
+            head = bytearray()
+            while True:
+                chunk = stream.read(_UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > signed_size or total > settings.media_max_bytes:
+                    raise PayloadTooLarge("上传文件超过声明大小或大小上限")
+                if len(head) < _UPLOAD_MAGIC_BYTES:
+                    head.extend(chunk[: _UPLOAD_MAGIC_BYTES - len(head)])
+                yield chunk
+            if total == 0 or total != signed_size:
+                raise ValidationFailed("上传文件大小与票据声明不一致", code="MEDIA_SIZE_MISMATCH")
+            if not _magic_matches(bytes(head), mime):
+                raise ValidationFailed(
+                    "文件内容与声明的 Content-Type 不符", code="MEDIA_MIME_MISMATCH"
+                )
+
+        try:
+            object_store.put_stream(object_key, _chunks(), overwrite=False)
+        except ObjectAlreadyExists as exc:
+            raise Conflict("该文件已经上传，不能重复覆盖", code="MEDIA_ALREADY_UPLOADED") from exc
+
     def complete(
         self,
         *,
@@ -243,6 +408,72 @@ class MediaService:
         if asset.owner_id != _actor_id(actor) and actor.role not in _REVIEWER_ROLES:
             raise Forbidden("只能查看自己上传的文件", code="MEDIA_FORBIDDEN")
         return self._asset_out(asset)
+
+    def read_public_file(
+        self, *, media_id: uuid.UUID, variant: str = "original"
+    ) -> PublicMediaFile:
+        """公开读图：只放行扫描通过、仍在 clean/ 下的对象，其余一律 404。
+
+        统一返回 404 而不是区分“隔离区/已删除/不存在/对象缺失”，避免通过状态码
+        探测别人上传过的资产；对象存储不可用则返回 503，让客户端知道可稍后重试。
+        """
+        asset = self.repo.get(media_id)
+        if (
+            asset is None
+            or asset.zone is not MediaZone.CLEAN
+            or asset.scan_state is not ScanState.CLEAN
+            or not asset.object_key.startswith("clean/")
+        ):
+            raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND")
+        if variant == "thumb":
+            object_key = f"{asset.object_key}.thumb.webp"
+            media_type = "image/webp"
+        elif variant == "original":
+            object_key = asset.object_key
+            media_type = asset.mime
+        else:
+            raise ValidationFailed(
+                "variant 只能是 original 或 thumb",
+                details=[{"field": "variant", "reason": "unsupported_variant"}],
+            )
+        try:
+            content = get_object_store().get(object_key)
+        except ObjectNotFound as exc:
+            raise NotFound("媒体不存在", code="MEDIA_NOT_FOUND") from exc
+        except ObjectStoreRejected as exc:
+            logger.error("读取公开媒体对象失败：%s（%s）", object_key, exc, exc_info=True)
+            raise ServiceUnavailable(
+                "媒体存储暂时不可用，请稍后重试", code="MEDIA_STORAGE_UNAVAILABLE"
+            ) from exc
+        return PublicMediaFile(content=content, media_type=media_type)
+
+    def get_public_url(self, media_id: uuid.UUID | None) -> str | None:
+        """跨模块只读入口：返回 clean 资产的公开 URL，其余一律 None。"""
+        if media_id is None:
+            return None
+        asset = self.repo.get(media_id)
+        if asset is None or asset.zone is not MediaZone.CLEAN:
+            return None
+        if asset.scan_state is not ScanState.CLEAN or not asset.object_key.startswith("clean/"):
+            return None
+        return self._public_url(asset)
+
+    def get_public_urls(self, media_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """批量取公开 URL；不存在、未扫描通过或已软删的 ID 直接跳过。
+
+        一次 `IN (...)` 查齐，供路线封面等列表场景调用，避免逐条查询造成 N+1。
+        """
+        ids = list(dict.fromkeys(media_ids))
+        if not ids:
+            return {}
+        result: dict[uuid.UUID, str] = {}
+        for asset in self.repo.list_by_ids(ids):
+            if asset.zone is not MediaZone.CLEAN or asset.scan_state is not ScanState.CLEAN:
+                continue
+            if not asset.object_key.startswith("clean/"):
+                continue
+            result[asset.id] = self._public_url(asset)
+        return result
 
     def require_referenceable(self, media_id: uuid.UUID) -> MediaAsset:
         """给其他模块用的引用闸门：clean 之前不允许被路线/地点引用或发布。
@@ -320,6 +551,43 @@ class MediaService:
         )
         return self._asset_out(asset)
 
+    def _queue_cleanup(self, bucket: str, store: ObjectStore, key: str) -> None:
+        self.db.info.setdefault(bucket, []).append((store, key))
+
+    def _put_clean_object(self, store: ObjectStore, key: str, data: bytes) -> None:
+        """写 clean 产物；若上次崩溃留下同名对象，内容相同则复用，不同则替换。"""
+        try:
+            store.put(key, data)
+            return
+        except ObjectAlreadyExists:
+            pass
+        try:
+            existing: bytes | None = store.get(key)
+        except ObjectNotFound:
+            existing = None
+        if existing == data:
+            return
+        with contextlib.suppress(ObjectNotFound):
+            store.delete(key)
+        store.put(key, data)
+
+    def _mark_scan_attempt(self, media_id: uuid.UUID) -> None:
+        """暂时失败的资产挪到队尾：updated_at 升序轮转，避免队头饥饿。"""
+        self.db.execute(
+            update(MediaAsset)
+            .where(MediaAsset.id == media_id, MediaAsset.scan_state == ScanState.SCANNING)
+            .values(updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+
+    def _schedule_scan_retry(self, media_id: uuid.UUID) -> None:
+        """记录重试时间失败（例如连接已断/锁超时）不能中断整批扫描。"""
+        try:
+            with self.db.begin_nested():
+                self._mark_scan_attempt(media_id)
+        except Exception:  # noqa: BLE001 - 轮转失败只影响公平性，不影响继续扫后面的资产
+            logger.warning("记录扫描重试时间失败：%s", media_id, exc_info=True)
+
     def scan_asset(
         self,
         media_id: uuid.UUID,
@@ -331,6 +599,9 @@ class MediaService:
 
         为什么要换 key：quarantine 与 clean 必须是两个前缀（开发范式 §11.1.1），
         对外 URL 只能指向 clean 里的对象；重编码后的字节才是被发布的那一份。
+        clean/thumb 先写、数据库状态随后更新；原件删除挂到 Session after_commit，
+        只有事务真正提交后才删。提交失败时 after_rollback 清掉本轮 clean/thumb，
+        原件保持不动，下一轮可安全重试。
         """
         asset = self.repo.get(media_id)
         if asset is None:
@@ -340,66 +611,79 @@ class MediaService:
         if asset.scan_state is not ScanState.SCANNING:
             raise Conflict("文件尚未确认上传", code="MEDIA_NOT_UPLOADED")
 
+        original_key = asset.object_key
         try:
-            raw = store.get(asset.object_key)
+            raw = store.get(original_key)
         except ObjectNotFound:
             # 对象不在存储里多半是「点了完成但文件没传成」。这里直接判拒绝：
             # 若继续停在 SCANNING，list_scanning 每轮都先取到它（limit 固定），
             # 后面真正传完的文件永远轮不到 —— 队头饥饿。
-            return self.mark_rejected(
+            out = self.mark_rejected(
                 asset.id,
                 code="MEDIA_OBJECT_MISSING",
                 detail="对象存储里找不到该文件，请重新上传",
                 request_id=request_id,
             )
+            return out
 
         try:
             outcome = scan_image(raw, asset.mime)
         except ScanRejected as rejected:
-            return self.mark_rejected(
+            out = self.mark_rejected(
                 asset.id, code=rejected.code, detail=rejected.detail, request_id=request_id
             )
+            self._queue_cleanup(_AFTER_COMMIT_DELETIONS, store, original_key)
+            return out
 
-        name = asset.object_key.rsplit("/", 1)[-1].rsplit(".", 1)[0] or "image"
+        name = original_key.rsplit("/", 1)[-1].rsplit(".", 1)[0] or "image"
         clean_key = f"clean/{asset.owner_id}/{asset.id}/{name}.{suffix_for(outcome.mime)}"
-        store.put(clean_key, outcome.data)
-        store.put(f"{clean_key}.thumb.webp", outcome.thumbnail)
-        store.delete(asset.object_key)
-
-        asset.object_key = clean_key
-        asset.mime = outcome.mime
-        asset.size = len(outcome.data)
-        asset.checksum = hashlib.sha256(outcome.data).hexdigest()
-        asset.width = outcome.width
-        asset.height = outcome.height
-        # 复用 #110 的扫描通过钩子：zone/scan_state/url/审计都在它里面。
-        return self.mark_clean(asset.id, request_id=request_id)
+        thumb_key = f"{clean_key}.thumb.webp"
+        written: list[str] = []
+        try:
+            self._put_clean_object(store, clean_key, outcome.data)
+            written.append(clean_key)
+            self._put_clean_object(store, thumb_key, outcome.thumbnail)
+            written.append(thumb_key)
+            asset.object_key = clean_key
+            asset.mime = outcome.mime
+            asset.size = len(outcome.data)
+            asset.checksum = hashlib.sha256(outcome.data).hexdigest()
+            asset.width = outcome.width
+            asset.height = outcome.height
+            # 复用 #110 的扫描通过钩子：zone/scan_state/url/审计都在它里面。
+            out = self.mark_clean(asset.id, request_id=request_id)
+        except BaseException:
+            # 还没进 after_commit 队列，直接删本轮写出的产物；原件保持不动。
+            for key in written:
+                _delete_stored_object(store, key, reason="扫描暂存回滚")
+            asset.object_key = original_key
+            raise
+        self._queue_cleanup(_AFTER_COMMIT_DELETIONS, store, original_key)
+        for key in written:
+            self._queue_cleanup(_AFTER_ROLLBACK_DELETIONS, store, key)
+        return out
 
     def scan_pending(
         self, *, store: ObjectStore, limit: int = 10, request_id: str | None = None
     ) -> dict[str, int]:
-        """扫一批待扫描资产；单个失败只计数、不打断整批（worker 要能持续推进）。"""
+        """扫一批待扫描资产；暂时失败只计数并挪到队尾，不打断整批也不判死刑。"""
         counts = {"scanned": 0, "clean": 0, "rejected": 0, "skipped": 0}
-        for asset in self.repo.list_scanning(limit):
+        for asset in self.repo.list_scanning(limit, claim=True):
             counts["scanned"] += 1
+            media_id = asset.id
             try:
                 with self.db.begin_nested():
-                    out = self.scan_asset(asset.id, store=store, request_id=request_id)
+                    out = self.scan_asset(media_id, store=store, request_id=request_id)
             except AppError:
                 counts["skipped"] += 1
+                self._schedule_scan_retry(media_id)
                 continue
             except Exception:
-                logger.exception("扫描资产 %s 发生未预期异常，标记拒绝防队头阻塞", asset.id)
-                try:
-                    self.mark_rejected(
-                        asset.id,
-                        code="MEDIA_SCAN_FAILED",
-                        detail="图片扫描发生内部异常，已自动拒绝",
-                        request_id=request_id,
-                    )
-                    counts["rejected"] += 1
-                except AppError:
-                    counts["skipped"] += 1
+                logger.exception(
+                    "扫描资产 %s 发生未预期异常，保留 SCANNING 等待下一轮重试", media_id
+                )
+                counts["skipped"] += 1
+                self._schedule_scan_retry(media_id)
                 continue
             if out.scan_state == ScanState.CLEAN.value:
                 counts["clean"] += 1
@@ -519,11 +803,14 @@ class MediaService:
             zone=asset.zone.value,
             scan_state=asset.scan_state.value,
             # 契约要求：clean 之前 url 必须是 null，不能把隔离区地址泄给前端。
-            url=asset.url or (self._public_url(asset) if clean else None),
+            # 统一现算公开 URL：本机切到 local 后，旧行里遗留的 S3 地址也不会再露出去。
+            url=self._public_url(asset) if clean else None,
             width=asset.width,
             height=asset.height,
         )
 
     def _public_url(self, asset: MediaAsset) -> str:
+        if settings.storage_backend == "local":
+            return f"{settings.api_prefix.strip().rstrip('/')}/media/{asset.id}/file"
         endpoint = settings.s3_endpoint.rstrip("/")
         return f"{endpoint}/{settings.s3_bucket}/{asset.object_key}"

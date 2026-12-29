@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import Select, and_, delete, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -150,8 +150,11 @@ class RoutesRepository:
                 "EXISTS (SELECT 1 FROM json_each(route_nodes.media_asset_ids) "
                 "WHERE json_each.value = :asset_id)"
             ).bindparams(asset_id=str(asset_id))
+        # LEFT JOIN：封面也可能引用媒体，且封面引用不要求草稿有节点。
         stmt = (
-            select(RouteDraft).join(RouteNode, RouteNode.draft_id == RouteDraft.id).where(condition)
+            select(RouteDraft)
+            .outerjoin(RouteNode, RouteNode.draft_id == RouteDraft.id)
+            .where(or_(RouteDraft.cover_asset_id == asset_id, condition))
         )
         if owner_id is not None:
             stmt = stmt.where(RouteDraft.owner_id == owner_id)
@@ -192,6 +195,127 @@ class RoutesRepository:
         self.db.add(route)
         self.db.flush()
         return route
+
+    def list_public_route_rows(self) -> list[tuple[Route, RouteVersion, uuid.UUID | None]]:
+        """列出全部公开路线的主表行、当前版本与其草稿属主（只读投影原料）。"""
+        stmt = (
+            select(Route, RouteVersion, RouteDraft.owner_id)
+            .join(RouteVersion, RouteVersion.id == Route.current_version_id)
+            .outerjoin(RouteDraft, RouteDraft.id == RouteVersion.draft_id)
+            .where(
+                Route.status == RouteStatus.PUBLISHED,
+                Route.current_version_id.is_not(None),
+            )
+            .order_by(
+                Route.updated_at.desc(),
+                Route.created_at.desc(),
+                Route.id.desc(),
+            )
+        )
+        return [(route, version, owner_id) for route, version, owner_id in self.db.execute(stmt)]
+
+    def list_public_route_batch(
+        self,
+        *,
+        sort: str,
+        after: tuple[int, datetime, uuid.UUID] | None,
+        limit: int,
+        favorite_counts_query: Select[Any] | None = None,
+    ) -> list[tuple[Route, RouteVersion, uuid.UUID | None, int | None]]:
+        """按排序游标 + limit 分批取公开路线原料。
+
+        latest/oldest 完全在 SQL 里按 (RouteVersion.created_at, Route.id) keyset 翻页；
+        hot 需要收藏数排序，收藏聚合由 community 提供现成查询（不 import 其 models），
+        这里只读 join 后同样用 keyset + limit。只返回当前批次，不再全表物化。
+        """
+        base = (
+            select(Route, RouteVersion, RouteDraft.owner_id)
+            .join(RouteVersion, RouteVersion.id == Route.current_version_id)
+            .outerjoin(RouteDraft, RouteDraft.id == RouteVersion.draft_id)
+            .where(
+                Route.status == RouteStatus.PUBLISHED,
+                Route.current_version_id.is_not(None),
+            )
+        )
+        if sort == "hot":
+            if favorite_counts_query is None:
+                raise ValueError("hot 排序必须提供收藏数聚合查询")
+            favorites = favorite_counts_query.subquery()
+            favorite_count = func.coalesce(favorites.c.favorite_count, 0)
+            stmt = base.add_columns(favorite_count.label("favorite_count")).outerjoin(
+                favorites, favorites.c.route_id == Route.id
+            )
+            if after is not None:
+                after_favorite, after_at, after_route_id = after
+                stmt = stmt.where(
+                    or_(
+                        favorite_count < after_favorite,
+                        and_(
+                            favorite_count == after_favorite,
+                            or_(
+                                RouteVersion.created_at < after_at,
+                                and_(
+                                    RouteVersion.created_at == after_at,
+                                    Route.id < after_route_id,
+                                ),
+                            ),
+                        ),
+                    )
+                )
+            stmt = stmt.order_by(
+                favorite_count.desc(),
+                RouteVersion.created_at.desc(),
+                Route.id.desc(),
+            )
+            rows = self.db.execute(stmt.limit(limit)).all()
+            return [
+                (route, version, owner_id, int(total or 0))
+                for route, version, owner_id, total in rows
+            ]
+        if sort not in ("latest", "oldest"):
+            raise ValueError(f"不支持的公开路线排序: {sort}")
+        stmt = base
+        if after is not None:
+            _, after_at, after_route_id = after
+            if sort == "oldest":
+                cursor_condition = or_(
+                    RouteVersion.created_at > after_at,
+                    and_(
+                        RouteVersion.created_at == after_at,
+                        Route.id > after_route_id,
+                    ),
+                )
+            else:
+                cursor_condition = or_(
+                    RouteVersion.created_at < after_at,
+                    and_(
+                        RouteVersion.created_at == after_at,
+                        Route.id < after_route_id,
+                    ),
+                )
+            stmt = stmt.where(cursor_condition)
+        if sort == "oldest":
+            stmt = stmt.order_by(RouteVersion.created_at.asc(), Route.id.asc())
+        else:
+            stmt = stmt.order_by(RouteVersion.created_at.desc(), Route.id.desc())
+        rows = self.db.execute(stmt.limit(limit)).all()
+        return [(route, version, owner_id, None) for route, version, owner_id in rows]
+
+    def list_versions_for_route(
+        self, route_id: uuid.UUID, version_ids: list[uuid.UUID]
+    ) -> list[RouteVersion]:
+        """按给定 id 集合取某路线下的版本行，按时间/版本号倒序。"""
+        if not version_ids:
+            return []
+        stmt = (
+            select(RouteVersion)
+            .where(
+                RouteVersion.route_id == route_id,
+                RouteVersion.id.in_(version_ids),
+            )
+            .order_by(RouteVersion.created_at.desc(), RouteVersion.version_no.desc())
+        )
+        return list(self.db.scalars(stmt))
 
     def list_published_routes_by_author(
         self, *, author_id: uuid.UUID

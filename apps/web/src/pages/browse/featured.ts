@@ -1,4 +1,9 @@
+import { fetchHome } from '@/api/endpoints'
 import type { Schemas } from '@/api/types'
+
+export type HomeTheme = Schemas['HomeTheme']
+export type HomeResponse = Schemas['HomeResponse']
+export type HomeTopic = Schemas['HomeTopic']
 
 export interface MarqueeSpot {
   label: string
@@ -40,4 +45,67 @@ export function pickFeatured(
   const official = unique.filter((item) => item.channel === 'official').sort(byFavDesc)
   const others = unique.filter((item) => item.channel !== 'official').sort(byFavDesc)
   return [...official, ...others].slice(0, limit)
+}
+
+export type QuickTheme = {
+  tag: string
+  route_count: number | null
+}
+
+/**
+ * 构造热门主题按钮：只有 data.themes 明确给出的计数才算已知，
+ * 未知保持 null，加载中或失败时不能把未知伪装成 0。
+ */
+export function buildQuickThemes(
+  preferredThemes: readonly string[],
+  themeCounts: readonly HomeTheme[],
+  fallbackThemes: readonly string[],
+  limit = 6,
+): QuickTheme[] {
+  const counts = new Map(themeCounts.map((item) => [item.tag, item.route_count]))
+  const base = preferredThemes.length
+    ? preferredThemes
+    : themeCounts.length
+      ? themeCounts.map((item) => item.tag)
+      : fallbackThemes
+  return base.slice(0, limit).map((tag) => ({
+    tag,
+    route_count: counts.get(tag) ?? null,
+  }))
+}
+
+interface ShowcaseCacheEntry {
+  city: string
+  etag: string | null
+  data: HomeResponse
+}
+
+let showcaseCache: ShowcaseCacheEntry | null = null
+
+/** 测试与显式刷新用；正常加载复用同一城市的 ETag 缓存。 */
+export function resetShowcaseCache(): void {
+  showcaseCache = null
+}
+
+/**
+ * 发现页展示数据：直接消费 B-12 GET /home（PR #279），不再在本地拼装首页结构。
+ * 同一城市第二次请求会带上一次响应的 ETag；服务端返回 304 时复用缓存数据。
+ */
+export async function loadShowcaseData(
+  options: { city?: string; signal?: AbortSignal } = {},
+): Promise<HomeResponse> {
+  const city = options.city?.trim() ?? ''
+  const cached = showcaseCache?.city === city ? showcaseCache : null
+  const result = await fetchHome({
+    city: city || undefined,
+    ifNoneMatch: cached?.etag ?? undefined,
+    signal: options.signal,
+  })
+  if (result.notModified) {
+    if (!cached) throw new Error('首页数据返回 304，但本地没有可复用的缓存')
+    return cached.data
+  }
+  if (!result.data) throw new Error('首页接口没有返回数据')
+  showcaseCache = { city, etag: result.etag, data: result.data }
+  return result.data
 }

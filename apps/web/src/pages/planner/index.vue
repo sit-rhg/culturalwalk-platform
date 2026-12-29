@@ -26,6 +26,8 @@ import Icon, { type IconName } from '@/shared/ui/Icon.vue'
 import Skeleton from '@/shared/ui/Skeleton.vue'
 
 import PlannerForm from '@/modules/planner-form/index.vue'
+import RouteMap from '@/pages/route-detail/RouteMap.vue'
+import { buildPlanDayPins, extractDayPolylines } from '@/pages/route-detail/logic'
 import {
   CITY_OPTIONS,
   PLAN_PRESETS,
@@ -34,6 +36,12 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
+import {
+  formatLegSummary,
+  resolveDayIntro,
+  resolveDegradedBanner,
+  resolveStationReason,
+} from './narrative'
 import {
   createPlanSubmitter,
   draftIdFromResponse,
@@ -102,11 +110,26 @@ const sharing = ref(false)
 const sharePath = ref('')
 const shareNotice = ref('')
 const shareError = ref('')
+const brokenPhotos = ref<Record<string, boolean>>({})
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollAbort: (() => void) | null = null
 let planSeq = 0
+let savedSeq = 0
+let convertSeq = 0
+let shareSeq = 0
 let pageClosed = false
+
+function markPhotoBroken(url: string): void {
+  if (!url || brokenPhotos.value[url]) return
+  brokenPhotos.value = { ...brokenPhotos.value, [url]: true }
+}
+
+function stopPhoto(placeName: string | undefined): string | null {
+  const url = resolvePlacePrimaryPhoto(placeName)
+  if (!url || brokenPhotos.value[url]) return null
+  return url
+}
 
 /** 直接根据后端真实返回的 steps[] 映射四位助手状态，不再用前端假定时器 */
 const displaySteps = computed(() => {
@@ -120,23 +143,81 @@ const displaySteps = computed(() => {
         label: spec.label,
         state: (hit.status ?? 'done') as 'done' | 'running' | 'failed' | 'pending',
         durationMs: hit.duration_ms ?? null,
+        degraded: hit.degraded === true,
       }
     }
     if (!firstPendingMarked) {
       firstPendingMarked = true
-      return { agent: spec.agent, label: spec.label, state: 'running' as const, durationMs: null }
+      return { agent: spec.agent, label: spec.label, state: 'running' as const, durationMs: null, degraded: false }
     }
-    return { agent: spec.agent, label: spec.label, state: 'pending' as const, durationMs: null }
+    return { agent: spec.agent, label: spec.label, state: 'pending' as const, durationMs: null, degraded: false }
   })
 })
 
 const days = computed<PlanDay[]>(() => {
   const planDays = plan.value?.days_plan ?? []
-  return planDays.map((day) => ({
-    day_index: day.day_index,
-    items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-  }))
+  return [...planDays]
+    .sort((a, b) => (a.day_index ?? 0) - (b.day_index ?? 0))
+    .map((day) => ({
+      day_index: day.day_index,
+      intro: day.intro ?? null,
+      items: [...(day.items ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    }))
 })
+
+const activeDayIndex = ref(0)
+const activePlanPin = ref<number | null>(null)
+
+const activeDay = computed<PlanDay | null>(() => {
+  const list = days.value
+  if (!list.length) return null
+  const idx = Math.min(Math.max(activeDayIndex.value, 0), list.length - 1)
+  return list[idx] ?? null
+})
+
+const planMapPins = computed(() => buildPlanDayPins(activeDay.value?.items ?? []))
+const planMapPolylines = computed(() => extractDayPolylines(activeDay.value?.items ?? []))
+
+function selectMapDay(index: number): void {
+  activeDayIndex.value = index
+  activePlanPin.value = null
+}
+
+function selectPlanPin(index: number): void {
+  activePlanPin.value = index
+}
+
+watch(
+  () => plan.value?.id,
+  () => {
+    activeDayIndex.value = 0
+    activePlanPin.value = null
+  },
+)
+
+watch(
+  () => days.value.length,
+  (len) => {
+    const maxIndex = Math.max(len - 1, 0)
+    if (activeDayIndex.value > maxIndex) activeDayIndex.value = maxIndex
+    activePlanPin.value = null
+  },
+)
+
+const degradedBanner = computed(() => resolveDegradedBanner(plan.value))
+
+const dayCards = computed(() =>
+  days.value.map((day) => ({
+    day,
+    intro: resolveDayIntro(day, plan.value),
+    items: (day.items ?? []).map((item, index) => ({
+      item,
+      index,
+      leg: index > 0 ? formatLegSummary(item.leg_from_prev) : null,
+      reason: resolveStationReason(item),
+    })),
+  })),
+)
 
 const costText = computed(() => costTextOf(plan.value?.cost))
 const unknownCount = computed(() => plan.value?.cost?.unknown_count ?? 0)
@@ -210,19 +291,24 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function loadSavedPlans(): Promise<void> {
+  const seq = ++savedSeq
   if (!isLoggedIn.value) {
     savedPlans.value = []
+    savedError.value = ''
+    loadingSaved.value = false
     return
   }
   loadingSaved.value = true
   savedError.value = ''
   try {
     const page = await fetchMyPlans({ limit: 20 })
+    if (pageClosed || seq !== savedSeq || !isLoggedIn.value) return
     savedPlans.value = page.items
   } catch (error) {
+    if (pageClosed || seq !== savedSeq || !isLoggedIn.value) return
     savedError.value = describeError(error)
   } finally {
-    loadingSaved.value = false
+    if (seq === savedSeq) loadingSaved.value = false
   }
 }
 
@@ -247,6 +333,10 @@ async function waitUntilReady(initial: PlanDetail, seq: number): Promise<PlanDet
 }
 
 function resetResultActions(): void {
+  convertSeq += 1
+  shareSeq += 1
+  converting.value = false
+  sharing.value = false
   draftError.value = ''
   draftId.value = ''
   sharePath.value = ''
@@ -310,14 +400,17 @@ async function removeSavedPlan(planId: string): Promise<void> {
   savedError.value = ''
   try {
     await apiDeletePlan(planId)
+    submitter.reset()
+    if (pageClosed || !isLoggedIn.value) return
     savedPlans.value = savedPlans.value.filter((item) => item.id !== planId)
     if (plan.value?.id === planId) {
       backToForm()
     }
   } catch (error) {
+    if (pageClosed || !isLoggedIn.value) return
     savedError.value = describeError(error)
   } finally {
-    deletingPlanId.value = null
+    if (deletingPlanId.value === planId) deletingPlanId.value = null
   }
 }
 
@@ -383,28 +476,35 @@ function retry(): void {
 }
 
 async function convertToDraft(): Promise<void> {
-  if (!plan.value || converting.value) return
+  const targetId = plan.value?.id
+  if (!targetId || converting.value) return
+  const seq = ++convertSeq
   converting.value = true
   draftError.value = ''
   try {
     const draft = await api.post<Parameters<typeof draftIdFromResponse>[0]>(
-      `/plans/${encodeURIComponent(plan.value.id)}/to-draft`,
+      `/plans/${encodeURIComponent(targetId)}/to-draft`,
     )
+    if (pageClosed || seq !== convertSeq || plan.value?.id !== targetId) return
     draftId.value = draftIdFromResponse(draft)
   } catch (error) {
+    if (pageClosed || seq !== convertSeq || plan.value?.id !== targetId) return
     draftError.value = describeError(error)
   } finally {
-    converting.value = false
+    if (seq === convertSeq) converting.value = false
   }
 }
 
 async function copyShareLink(): Promise<void> {
-  if (!plan.value || sharing.value) return
+  const targetId = plan.value?.id
+  if (!targetId || sharing.value) return
+  const seq = ++shareSeq
   sharing.value = true
   shareError.value = ''
   shareNotice.value = ''
   try {
-    const res = await sharePlan(plan.value.id)
+    const res = await sharePlan(targetId)
+    if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
     sharePath.value = res.share_path
     const url =
       typeof window !== 'undefined' && window.location?.origin
@@ -413,23 +513,27 @@ async function copyShareLink(): Promise<void> {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(url)
+        if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
         shareNotice.value = '分享链接已复制，未登录用户也可只读查看'
       } catch {
+        if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
         shareNotice.value = '已生成分享链接，请复制下方地址'
       }
     } else {
       shareNotice.value = '已生成分享链接，请复制下方地址'
     }
   } catch (error) {
+    if (pageClosed || seq !== shareSeq || plan.value?.id !== targetId) return
     shareError.value = describeError(error)
   } finally {
-    sharing.value = false
+    if (seq === shareSeq) sharing.value = false
   }
 }
 
 function backToForm(): void {
   planSeq += 1
   clearPollTimer()
+  submitter.reset()
   plan.value = null
   liveSteps.value = []
   resetResultActions()
@@ -446,6 +550,24 @@ onMounted(() => {
     void loadSavedPlans()
     const queryPlanId = typeof route.query.planId === 'string' ? route.query.planId : ''
     if (queryPlanId) void openSavedPlan(queryPlanId, false)
+  }
+})
+
+watch(isLoggedIn, (loggedIn) => {
+  if (!loggedIn) {
+    savedSeq += 1
+    loadingSaved.value = false
+    deletingPlanId.value = null
+    savedPlans.value = []
+    savedError.value = ''
+    lastPayload.value = null
+    backToForm()
+    return
+  }
+  void loadSavedPlans()
+  const queryPlanId = typeof route.query.planId === 'string' ? route.query.planId : ''
+  if (queryPlanId && plan.value?.id !== queryPlanId) {
+    void openSavedPlan(queryPlanId, false)
   }
 })
 
@@ -624,7 +746,14 @@ function choosePreset(preset: PlanPreset): void {
           </div>
           <div class="film-grid">
             <div v-for="spot in LANDMARK_FILMSTRIP" :key="spot.name" class="film-tile">
-              <img :src="spot.photo" :alt="spot.name" loading="lazy" />
+              <img
+                v-if="!brokenPhotos[spot.photo]"
+                :src="spot.photo"
+                :alt="spot.name"
+                loading="lazy"
+                @error="markPhotoBroken(spot.photo)"
+              />
+              <div v-else class="film-tile-fallback" aria-hidden="true"></div>
               <div class="film-scrim">
                 <strong>{{ spot.name }}</strong>
                 <span>{{ spot.tag }}</span>
@@ -665,6 +794,7 @@ function choosePreset(preset: PlanPreset): void {
             <span class="dot" :class="step.state" aria-hidden="true"></span>
             <span class="step-agent mono">{{ step.agent }}</span>
             <span class="step-label">{{ step.label }}</span>
+            <span v-if="step.degraded" class="badge step-degraded">已降级兜底</span>
             <span class="muted step-state num">
               {{ stepStateLabel(step.state) }}
               <template v-if="seconds(step.durationMs)"> · {{ seconds(step.durationMs) }}</template>
@@ -674,6 +804,16 @@ function choosePreset(preset: PlanPreset): void {
       </div>
 
       <div v-else-if="phase === 'result' && plan" class="stack result-stage">
+        <div v-if="degradedBanner.visible" class="degraded-banner" role="status">
+          <div class="row spread degraded-head">
+            <strong>本次行程启用了降级兜底</strong>
+            <button class="btn small" type="button" @click="backToForm">修改条件再规划</button>
+          </div>
+          <ul class="degraded-list">
+            <li v-for="message in degradedBanner.messages" :key="message">{{ message }}</li>
+          </ul>
+        </div>
+
         <div class="card result-head-card">
           <div class="row spread">
             <p class="section-title flush">行程结果</p>
@@ -691,6 +831,7 @@ function choosePreset(preset: PlanPreset): void {
               <Icon name="check" :size="12" />
               {{ agentLabel(step.agent) }} · {{ step.status === 'done' ? '完成' : step.status }}
               <template v-if="seconds(step.duration_ms)"> · {{ seconds(step.duration_ms) }}</template>
+              <span v-if="step.degraded" class="degraded-inline"> · 已降级兜底</span>
             </span>
           </div>
 
@@ -729,46 +870,91 @@ function choosePreset(preset: PlanPreset): void {
           </p>
         </div>
 
+        <div v-if="days.length" class="card plan-map-card">
+          <div class="row spread map-head">
+            <p class="section-title flush">行程地图</p>
+            <span class="muted">点击点位查看序号，切换天数查看当天动线</span>
+          </div>
+          <div
+            v-if="days.length > 1"
+            class="day-tabs"
+            role="group"
+            aria-label="按天查看行程地图"
+          >
+            <button
+              v-for="(day, dIdx) in days"
+              :key="`map-day-${day.day_index ?? dIdx}`"
+              type="button"
+              class="day-tab"
+              :class="{ active: dIdx === activeDayIndex }"
+              :aria-pressed="dIdx === activeDayIndex"
+              @click="selectMapDay(dIdx)"
+            >
+              第 {{ day.day_index ?? dIdx + 1 }} 天
+            </button>
+          </div>
+          <RouteMap
+            v-if="planMapPins.length"
+            :pins="planMapPins"
+            :active-pin="activePlanPin"
+            :polylines="planMapPolylines"
+            @select="selectPlanPin"
+          />
+          <p v-else class="muted map-empty">这一天还没有带坐标的节点。</p>
+        </div>
+
         <EmptyState
           v-if="!days.length"
           title="这次没有排出日程"
           hint="换个天数或放宽主题，再规划一次试试"
         />
 
-        <section v-for="day in days" :key="day.day_index" class="card day-card">
+        <section v-for="card in dayCards" :key="card.day.day_index" class="card day-card">
           <div class="row spread day-head-bar">
-            <p class="section-title flush">第 {{ day.day_index }} 天</p>
-            <span class="badge num">{{ day.items?.length ?? 0 }} 站</span>
+            <p class="section-title flush">第 {{ card.day.day_index }} 天</p>
+            <span class="badge num">{{ card.day.items?.length ?? 0 }} 站</span>
           </div>
-          <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
+          <p class="day-intro">
+            <span class="badge day-intro-tag">{{ card.intro.label }}</span>
+            {{ card.intro.text }}
+          </p>
+          <EmptyState v-if="!card.day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
           <ol v-else class="items">
-            <li
-              v-for="(item, index) in day.items"
-              :key="`${day.day_index}-${item.order ?? index}`"
-              class="item item-with-shot"
-            >
-              <div class="item-body">
-                <div class="row item-head">
-                  <span class="order num">{{ item.order ?? index + 1 }}</span>
-                  <strong>{{ item.place?.name ?? '待定地点' }}</strong>
-                  <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
-                    {{ confidenceLabel(item.confidence) }}
-                  </span>
+            <template v-for="entry in card.items" :key="`${card.day.day_index}-${entry.item.order ?? entry.index}`">
+              <li v-if="entry.leg" class="leg-row">
+                <span class="leg-text">{{ entry.leg.text }}</span>
+                <span v-if="entry.leg.degraded" class="badge leg-estimated">估算</span>
+              </li>
+              <li class="item item-with-shot">
+                <div class="item-body">
+                  <div class="row item-head">
+                    <span class="order num">{{ entry.item.order ?? entry.index + 1 }}</span>
+                    <strong>{{ entry.item.place?.name ?? '待定地点' }}</strong>
+                    <span class="badge conf" :class="'conf-' + (entry.item.confidence ?? 'unverified')">
+                      {{ confidenceLabel(entry.item.confidence) }}
+                    </span>
+                  </div>
+                  <p class="muted meta num">
+                    {{ durationLabel(entry.item.stay_minutes) }} · {{ transportLabel(entry.item.transport) }} ·
+                    {{ moneyRange(entry.item.price_min, entry.item.price_max) }}
+                  </p>
+                  <div class="reason-block">
+                    <span class="badge reason-tag" :class="'reason-' + entry.reason.source">
+                      {{ entry.reason.label }}
+                    </span>
+                    <p class="reason">{{ entry.reason.text }}</p>
+                  </div>
                 </div>
-                <p class="muted meta num">
-                  {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
-                  {{ moneyRange(item.price_min, item.price_max) }}
-                </p>
-                <p v-if="item.reason" class="reason">{{ item.reason }}</p>
-              </div>
-              <img
-                v-if="resolvePlacePrimaryPhoto(item.place?.name)"
-                :src="resolvePlacePrimaryPhoto(item.place?.name)!"
-                alt=""
-                class="plan-stop-shot"
-                loading="lazy"
-              />
-            </li>
+                <img
+                  v-if="stopPhoto(entry.item.place?.name)"
+                  :src="stopPhoto(entry.item.place?.name)!"
+                  alt=""
+                  class="plan-stop-shot"
+                  loading="lazy"
+                  @error="markPhotoBroken(stopPhoto(entry.item.place?.name)!)"
+                />
+              </li>
+            </template>
           </ol>
         </section>
       </div>
@@ -1074,6 +1260,12 @@ function choosePreset(preset: PlanPreset): void {
   transform: scale(1.05);
 }
 
+.film-tile-fallback {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, #1e293b 0%, #334155 100%);
+}
+
 .film-scrim {
   position: absolute;
   inset: auto 0 0 0;
@@ -1278,6 +1470,38 @@ function choosePreset(preset: PlanPreset): void {
   color: var(--ok);
 }
 
+.step-degraded {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.degraded-inline {
+  color: var(--amber);
+}
+
+.degraded-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--amber-soft);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #92400e;
+}
+
+.degraded-head {
+  align-items: center;
+}
+
+.degraded-head strong {
+  font-size: 13.5px;
+}
+
+.degraded-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .row.actions {
   margin: 14px 0 4px;
   flex-wrap: wrap;
@@ -1309,6 +1533,97 @@ function choosePreset(preset: PlanPreset): void {
 
 .day-head-bar {
   margin-bottom: 10px;
+}
+
+.plan-map-card .map-head {
+  margin-bottom: 10px;
+}
+
+.day-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.day-tab {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink-2);
+  padding: 4px 12px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.day-tab.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+
+.map-empty {
+  margin: 0;
+}
+
+.day-intro {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.day-intro-tag {
+  flex: none;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.leg-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.leg-estimated {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.reason-block {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.reason-block .reason {
+  margin-top: 0;
+}
+
+.reason-tag {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.reason-tag.reason-ai {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.reason-tag.reason-rule,
+.reason-tag.reason-tags {
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .items {

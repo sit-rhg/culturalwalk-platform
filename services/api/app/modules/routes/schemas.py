@@ -25,6 +25,8 @@ class RouteDraftCreate(BaseModel):
 
     title: str = Field(min_length=1, max_length=60)
     summary: str | None = Field(default=None, max_length=300)
+    # 可选封面：传 null 等同于不设置；非空值必须是本人名下 CLEAN 资产。
+    cover_asset_id: uuid.UUID | None = None
     theme_tags: list[str] = Field(default_factory=list)
     duration_minutes: int | None = Field(default=None, ge=0, le=1440)
     # 用枚举而不是 list[str]：拼错的取值（比如 "famliy"）要在入口 422，
@@ -43,6 +45,8 @@ class RouteDraftPatch(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=60)
     summary: str | None = Field(default=None, max_length=300)
+    # 显式传 null 表示清空封面；未传则保持原值。
+    cover_asset_id: uuid.UUID | None = None
     theme_tags: list[str] | None = None
     duration_minutes: int | None = Field(default=None, ge=0, le=1440)
     audience: list[Audience] | None = None
@@ -68,6 +72,8 @@ class RouteDraftOut(BaseModel):
     route_id: uuid.UUID | None = None
     title: str
     summary: str | None = None
+    cover_asset_id: uuid.UUID | None = None
+    cover_url: str | None = None
     theme_tags: list[str] = Field(default_factory=list)
     duration_minutes: int | None = None
     audience: list[Audience] = Field(default_factory=list)
