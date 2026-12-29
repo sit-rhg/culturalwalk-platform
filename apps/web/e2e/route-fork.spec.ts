@@ -525,6 +525,13 @@ interface PublishedRecord {
   title?: string | null
 }
 
+type CleanupDraftOwner = 'editor' | 'demo'
+
+interface CleanupDraft {
+  owner: CleanupDraftOwner
+  id: string
+}
+
 async function responseSummary(response: {
   status(): number
   text(): Promise<string>
@@ -545,7 +552,7 @@ async function cleanupRealBackendTest(
   page: Page,
   routeId: string,
   routeTitles: string[],
-  draftIds: string[],
+  drafts: CleanupDraft[],
 ) {
   try {
     const loginResponse = await page.request.post('/api/v1/auth/login', {
@@ -650,38 +657,51 @@ async function cleanupRealBackendTest(
   }
 
   try {
-    if (draftIds.length === 0) return
-    const loginResponse = await page.request.post('/api/v1/auth/login', {
-      data: { username: 'demo@demo.local', password: 'Demo12345!' },
-    })
-    if (!loginResponse.ok()) {
-      console.warn('A-10 E2E cleanup: demo 登录失败', loginResponse.status())
-      return
+    const pendingDrafts = drafts.filter((draft) => draft.id)
+    if (pendingDrafts.length === 0) return
+    const accounts: Record<CleanupDraftOwner, { username: string; password: string }> = {
+      editor: { username: 'editor@demo.local', password: 'Demo12345!' },
+      demo: { username: 'demo@demo.local', password: 'Demo12345!' },
     }
-    const loginBody = (await loginResponse.json()) as { access_token?: string }
-    const token = loginBody.access_token
-    if (!token) {
-      console.warn('A-10 E2E cleanup: demo 登录响应缺少 access_token')
-      return
-    }
-    const headers = { Authorization: 'Bearer ' + token }
-    for (const draftId of draftIds) {
-      if (!draftId) continue
-      try {
-        const deleteResponse = await page.request.delete(
-          '/api/v1/route-drafts/' + encodeURIComponent(draftId),
-          { headers },
+    for (const owner of ['editor', 'demo'] as const) {
+      const ownerDrafts = pendingDrafts.filter((draft) => draft.owner === owner)
+      if (ownerDrafts.length === 0) continue
+      const loginResponse = await page.request.post('/api/v1/auth/login', {
+        data: accounts[owner],
+      })
+      if (!loginResponse.ok()) {
+        console.warn(
+          `A-10 E2E cleanup: ${owner} 登录失败`,
+          loginResponse.status(),
+          await responseSummary(loginResponse),
         )
-        if (!deleteResponse.ok() && deleteResponse.status() !== 409) {
-          console.warn(
-            'A-10 E2E cleanup: 草稿未删除',
-            draftId,
-            deleteResponse.status(),
-            await responseSummary(deleteResponse),
+        continue
+      }
+      const loginBody = (await loginResponse.json()) as { access_token?: string }
+      const token = loginBody.access_token
+      if (!token) {
+        console.warn(`A-10 E2E cleanup: ${owner} 登录响应缺少 access_token`)
+        continue
+      }
+      const headers = { Authorization: 'Bearer ' + token }
+      for (const draft of ownerDrafts) {
+        try {
+          const deleteResponse = await page.request.delete(
+            '/api/v1/route-drafts/' + encodeURIComponent(draft.id),
+            { headers },
           )
+          if (!deleteResponse.ok() && deleteResponse.status() !== 409) {
+            console.warn(
+              'A-10 E2E cleanup: 草稿未删除',
+              owner,
+              draft.id,
+              deleteResponse.status(),
+              await responseSummary(deleteResponse),
+            )
+          }
+        } catch (error) {
+          console.warn('A-10 E2E cleanup: 删除草稿请求异常', owner, draft.id, error)
         }
-      } catch (error) {
-        console.warn('A-10 E2E cleanup: 删除草稿请求异常', draftId, error)
       }
     }
   } catch (error) {
@@ -696,6 +716,7 @@ test('真实后端闭环：作者修订新版遵守单活发布，非作者复�
   const v2Title = 'A10 Fork 修订版 ' + stamp
   let routeHref = ''
   let routeId = ''
+  let initialDraftId = ''
   let authorDraftId = ''
   let independentDraftId = ''
 
@@ -707,7 +728,16 @@ test('真实后端闭环：作者修订新版遵守单活发布，非作者复�
 
       await page.getByRole('button', { name: '新建草稿', exact: true }).click()
       await page.getByPlaceholder('例如：城南旧事：第一师范与白沙井').fill(v1Title)
+      const createResponsePromise = page.waitForResponse((response) => {
+        if (response.request().method() !== 'POST') return false
+        return new URL(response.url()).pathname === '/api/v1/route-drafts'
+      })
       await page.getByRole('button', { name: '创建', exact: true }).click()
+      const createResponse = await createResponsePromise
+      expect(createResponse.status()).toBe(201)
+      const createPayload = (await createResponse.json()) as { id?: string }
+      initialDraftId = createPayload.id ?? ''
+      expect(initialDraftId).not.toBe('')
       await expect(page.getByText(v1Title, { exact: true }).first()).toBeVisible()
 
       for (let count = 1; count <= 2; count += 1) {
@@ -926,10 +956,11 @@ test('真实后端闭环：作者修订新版遵守单活发布，非作者复�
       await expect(demoDraftCard.locator('.badge')).toHaveText('编辑中')
     })
   } finally {
-    // authorDraftId 发布前仍是 EDITING 可删；发布后被锁定返回 409，cleanup best-effort 忽略。
+    // editor 草稿必须用 editor 身份删；已送审/发布被锁定会返回 409，cleanup best-effort 忽略。
     await cleanupRealBackendTest(page, routeId, [v1Title, v2Title], [
-      authorDraftId,
-      independentDraftId,
+      { owner: 'editor', id: initialDraftId },
+      { owner: 'editor', id: authorDraftId },
+      { owner: 'demo', id: independentDraftId },
     ])
   }
 })
