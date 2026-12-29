@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 一条命令准备演示环境（答辩机用）。
 #
-#   bash scripts/demo_up.sh              # 准备数据并起全套（后端 8000 + worker + 前端 5173）
+#   bash scripts/demo_up.sh              # 准备数据并起全套（后端 8000 + planner/media worker + 前端 5173）
 #   bash scripts/demo_up.sh --fresh      # 空库重建：删库 → 迁移 → 种子 → 冒烟，然后退出
 #   bash scripts/demo_up.sh --no-serve   # 只准备数据（迁移 + 种子 + 冒烟），不启动服务
 #   bash scripts/demo_up.sh --serve      # 配合 --fresh：重建完继续起服务
@@ -152,7 +152,7 @@ say "迁移到最新版本（alembic upgrade head）"
   DATABASE_URL="$DB_URL" "$PY_BIN" -m alembic upgrade head
 ) || die "alembic upgrade head 失败（看上面最后一条错误）"
 
-say "灌种子（10 条已发布路线 + 3 条预生成行程）"
+say "灌种子（108 个长沙地标 + 16 条已发布路线 + 预生成行程）"
 # 注意：sqlite 的相对路径是相对当前工作目录解析的，这里必须和 alembic/uvicorn
 # 一样在 services/api 下跑，否则会在仓库根另建一个空库（种子会报 no such table）。
 (
@@ -203,6 +203,13 @@ say "启动规划 worker"
 ) &
 PIDS+=("$!")
 
+say "启动媒体扫描 worker"
+(
+  cd "$ROOT/services/api" || exit 1
+  DATABASE_URL="$DB_URL" exec "$PY_BIN" -m app.modules.media.worker
+) &
+PIDS+=("$!")
+
 say "启动前端 :${WEB_PORT}（dev:real，走真接口）"
 (
   cd "$ROOT" || exit 1
@@ -219,7 +226,7 @@ cat <<EOF
   密码    Demo12345!
 
 等两个端口都能访问后会自动打开浏览器；没弹出来就手动点上面的前端地址。
-Ctrl-C 一起停掉三个进程。
+Ctrl-C 一起停掉全部四个进程。
 EOF
 
 if wait_for_http "http://127.0.0.1:$API_PORT/health" 90; then

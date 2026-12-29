@@ -136,7 +136,7 @@ def _write_readme(staging: Path, version: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="打 Windows 免安装包")
-    parser.add_argument("--version", default="1.0.2", help="版本号，进文件名")
+    parser.add_argument("--version", default="1.1.0", help="版本号，进文件名")
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "release"), help="zip 输出目录")
     parser.add_argument(
         "--python-dir",

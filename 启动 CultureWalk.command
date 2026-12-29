@@ -15,7 +15,7 @@ if [ ! -x services/api/.venv/bin/python ]; then
   "$PYTHON" -m venv services/api/.venv
 fi
 
-if ! services/api/.venv/bin/python -c 'import alembic, fastapi, uvicorn' >/dev/null 2>&1; then
+if ! services/api/.venv/bin/python -c 'import alembic, fastapi, multipart, uvicorn' >/dev/null 2>&1; then
   printf '首次运行：安装后端依赖...\n'
   services/api/.venv/bin/python -m pip install -e "./services/api[dev]"
 fi

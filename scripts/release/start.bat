@@ -21,7 +21,7 @@ set "ENV=local"
 
 if not exist "%ROOT%data" mkdir "%ROOT%data"
 
-%PY_CMD% -c "import fastapi, uvicorn, sqlalchemy, alembic" >nul 2>nul
+%PY_CMD% -c "import fastapi, uvicorn, sqlalchemy, alembic, multipart" >nul 2>nul
 if errorlevel 1 (
   echo [ERROR] Python dependencies not found.
   echo         Install Python 3.12 or set CULTURALWALK_PYTHON to a python.exe,
@@ -43,6 +43,7 @@ if not exist "%ROOT%data\seeded.flag" (
 
 echo [3/3] Serving http://127.0.0.1:8000  ^(close this window to stop^)
 start "" /b %PY_CMD% -m app.modules.planner.worker
+start "" /b %PY_CMD% -m app.modules.media.worker
 start "" /b %PY_CMD% -c "import time, webbrowser; time.sleep(3); webbrowser.open('http://127.0.0.1:8000')"
 %PY_CMD% -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 exit /b 0
