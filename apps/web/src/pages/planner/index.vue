@@ -1019,8 +1019,7 @@ function choosePreset(preset: PlanPreset): void {
                     </span>
                     <p class="reason">{{ reason.text }}</p>
                   </div>
-                </div>
-                <div v-if="plan.state === 'READY'" class="stop-actions">
+                  <div v-if="plan.state === 'READY'" class="stop-actions">
                   <button
                     class="stop-action-btn"
                     type="button"
