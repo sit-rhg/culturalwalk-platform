@@ -672,7 +672,7 @@ async function cleanupRealBackendTest(
           '/api/v1/route-drafts/' + encodeURIComponent(draftId),
           { headers },
         )
-        if (deleteResponse.status() !== 409) {
+        if (!deleteResponse.ok() && deleteResponse.status() !== 409) {
           console.warn(
             'A-10 E2E cleanup: 草稿未删除',
             draftId,
