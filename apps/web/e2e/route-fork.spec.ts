@@ -517,6 +517,30 @@ async function logoutFromMe(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/login$/)
 }
 
+const MAX_PUBLISHED_PAGES = 100
+
+interface PublishedRecord {
+  id: string
+  route_id: string
+  title?: string | null
+}
+
+async function responseSummary(response: {
+  status(): number
+  text(): Promise<string>
+}): Promise<string> {
+  try {
+    const text = (await response.text()).replace(/\s+/g, ' ').trim()
+    const redacted = text
+      .replace(/("(?:access_token|refresh_token|token)"\s*:\s*")[^"]*(")/gi, '$1[redacted]$2')
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
+      .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-jwt]')
+    return redacted.length > 300 ? redacted.slice(0, 300) + '…' : redacted
+  } catch {
+    return '<响应体不可读>'
+  }
+}
+
 async function cleanupRealBackendTest(
   page: Page,
   routeId: string,
@@ -527,27 +551,68 @@ async function cleanupRealBackendTest(
     const loginResponse = await page.request.post('/api/v1/auth/login', {
       data: { username: 'reviewer@demo.local', password: 'Demo12345!' },
     })
-    if (loginResponse.ok()) {
+    if (!loginResponse.ok()) {
+      console.warn(
+        'A-10 E2E cleanup: reviewer 登录失败',
+        loginResponse.status(),
+        await responseSummary(loginResponse),
+      )
+    } else {
       const loginBody = (await loginResponse.json()) as { access_token?: string }
       const token = loginBody.access_token
-      if (token) {
+      if (!token) {
+        console.warn('A-10 E2E cleanup: reviewer 登录响应缺少 access_token')
+      } else {
         const authHeaders = { Authorization: 'Bearer ' + token }
-        const listPublished = async () => {
-          const response = await page.request.get('/api/v1/publications?state=PUBLISHED&limit=100', {
-            headers: authHeaders,
-          })
-          if (!response.ok()) {
-            console.warn('A-10 E2E cleanup: 读取已发布路线失败', response.status())
-            return []
+        const listPublished = async (): Promise<PublishedRecord[]> => {
+          const matches = new Map<string, PublishedRecord>()
+          const seenCursors = new Set<string>()
+          let cursor: string | null = null
+          for (let pageNumber = 0; pageNumber < MAX_PUBLISHED_PAGES; pageNumber += 1) {
+            let url = '/api/v1/publications?state=PUBLISHED&limit=50'
+            if (cursor) url += '&cursor=' + encodeURIComponent(cursor)
+            const response = await page.request.get(url, { headers: authHeaders })
+            if (!response.ok()) {
+              console.warn(
+                'A-10 E2E cleanup: 读取已发布路线失败',
+                response.status(),
+                await responseSummary(response),
+              )
+              return [...matches.values()]
+            }
+            const body = (await response.json()) as {
+              items?: PublishedRecord[]
+              next_cursor?: string | null
+            }
+            for (const item of body.items ?? []) {
+              if (item.route_id === routeId || routeTitles.includes(item.title ?? '')) {
+                matches.set(item.id, item)
+              }
+            }
+            const nextCursor = body.next_cursor
+            if (!nextCursor) return [...matches.values()]
+            if (seenCursors.has(nextCursor)) {
+              console.warn('A-10 E2E cleanup: 已发布路线分页游标重复，停止读取', nextCursor)
+              return [...matches.values()]
+            }
+            seenCursors.add(nextCursor)
+            cursor = nextCursor
           }
-          const body = (await response.json()) as {
-            items?: { id: string; route_id: string; title?: string | null }[]
-          }
-          return (body.items ?? []).filter(
-            (item) => item.route_id === routeId || routeTitles.includes(item.title ?? ''),
+          console.warn(
+            'A-10 E2E cleanup: 已发布路线分页超过页数上限，停止读取',
+            MAX_PUBLISHED_PAGES,
+          )
+          return [...matches.values()]
+        }
+
+        const matches = await listPublished()
+        if (matches.length === 0) {
+          console.warn(
+            'A-10 E2E cleanup: 未找到匹配的已发布路线（无匹配或查询可能失败）',
+            routeId,
+            routeTitles,
           )
         }
-        const matches = await listPublished()
         for (const item of matches) {
           try {
             const unpublishResponse = await page.request.post(
@@ -562,7 +627,7 @@ async function cleanupRealBackendTest(
                 'A-10 E2E cleanup: 下线失败',
                 item.id,
                 unpublishResponse.status(),
-                await unpublishResponse.text(),
+                await responseSummary(unpublishResponse),
               )
             }
           } catch (error) {
@@ -595,7 +660,10 @@ async function cleanupRealBackendTest(
     }
     const loginBody = (await loginResponse.json()) as { access_token?: string }
     const token = loginBody.access_token
-    if (!token) return
+    if (!token) {
+      console.warn('A-10 E2E cleanup: demo 登录响应缺少 access_token')
+      return
+    }
     const headers = { Authorization: 'Bearer ' + token }
     for (const draftId of draftIds) {
       if (!draftId) continue
@@ -604,9 +672,13 @@ async function cleanupRealBackendTest(
           '/api/v1/route-drafts/' + encodeURIComponent(draftId),
           { headers },
         )
-        if (!deleteResponse.ok()) {
-          // 发布后的 authorDraftId 会被锁定并返回 409；best-effort 忽略，不覆盖主断言。
-          console.warn('A-10 E2E cleanup: 草稿未删除（可能已锁定）', draftId, deleteResponse.status())
+        if (deleteResponse.status() !== 409) {
+          console.warn(
+            'A-10 E2E cleanup: 草稿未删除',
+            draftId,
+            deleteResponse.status(),
+            await responseSummary(deleteResponse),
+          )
         }
       } catch (error) {
         console.warn('A-10 E2E cleanup: 删除草稿请求异常', draftId, error)
@@ -642,7 +714,7 @@ test('真实后端闭环：作者修订新版遵守单活发布，非作者复�
         await page.getByRole('button', { name: '添加节点', exact: true }).click()
         const addCard = page.locator('.add-card')
         await expect(addCard).toBeVisible()
-        await addCard.getByLabel('地点').selectOption({ index: 1 })
+        await addCard.getByLabel('地点').selectOption({ index: count })
         await addCard.getByRole('button', { name: '加入末尾', exact: true }).click()
         await expect(addCard).toBeHidden()
         await expect(page.locator('ol.nodes').getByRole('listitem')).toHaveCount(count)
