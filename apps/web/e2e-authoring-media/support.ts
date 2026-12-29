@@ -168,7 +168,7 @@ function fulfillJson(route: Route, status: number, payload: unknown): Promise<vo
 }
 
 function errorEnvelope(code: string, message: string, details?: unknown[]) {
-  return { error: { code, message, ...(details ? { details } : {}) } }
+  return { error: { code, message, request_id: 'req-fake-authoring', details: details ?? [] } }
 }
 
 export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAuthoringApi {
@@ -240,7 +240,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
       await fulfillJson(
         route,
         422,
-        errorEnvelope('VALIDATION_ERROR', '参数校验未通过：If-Match（缺少必填字段）', [
+        errorEnvelope('VALIDATION_FAILED', '参数校验未通过：If-Match（缺少必填字段）', [
           { field: 'If-Match', reason: '缺少必填字段' },
         ]),
       )
@@ -250,7 +250,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
       await fulfillJson(
         route,
         422,
-        errorEnvelope('VALIDATION_ERROR', '参数校验未通过：If-Match（不是有效的整数）', [
+        errorEnvelope('VALIDATION_FAILED', '参数校验未通过：If-Match（不是有效的整数）', [
           { field: 'If-Match', reason: '不是有效的整数' },
         ]),
       )
@@ -267,7 +267,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
       return
     }
     if (!isRecord(body)) {
-      await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'PATCH 请求体格式错误'))
+      await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', 'PATCH 请求体格式错误'))
       return
     }
     const allowedKeys = new Set([
@@ -282,7 +282,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
       await fulfillJson(
         route,
         422,
-        errorEnvelope('VALIDATION_ERROR', 'PATCH 请求包含未知字段'),
+        errorEnvelope('VALIDATION_FAILED', 'PATCH 请求包含未知字段'),
       )
       return
     }
@@ -296,14 +296,14 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
     } = {}
     if ('title' in body) {
       if (typeof body.title !== 'string' || !body.title.trim()) {
-        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', '标题不能为空'))
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', '标题不能为空'))
         return
       }
       patch.title = body.title.trim()
     }
     if ('summary' in body) {
       if (body.summary !== null && typeof body.summary !== 'string') {
-        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'summary 格式错误'))
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', 'summary 格式错误'))
         return
       }
       patch.summary = body.summary as string | null
@@ -313,7 +313,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         !Array.isArray(body.theme_tags) ||
         !body.theme_tags.every((tag) => typeof tag === 'string')
       ) {
-        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'theme_tags 格式错误'))
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', 'theme_tags 格式错误'))
         return
       }
       patch.theme_tags = body.theme_tags as string[]
@@ -330,7 +330,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(
           route,
           422,
-          errorEnvelope('VALIDATION_ERROR', 'duration_minutes 格式错误'),
+          errorEnvelope('VALIDATION_FAILED', 'duration_minutes 格式错误'),
         )
         return
       }
@@ -341,7 +341,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         !Array.isArray(body.audience) ||
         !body.audience.every((member) => typeof member === 'string')
       ) {
-        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'audience 格式错误'))
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', 'audience 格式错误'))
         return
       }
       patch.audience = body.audience as DraftDetail['audience']
@@ -355,7 +355,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(
           route,
           422,
-          errorEnvelope('VALIDATION_ERROR', 'cover_asset_id 必须是媒体 UUID 或 null'),
+          errorEnvelope('VALIDATION_FAILED', 'cover_asset_id 必须是媒体 UUID 或 null'),
         )
         return
       }
@@ -363,7 +363,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(
           route,
           422,
-          errorEnvelope('VALIDATION_ERROR', '封面引用的媒体不可用', [
+          errorEnvelope('VALIDATION_FAILED', '封面引用的媒体不可用', [
             {
               field: 'cover_asset_id',
               reason: '媒体不存在、尚未通过扫描，或无权引用',
@@ -478,7 +478,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(
           route,
           422,
-          errorEnvelope('VALIDATION_ERROR', '参数校验未通过：Idempotency-Key（缺少必填字段）', [
+          errorEnvelope('VALIDATION_FAILED', '参数校验未通过：Idempotency-Key（缺少必填字段）', [
             { field: 'Idempotency-Key', reason: '缺少必填字段' },
           ]),
         )
@@ -488,7 +488,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(
           route,
           422,
-          errorEnvelope('VALIDATION_ERROR', 'Idempotency-Key 长度必须是 8-64 个字符', [
+          errorEnvelope('VALIDATION_FAILED', 'Idempotency-Key 长度必须是 8-64 个字符', [
             { field: 'Idempotency-Key', reason: '长度必须是 8-64' },
           ]),
         )
@@ -528,7 +528,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         lockVersion += 1
       }
       if (!ifMatch) {
-        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', '缺少 If-Match'))
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', '缺少 If-Match'))
         return
       }
       if (ifMatch !== String(lockVersion)) {
@@ -541,7 +541,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
       }
       const nextNodes = isRecord(body) && Array.isArray(body.nodes) ? body.nodes : null
       if (!nextNodes) {
-        await fulfillJson(route, 422, errorEnvelope('VALIDATION_ERROR', 'nodes 格式错误'))
+        await fulfillJson(route, 422, errorEnvelope('VALIDATION_FAILED', 'nodes 格式错误'))
         return
       }
       for (const input of nextNodes) {
@@ -583,7 +583,7 @@ export function createFakeAuthoringApi(options: FakeAuthoringApiOptions): FakeAu
         await fulfillJson(
           route,
           422,
-          errorEnvelope('VALIDATION_ERROR', '上传意图 filename/mime/size 不合法'),
+          errorEnvelope('VALIDATION_FAILED', '上传意图 filename/mime/size 不合法'),
         )
         return
       }
@@ -740,10 +740,23 @@ export function mediaCalls(api: FakeAuthoringApi): ApiCall[] {
   return api.calls.filter((call) => call.path.startsWith('/media/'))
 }
 
-export function expectNoMediaDeletes(api: FakeAuthoringApi): void {
+export function expectNoMediaMutations(api: FakeAuthoringApi): void {
   expect(
-    api.calls.filter((call) => call.method === 'DELETE' && call.path.startsWith('/media/')),
+    api.calls.filter(
+      (call) =>
+        (call.method === 'PATCH' || call.method === 'DELETE') &&
+        call.path.startsWith('/media/'),
+    ),
   ).toHaveLength(0)
+}
+
+export function expectDraftWriteCalls(api: FakeAuthoringApi, expectedPatches: number): void {
+  const patches = api.calls.filter((call) => call.method === 'PATCH')
+  expect(patches).toHaveLength(expectedPatches)
+  for (const call of patches) {
+    expect(call.path).toBe(`/route-drafts/${api.draftId}`)
+  }
+  expect(api.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
 }
 
 export async function expectCoverStashCleared(page: Page, draftId: string): Promise<void> {
