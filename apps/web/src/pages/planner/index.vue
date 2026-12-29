@@ -8,6 +8,7 @@ import {
   deletePlan as apiDeletePlan,
   fetchMyPlans,
   fetchPlanDetail,
+  reorderPlanDay,
   sharePlan,
 } from '@/api/endpoints'
 import { ApiError, api } from '@/shared/api'
@@ -36,6 +37,16 @@ import {
   type PlanPreset,
   type PlannerForm as PlannerFormState,
 } from '@/modules/planner-form/plan-form'
+import {
+  createPlanDayEditor,
+  hasUnresolvedStops,
+  stopActionAriaLabel,
+  stopEditBlockReason,
+  undoActionAriaLabel,
+  undoBlockReason,
+  type PlanDayItem,
+  type StopEditAction,
+} from './plan-edits'
 import {
   formatLegSummary,
   resolveDayIntro,
@@ -92,6 +103,36 @@ const errorMessage = ref('')
 const errorStatus = ref(0)
 const lastPayload = ref<PlanInput | null>(null)
 const plan = ref<PlanDetail | null>(null)
+/** 转草稿状态先于编辑器创建，供 canEdit 闭包实时读取。 */
+const converting = ref(false)
+const draftError = ref('')
+const draftId = ref('')
+const planEdits = createPlanDayEditor({
+  getPlan: () => plan.value,
+  setPlan: (next) => {
+    plan.value = next
+  },
+  reorderPlanDay,
+  canEdit: () => !converting.value && draftId.value === '',
+})
+const {
+  reorderingDay,
+  editError,
+  undoLabel,
+  canUndo,
+  moveStop,
+  removeStop,
+  undo: undoLastEdit,
+  reset: resetPlanEdits,
+} = planEdits
+const undoEditState = computed(() => ({
+  converting: converting.value,
+  draftId: draftId.value,
+  reorderingDay: reorderingDay.value,
+  canUndo: canUndo.value,
+}))
+const undoBlockedReason = computed(() => undoBlockReason(undoEditState.value))
+const undoAriaText = computed(() => undoActionAriaLabel(undoEditState.value, undoLabel.value))
 const liveSteps = ref<PlanStep[]>([])
 
 /** 我的已存行程列表（REQ-03） */
@@ -101,11 +142,7 @@ const savedError = ref('')
 const deletingPlanId = ref<string | null>(null)
 const loadingPlanDetail = ref(false)
 
-/** 转草稿与公开分享（REQ-09） */
-const converting = ref(false)
-const draftError = ref('')
-const draftId = ref('')
-
+/** 公开分享（REQ-09） */
 const sharing = ref(false)
 const sharePath = ref('')
 const shareNotice = ref('')
@@ -337,6 +374,7 @@ function resetResultActions(): void {
   shareSeq += 1
   converting.value = false
   sharing.value = false
+  resetPlanEdits()
   draftError.value = ''
   draftId.value = ''
   sharePath.value = ''
@@ -477,7 +515,7 @@ function retry(): void {
 
 async function convertToDraft(): Promise<void> {
   const targetId = plan.value?.id
-  if (!targetId || converting.value) return
+  if (!targetId || converting.value || draftId.value !== '' || reorderingDay.value !== null) return
   const seq = ++convertSeq
   converting.value = true
   draftError.value = ''
@@ -587,7 +625,32 @@ watch(
 onBeforeUnmount(() => {
   pageClosed = true
   clearPollTimer()
+  resetPlanEdits()
 })
+
+function stopName(item: PlanDayItem): string {
+  return item.place?.name ?? '待定地点'
+}
+
+const STOP_ACTION_TEXT: Record<StopEditAction, string> = { up: '上移', down: '下移', remove: '删除' }
+
+function stopBlockReason(day: PlanDay, index: number, action: StopEditAction): string {
+  return stopEditBlockReason(
+    {
+      converting: converting.value,
+      draftId: draftId.value,
+      reorderingDay: reorderingDay.value,
+      dayLength: day.items?.length ?? 0,
+      index,
+      hasMissingPlace: hasUnresolvedStops(day.items),
+    },
+    action,
+  )
+}
+
+function stopAriaLabel(day: PlanDay, item: PlanDayItem, index: number, action: StopEditAction): string {
+  return stopActionAriaLabel(STOP_ACTION_TEXT[action], stopName(item), stopBlockReason(day, index, action))
+}
 
 function choosePreset(preset: PlanPreset): void {
   form.value = applyPreset(form.value, preset)
@@ -839,10 +902,21 @@ function choosePreset(preset: PlanPreset): void {
             <button
               class="btn small"
               type="button"
-              :disabled="converting || draftId !== ''"
+              :disabled="converting || draftId !== '' || reorderingDay !== null"
               @click="convertToDraft"
             >
               {{ converting ? '正在转换…' : '转成我的草稿' }}
+            </button>
+            <button
+              v-if="plan.state === 'READY'"
+              class="btn ghost small"
+              type="button"
+              :disabled="undoBlockedReason !== ''"
+              :title="undoBlockedReason || (undoLabel ? `撤销：${undoLabel}` : undefined)"
+              :aria-label="undoAriaText"
+              @click="undoLastEdit"
+            >
+              撤销上一步
             </button>
             <button
               class="btn ghost small"
@@ -864,6 +938,7 @@ function choosePreset(preset: PlanPreset): void {
           </div>
 
           <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
+          <p v-if="editError" class="error-text" role="alert">{{ editError }}</p>
           <p v-if="draftId" class="ok-text">
             已转成草稿，
             <RouterLink class="link" :to="'/authoring/' + draftId">去编辑这份草稿</RouterLink>
@@ -909,52 +984,84 @@ function choosePreset(preset: PlanPreset): void {
           hint="换个天数或放宽主题，再规划一次试试"
         />
 
-        <section v-for="card in dayCards" :key="card.day.day_index" class="card day-card">
+        <section v-for="{ day, intro, items } in dayCards" :key="day.day_index" class="card day-card">
           <div class="row spread day-head-bar">
-            <p class="section-title flush">第 {{ card.day.day_index }} 天</p>
-            <span class="badge num">{{ card.day.items?.length ?? 0 }} 站</span>
+            <p class="section-title flush">第 {{ day.day_index }} 天</p>
+            <span class="badge num">{{ day.items?.length ?? 0 }} 站</span>
           </div>
           <p class="day-intro">
-            <span class="badge day-intro-tag">{{ card.intro.label }}</span>
-            {{ card.intro.text }}
+            <span class="badge day-intro-tag">{{ intro.label }}</span>
+            {{ intro.text }}
           </p>
-          <EmptyState v-if="!card.day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
+          <EmptyState v-if="!day.items?.length" title="这一天还是空的" hint="可以回上一页调整条件" />
           <ol v-else class="items">
-            <template v-for="entry in card.items" :key="`${card.day.day_index}-${entry.item.order ?? entry.index}`">
-              <li v-if="entry.leg" class="leg-row">
-                <span class="leg-text">{{ entry.leg.text }}</span>
-                <span v-if="entry.leg.degraded" class="badge leg-estimated">估算</span>
+            <template v-for="{ item, index, leg, reason } in items" :key="`${day.day_index}-${item.order ?? index}`">
+              <li v-if="leg" class="leg-row">
+                <span class="leg-text">{{ leg.text }}</span>
+                <span v-if="leg.degraded" class="badge leg-estimated">估算</span>
               </li>
               <li class="item item-with-shot">
                 <div class="item-body">
                   <div class="row item-head">
-                    <span class="order num">{{ entry.item.order ?? entry.index + 1 }}</span>
-                    <strong>{{ entry.item.place?.name ?? '待定地点' }}</strong>
-                    <span class="badge conf" :class="'conf-' + (entry.item.confidence ?? 'unverified')">
-                      {{ confidenceLabel(entry.item.confidence) }}
+                    <span class="order num">{{ item.order ?? index + 1 }}</span>
+                    <strong>{{ item.place?.name ?? '待定地点' }}</strong>
+                    <span class="badge conf" :class="'conf-' + (item.confidence ?? 'unverified')">
+                      {{ confidenceLabel(item.confidence) }}
                     </span>
                   </div>
                   <p class="muted meta num">
-                    {{ durationLabel(entry.item.stay_minutes) }} · {{ transportLabel(entry.item.transport) }} ·
-                    {{ moneyRange(entry.item.price_min, entry.item.price_max) }}
+                    {{ durationLabel(item.stay_minutes) }} · {{ transportLabel(item.transport) }} ·
+                    {{ moneyRange(item.price_min, item.price_max) }}
                   </p>
                   <div class="reason-block">
-                    <span class="badge reason-tag" :class="'reason-' + entry.reason.source">
-                      {{ entry.reason.label }}
+                    <span class="badge reason-tag" :class="'reason-' + reason.source">
+                      {{ reason.label }}
                     </span>
-                    <p class="reason">{{ entry.reason.text }}</p>
+                    <p class="reason">{{ reason.text }}</p>
                   </div>
+                  <div v-if="plan.state === 'READY'" class="stop-actions">
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="stopBlockReason(day, index, 'up') !== ''"
+                    :title="stopBlockReason(day, index, 'up') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'up')"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, -1)"
+                  >
+                    上移
+                  </button>
+                  <button
+                    class="stop-action-btn"
+                    type="button"
+                    :disabled="stopBlockReason(day, index, 'down') !== ''"
+                    :title="stopBlockReason(day, index, 'down') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'down')"
+                    @click="moveStop(day.day_index ?? 0, day.items, index, 1)"
+                  >
+                    下移
+                  </button>
+                  <button
+                    class="stop-action-btn danger"
+                    type="button"
+                    :disabled="stopBlockReason(day, index, 'remove') !== ''"
+                    :title="stopBlockReason(day, index, 'remove') || undefined"
+                    :aria-label="stopAriaLabel(day, item, index, 'remove')"
+                    @click="removeStop(day.day_index ?? 0, day.items, index)"
+                  >
+                    删除
+                  </button>
                 </div>
-                <img
-                  v-if="stopPhoto(entry.item.place?.name)"
-                  :src="stopPhoto(entry.item.place?.name)!"
-                  alt=""
-                  class="plan-stop-shot"
-                  loading="lazy"
-                  @error="markPhotoBroken(stopPhoto(entry.item.place?.name)!)"
-                />
-              </li>
-            </template>
+              </div>
+              <img
+                v-if="stopPhoto(item.place?.name)"
+                :src="stopPhoto(item.place?.name)!"
+                alt=""
+                class="plan-stop-shot"
+                loading="lazy"
+                @error="markPhotoBroken(stopPhoto(item.place?.name)!)"
+              />
+            </li>
+          </template>
           </ol>
         </section>
       </div>
@@ -1306,6 +1413,48 @@ function choosePreset(preset: PlanPreset): void {
   object-fit: cover;
   flex-shrink: 0;
   border: 1px solid var(--line-soft);
+}
+
+.stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.stop-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.stop-action-btn:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.stop-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stop-action-btn.danger {
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.stop-action-btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
 }
 
 .cap-card {
@@ -1717,6 +1866,12 @@ function choosePreset(preset: PlanPreset): void {
   .plan-stop-shot {
     width: 84px;
     height: 62px;
+  }
+}
+
+@media (max-width: 639px) {
+  .stop-actions .stop-action-btn {
+    flex: 1;
   }
 }
 </style>
