@@ -158,7 +158,7 @@ def _publish_draft(
 def test_media_scan_pending_handles_unexpected_exception_without_type_error(
     db_session: Session,
 ) -> None:
-    """P0-1：scan_pending 遇非 AppError 异常应标记 rejected，绝不抛 TypeError 崩队。"""
+    """P0-1：scan_pending 遇非 AppError 异常只计 skipped，保留 SCANNING 等待重试。"""
     owner, _ = _mk_user(db_session, "media_scan_err_user", ROLE_USER)
     asset = MediaAsset(
         id=uuid.uuid4(),
@@ -190,9 +190,10 @@ def test_media_scan_pending_handles_unexpected_exception_without_type_error(
 
     counts = MediaService(db_session).scan_pending(store=_BoomStore(), limit=10)  # type: ignore[arg-type]
     assert counts["scanned"] == 1
-    assert counts["rejected"] == 1
+    assert counts["rejected"] == 0
+    assert counts["skipped"] == 1
     db_session.refresh(asset)
-    assert asset.scan_state == ScanState.REJECTED
+    assert asset.scan_state == ScanState.SCANNING
 
 
 def test_sqlite_cursor_pagination_places_plans_and_facts_no_dup_no_skip(

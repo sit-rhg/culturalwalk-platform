@@ -18,9 +18,10 @@ from app.modules.media.service import MediaService
 
 router = APIRouter(prefix="/media", tags=["media"])
 
-# 公开读图接口的固定响应头：图片内容不会变，长缓存；禁止浏览器嗅探类型。
+# 公开读图接口的固定响应头：URL 目前没有版本号，缓存时间要短到删除/下线后
+# 能在可接受时间内生效；禁止浏览器嗅探类型。
 _PUBLIC_FILE_HEADERS = {
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control": "public, max-age=300",
     "X-Content-Type-Options": "nosniff",
     "Content-Disposition": "inline",
 }
