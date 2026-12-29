@@ -25,6 +25,23 @@
   --shadow-lg: 0 18px 42px -18px rgba(15, 23, 42, 0.28);
   --font: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC',
     'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 40px;
+  --space-8: 48px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+  --focus-ring: 0 0 0 3px rgba(var(--brand-rgb), 0.25);
 }
 
 *,
@@ -88,6 +105,11 @@ input,
 select,
 textarea {
   font-family: var(--font);
+}
+
+:where(a, button, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 .num,

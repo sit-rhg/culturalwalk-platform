@@ -140,7 +140,7 @@ async function onLogout(): Promise<void> {
 
       <div class="auth-panel">
         <div class="auth-head">
-          <h2>登录 / 注册</h2>
+          <h1>登录 / 注册</h1>
           <p class="muted">登录以收藏路线、生成 AI 专属行程或参与创作投稿。</p>
         </div>
 
@@ -182,7 +182,7 @@ async function onLogout(): Promise<void> {
                 autocomplete="username"
                 :aria-invalid="Boolean(fieldError.username)"
               />
-              <p v-if="fieldError.username" class="error-text">{{ fieldError.username }}</p>
+              <p v-if="fieldError.username" class="error-text" role="alert">{{ fieldError.username }}</p>
             </div>
 
             <div class="field">
@@ -195,7 +195,7 @@ async function onLogout(): Promise<void> {
                 :autocomplete="tab === 'login' ? 'current-password' : 'new-password'"
                 :aria-invalid="Boolean(fieldError.password)"
               />
-              <p v-if="fieldError.password" class="error-text">{{ fieldError.password }}</p>
+              <p v-if="fieldError.password" class="error-text" role="alert">{{ fieldError.password }}</p>
             </div>
 
             <div v-if="tab === 'register'" class="field">
@@ -208,10 +208,10 @@ async function onLogout(): Promise<void> {
                 autocomplete="new-password"
                 :aria-invalid="Boolean(fieldError.confirm)"
               />
-              <p v-if="fieldError.confirm" class="error-text">{{ fieldError.confirm }}</p>
+              <p v-if="fieldError.confirm" class="error-text" role="alert">{{ fieldError.confirm }}</p>
             </div>
 
-            <p v-if="formError" class="error-text">{{ formError }}</p>
+            <p v-if="formError" class="error-text" role="alert">{{ formError }}</p>
 
             <button class="btn full-btn" type="submit" :disabled="submitting">{{ submitLabel }}</button>
           </form>
@@ -240,6 +240,10 @@ async function onLogout(): Promise<void> {
 </template>
 
 <style scoped>
+h1 {
+  font-size: 19px;
+}
+
 .auth-shell {
   max-width: 960px;
   margin: 10px auto 0;

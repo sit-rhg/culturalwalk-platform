@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import type { Schemas } from '@/api/types'
 import { errorMessage as readError, favoriteState } from '@/api/adapters'
@@ -40,6 +40,7 @@ type RouteDetail = Schemas['RouteDetail']
 type RouteItem = NonNullable<NonNullable<RouteDetail['days']>[number]['items']>[number]
 
 const route = useRoute()
+const router = useRouter()
 
 const routeId = computed(() => {
   const raw = route.params.id
@@ -233,8 +234,7 @@ function onCommentCreated(): void {
 async function toggleFavorite(): Promise<void> {
   if (!detail.value || favoriteBusy.value) return
   if (!isLoggedIn.value) {
-    favoriteHint.value = '登录后才能收藏'
-    favoriteOk.value = false
+    await router.push({ path: '/login', query: { redirect: route.fullPath } })
     return
   }
   const targetRouteId = routeId.value
@@ -266,7 +266,7 @@ async function toggleFavorite(): Promise<void> {
     </div>
 
     <div v-else-if="loadError" class="card">
-      <EmptyState :title="errorTitle" :hint="loadError">
+      <EmptyState role="alert" :title="errorTitle" :hint="loadError">
         <RouterLink class="btn small back" to="/">返回路线列表</RouterLink>
       </EmptyState>
     </div>
@@ -284,7 +284,7 @@ async function toggleFavorite(): Promise<void> {
 
         <div class="hero-top">
           <div class="hero-main">
-            <h2 class="title">{{ detail.title }}</h2>
+            <h1 class="title">{{ detail.title }}</h1>
             <p v-if="detail.summary" class="summary">{{ detail.summary }}</p>
 
             <div class="meta-bar muted">
@@ -340,6 +340,7 @@ async function toggleFavorite(): Promise<void> {
                 :class="{ ghost: detail.is_favorited }"
                 type="button"
                 :disabled="favoriteBusy"
+                :aria-pressed="Boolean(detail.is_favorited)"
                 @click="toggleFavorite"
               >
                 <Icon name="heart" :size="14" />
@@ -353,8 +354,11 @@ async function toggleFavorite(): Promise<void> {
               >
                 {{ forkLabel }}
               </button>
-              <RouterLink v-if="!isLoggedIn" class="muted login-tip" to="/login">登录后收藏</RouterLink>
-              <span v-if="favoriteHint" :class="favoriteOk ? 'ok-text' : 'error-text'">
+              <span
+                v-if="favoriteHint"
+                :role="favoriteOk ? 'status' : 'alert'"
+                :class="favoriteOk ? 'ok-text' : 'error-text'"
+              >
                 {{ favoriteHint }}
               </span>
             </div>
@@ -805,11 +809,6 @@ async function toggleFavorite(): Promise<void> {
   border-radius: 6px;
   object-fit: cover;
   flex-shrink: 0;
-}
-
-.login-tip {
-  font-size: 12px;
-  text-decoration: underline;
 }
 
 .kpi-grid {
